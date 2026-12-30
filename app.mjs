@@ -164,6 +164,17 @@ function tick(){
  if(!pred)return
  const now=Date.now()
  if(pred.until&&now>=pred.until){render();return}
+ if(pred.observedAt){
+  const n=Math.max(0,Math.floor((now-pred.observedAt)/1000))
+  const text=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(pad).join(':')
+  level=0
+  if(text!==lastText){
+   lastText=text
+   $('timer').innerHTML=pixels(text)
+   $('timer').setAttribute('aria-label',text+' ago')
+  }
+  return
+ }
  const n=Math.ceil((pred.target-now)/1000)
  const active=pred.mode==='anytime'
  const text=active?'ANYTIME':n>0?[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(pad).join(':'):'Awaiting news'
@@ -179,11 +190,22 @@ function tick(){
 function render(){
  if(!data.posts.length)return
  pred=forecast(data)
+ const rollout=data.posts.find(x=>x.analysis?.rollout)
+ const seen=data.observations[0]
+ if(pred.mode==='history'&&rollout&&seen&&Date.parse(seen.at)>=Date.parse(rollout.at)){
+  pred={mode:'observed',target:0,observedAt:Date.parse(seen.at),post:rollout,sample:[seen],
+    reason:'Time since a sample account received the reset. Individual accounts may update at different times. No new reset time has been announced.'}
+ }
  const p=pred.post
  const live=pred.target>Date.now()
  const anytime=pred.mode==='anytime'
  const why='<button id="reason">Why? '+icon('arrow')+'</button>'
- if(anytime&&p){
+ const title=$('why').firstChild
+ if(title)title.nodeValue=pred.observedAt?'Time since observed reset ':p?.analysis?.rollout&&live?'Rollout deadline ':'Next Codex reset '
+ if(pred.observedAt){
+   $('evidence').textContent='Reset observed · '+rowFmt.format(pred.observedAt)
+   $('credit').innerHTML=original(rollout,'Tibo on X')+' · '+rowFmt.format(new Date(rollout.at))+why
+ }else if(anytime&&p){
    const body=p.text||p.summary||'Open on X'
    $('evidence').innerHTML=original(p,(p.text?'“':'')+body.slice(0,36)+(body.length>36?'…':'')+(p.text?'”':''))
    $('credit').innerHTML=stamp(p.at)+why
@@ -314,7 +336,7 @@ const period=120000
 const pollPhase=28000+Math.floor(Math.random()*16000)
 function poll(){
  setTimeout(()=>{
-  if(!document.hidden||alerts.enabled()||ballotUI?.watching?.())refresh()
+  if(!document.hidden||alerts.enabled())refresh()
   poll()
  },period-(Date.now()-pollPhase)%period)
 }
@@ -322,204 +344,204 @@ poll()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(Date.now()-checked>30000)refresh()}})
 refresh()
 
-// The only vote-related data sent on a normal feed read is the public tally.
+// Votes closed when the rollout started. Reactions are a separate, reversible check-in.
 function setupBallot(){
  const box=$('poll')
  if(!box||location.origin!=='https://sidiment.github.io'||!box.querySelectorAll)return
- box.hidden=false
- const poll='reset-v1',storageKey='tibo-time-'+poll
- const options=[...box.querySelectorAll('[data-choice]')]
- const total=$('voteTotal'),toggle=$('voteMode'),endpoint=new URL('/poll',cloudFeed)
- const names=options.map(b=>b.dataset.choice)
+ const endpoint=new URL('/poll',cloudFeed)
+ let latest,linked=false,previous=0
  const label=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
- const read=()=>{try{return JSON.parse(localStorage.getItem(storageKey))||{}}catch{return {}}}
- let selected=read().vote,results=names.includes(selected),saving=false,latest,previous=0
- function valid(t){
-  return t?.poll===poll&&names.every(c=>Number.isSafeInteger(t.counts?.[c])&&t.counts[c]>=0)
-    &&t.total===names.reduce((n,c)=>n+t.counts[c],0)
- }
- const progress=$('goalProgress'),goalCount=$('goalCount')
- const roundOf=t=>t?.round||1
- const storedVote=t=>{const s=read();return (s.round||1)===roundOf(t)?s.vote:undefined}
- let linked=false,wasWaiting=false
- const reviewing=()=>location.hash==='#review-round-1'
- const watching=()=>reviewing()&&roundOf(latest)===1
  const asked='2026-12-30T00:08:58.273Z'
- const originPost='https://x.com/thsottiaux/status/2138064766333804799'
- function goal(){
-  if(!progress||!latest)return
-  const n=roundOf(latest)
-  progress.value=Math.min(1000,latest.total)
-  goalCount.textContent=progress.value.toLocaleString('en-US')+' / 1,000'
-  $('roundNo').textContent='Round '+n.toLocaleString('en-US')
-  $('roundLog').disabled=false
-  if(reviewing()){
-   document.title=(n===1?latest.total.toLocaleString('en-US')+' / 1,000 votes':'Reply ready')+' · Tibo Time'
-   if($('liveRound'))$('liveRound').textContent='Round '+n+' is open · '+label(latest.total)+' of 1,000.'
-   if(n>1){
-    $('roundLog').textContent='Review round 1 reply'
-    $('roundLog').onclick=()=>showRounds(1,true)
-    if(wasWaiting&&$('liveRound')&&$('dialog').open){
-     $('dialog').close()
-     showRounds(1,true)
-    }
-   }
-   wasWaiting=n===1
-  }
-  if(!linked&&!$('dialog').open&&/^#(rounds|round-\d+|review-round-\d+)$/.test(location.hash)){
-   linked=true
-   const wanted=Number(location.hash.match(/\d+$/)?.[0])||0
-   showRounds(wanted,location.hash.startsWith('#review-round-'))
-  }
- }
- function duration(a,b){
-  const m=Math.round((Date.parse(b)-Date.parse(a))/60000)
-  return m<1?'under a minute':(m>=1440?Math.floor(m/1440)+'d ':'')+(m>=60?Math.floor(m%1440/60)+'h ':'')+m%60+'m'
- }
- function replyText(r){
-  const parts=names.map((k,i)=>['Reset now','Give me time','Skip this one'][i]+' — '+r.counts[k]+' ('+(r.counts[k]/10).toFixed(1)+'%)')
-  return '“When is a good time?” Our Codex reset poll hit 1,000 votes in round '+r.round+'!\n\n'+parts.join('\n')+'\n\nhttps://sidiment.github.io/Tibo-Clock/#round-'+r.round+'\n— Tibo Time #TiboTime'
- }
- function roundCard(r,review){
-  if(!valid({...r,poll})||r.total!==1000||!Number.isSafeInteger(r.round))return ''
-  const breakdown=names.map((k,i)=>'<div class="goalRow"><b>'+['Reset now','Give me time','Skip this one'][i]+'</b><span>'+r.counts[k]+' · '+(r.counts[k]/10).toFixed(1)+'%</span></div>').join('')
-  const start=r.round===1?asked:r.startAt
-  const obs=data.observations.filter(o=>Date.parse(o.at)>=Date.parse(start)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))[0]
-  const outcome=obs?'<small>Reset observed · '+stamp(obs.at)+' · '+duration(start,obs.at)+(r.round===1?' after Tibo’s question':' after this round opened')+'</small>':'<small>Waiting for a reset observation.</small>'
-  const message=review?'<h3>Reply for review</h3><div class="words">'+esc(replyText(r))+'</div>'+ext('https://twitter.com/intent/tweet?in_reply_to=2138064766333804799&text='+encodeURIComponent(replyText(r)),'Review reply on X')+'<small>Check the account and the original post before sending. Only reply once. If the composer doesn’t open as a reply, paste the text under '+ext(originPost,'Tibo’s original post')+'.</small>':''
-  return '<h3>Round '+r.round+' · 1,000 votes</h3><small>Closed '+stamp(r.at)+'</small><div class="explain">'+breakdown+'</div>'+outcome+message
- }
- function resetCard(o){
-  const first=o.priorAt===asked
-  return '<h3>Reset observed · '+stamp(o.at)+'</h3><div class="explain"><b>'+duration(o.priorAt,o.at)+'</b> '+(first?'after Tibo’s question':'since the previous observed reset')+'<br>'+label(o.total)+' in round '+o.round+' at detection · '+label(o.allVotes)+' overall<br>Reset now '+o.counts.now+' · Give me time '+o.counts.wait+' · Skip this one '+o.counts.skip+'</div><small>Detected '+stamp(o.detectedAt)+' · '+original(o,'Source post')+'</small>'
- }
- async function showRounds(wanted=0,review=false){
-  const active=roundOf(latest)
-  const r1=active===1
-  const reminder=review&&r1?'<small>Keep this tab open. It checks every two minutes for the first 1,000 votes. Once the reply is ready, review it and send it from your X account. Background tabs may pause.</small>':''
-  dialog('Rounds & resets','<p id="liveRound" role="status">Round '+active+' is open · '+label(latest.total)+' of 1,000.</p>'+reminder+'<div id="logBody"  aria-live="polite">Loading history…</div><small>Reset times come from a sample account. Your limits may update at a different time. Vote counts are recorded when we detect a reset.</small>')
-  const body=$('logBody')
-  const load=async q=>{
-   const r=await fetch(endpoint.href+q,{...opts,signal:AbortSignal.timeout(6500)})
-   if(!r.ok)throw Error()
-   return r.json()
-  }
-  let list=latest.history||[]
-  const [logs,back]=await Promise.allSettled([load('?resets=1'),wanted>0&&wanted<active&&!list.some(r=>r.round===wanted)?load('?before='+(wanted+1)):null])
-  if(back.value?.history)list=back.value.history
-  if(wanted)list=list.filter(r=>r.round===wanted)
-  const records=logs.value?.resets||[]
-  const pending=logs.status==='rejected'?'<small>Reset history is unavailable. Try again later.</small>':records.length?records.map(resetCard).join(''):'<small>No new reset observed since the poll opened.</small>'
-  const more=list.length&&list.at(-1).round>1&&!wanted?'<button id="olderRounds">Older rounds</button>':''
-  body.innerHTML=(list.map(r=>roundCard(r,review)).join('')||'<div class="explain">'+(r1||wanted>=active?'The final tally will appear here when the round reaches 1,000 votes.':'Round history is unavailable. Try again later.')+'</div>')+more+'<h3>Reset history</h3>'+pending
-  function next(){
-   const b=body.querySelector('#olderRounds')
-   if(!b)return
-   b.onclick=async()=>{
-    b.disabled=true
-    try{
-     const older=(await load('?before='+list.at(-1).round)).history
-     if(!older.length){b.remove();return}
-     b.insertAdjacentHTML('beforebegin',older.map(r=>roundCard(r,false)).join(''))
-     list=older
-     if(list.at(-1).round===1)b.remove()
-    }catch{b.textContent='Retry older rounds'}
-    finally{b.disabled=false}
-   }
-  }
-  next()
- }
- if($('roundLog'))$('roundLog').onclick=()=>showRounds()
- function draw(){
-  goal()
-  total.textContent=saving?'Saving…':!latest?'Poll offline':label(latest.total)
-  toggle.textContent=!latest?'Retry':results?(selected?'Change vote':'Vote'):'See results'
-  toggle.disabled=saving
-  box.classList.toggle('results',!!latest&&results)
-  const shares=names.map(c=>latest?.total?100*latest.counts[c]/latest.total:0)
-  // Largest remainders keep the three displayed percentages at 100.
-  const pct=shares.map(Math.floor)
-  if(latest?.total){
-   const order=[0,1,2].sort((a,b)=>(shares[b]-pct[b])-(shares[a]-pct[a]))
-   for(let i=0,left=100-pct[0]-pct[1]-pct[2];i<left;i++)pct[order[i]]++
-  }
-  options.forEach((b,i)=>{
-   const choice=names[i],n=latest?.counts[choice]||0
-   b.disabled=saving||!latest
-   b.setAttribute('aria-pressed',String(selected===choice))
-   b.style.setProperty('--share',pct[i]+'%')
-   b.querySelector('small').textContent=latest&&results?label(n):b.dataset.line
-   b.querySelector('strong').textContent=pct[i]+'%'
-  })
- }
- function accept(t,started=Date.now()){
-  if(!saving&&started>=previous&&valid(t)){
-   if(roundOf(t)<roundOf(latest))return
-   const switched=latest&&roundOf(t)>roundOf(latest)
-   latest=t;previous=started;selected=storedVote(t)
-   if(switched||(!selected&&read().vote))results=!!selected
-   draw()
-  }
- }
- const opts={cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'}
- async function reload(){
-  const started=Date.now()
+ async function showHistory(){
+  const r=latest?.history?.find(x=>x.round===1)
+  if(!r)return
+  const breakdown=['now','wait','skip'].map((k,i)=>'<div class="goalRow"><b>'+['Reset now','Give me time','Skip this one'][i]+'</b><span>'+r.counts[k]+' · '+(r.total?r.counts[k]*100/r.total:0).toFixed(1)+'%</span></div>').join('')
+  dialog('Round 1 · '+label(r.total),'<small>Voting closed · '+stamp(r.at)+'</small><div class="explain">'+breakdown+'</div>'+
+   '<h3>Reset timeline</h3>'+original({id:'2138064766333804799'},"Tibo’s question")+'<small>'+stamp(asked)+'</small>'+
+   original({id:'2138086935554113935'},'Rollout announced')+'<small>'+stamp('2026-12-30T01:37:03.827Z')+'</small>'+
+   '<div id="resetStamp">Checking for a reset…</div>'+
+   '<small>The heatmap shows when people tapped “Got mine!” One response per browser. You can change it. Individual accounts may update at different times.</small>')
+  const node=$('resetStamp')
   try{
-   const r=await fetch(endpoint,{...opts,signal:AbortSignal.timeout(6000)})
-   const t=await r.json()
-   if(!r.ok||!valid(t))throw Error()
-   accept(t,started)
-  }catch{if(!latest)draw();toast('Poll unavailable. Try again shortly.')}
+   const res=await fetch(endpoint.href+'?resets=1',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(6000)})
+   if(!res.ok)throw Error()
+   const {resets}=await res.json()
+   node.innerHTML=resets.map(o=>{
+    const minutes=Math.max(0,Math.round((Date.parse(o.at)-Date.parse(o.priorAt))/60000))
+    const wait=(minutes>=60?Math.floor(minutes/60)+'h ':'')+minutes%60+'m'
+    return '<h3>Sample account reset</h3>'+original(o,stamp(o.at))+'<small>'+wait+(o.priorAt===asked?' after Tibo’s question':' since the last reset')+' · '+label(o.total)+' at detection</small>'
+   }).join('')||'<small>Waiting for a sample account to report a reset.</small>'
+  }catch{node.textContent='Reset history unavailable.'}
  }
- toggle.onclick=()=>{
-  if(!latest)return reload()
-  results=!results;draw()
-  if(results&&Date.now()-previous>5000)reload()
+ const panel=setupCelebration(showHistory)
+ function accept(t,started=Date.now()){
+  if(started<previous||!t?.closed||!t.reactions)return
+  latest=t;previous=started
+  panel.render(t,started)
+  if(!linked && /^#(rounds|round-1|review-round-1)$/.test(location.hash)&&!$('dialog').open){
+   linked=true
+   showHistory()
+  }
  }
- async function cast(vote,round){
+ async function reload(){
+  const start=Date.now()
+  try{
+   const res=await fetch(endpoint,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(6500)})
+   if(res.ok)accept(await res.json(),start)
+  }catch{}
+  if(!latest){
+   box.hidden=false
+   box.innerHTML='<button type="button" class="retryReports">Reload community reports ↻</button>'
+   box.querySelector('button').onclick=reload
+  }
+ }
+ return {accept,missing(){if(!latest)reload()}}
+}
+
+// Bucket only real reports. Earlier and future time slots have no invented counts.
+function renderHeat(box,t){
+ const track=box.querySelector('.heat')
+ const map=new Map((Array.isArray(t.heat)?t.heat:[]).filter(r=>Array.isArray(r)&&Number.isSafeInteger(r[0])&&Number.isSafeInteger(r[1])&&r[1]>0))
+ const first=Date.parse(t.history?.[0]?.at)
+ if(!track||!Number.isFinite(first))return
+ const min=60000, n=30, now=Date.now(), start=Math.floor(first/(5*min))*5*min
+ const end=Math.max(now,...map.keys())
+ const step=([1,2,5,10,15,30,60,120,240,480,720,1440].find(m=>start+n*m*min>end)||Math.ceil((end-start+1)/n/min))*min
+ const values=Array(n).fill(0)
+ for(const [time,count] of map){
+  const idx=Math.floor((time-start)/step)
+  if(idx>=0&&idx<n)values[idx]+=count
+ }
+ const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',...(step>=3600000?{month:'short',day:'numeric'}:{})})
+ const last=Math.max(0,Math.min(n-1,Math.floor((end-start)/step)))
+ const peak=Math.max(...values)
+ const caption=box.querySelector('.heat-info')
+ const detail=i=>{
+  const ms=start+i*step
+  return fmt.format(ms)+(step>min?' – '+fmt.format(ms+step-min):'')+' PT · '+
+   (ms+step<=first?'Before check-ins':i>last?'Upcoming':values[i]+' report'+(values[i]===1?'':'s'))
+ }
+ const summary=peak?'Peak · '+detail(values.indexOf(peak)):'No reports yet'
+ const show=i=>{
+  const v=Math.max(0,Math.min(n-1,i))
+  track.setAttribute('aria-valuenow',v)
+  track.setAttribute('aria-valuetext',detail(v))
+  for(const [j,b] of [...track.children].entries())b.classList.toggle('probe',j===v)
+  caption.textContent=detail(v)
+ }
+ const reset=()=>{
+  for(const b of track.children)b.classList.remove('probe')
+  caption.textContent=summary
+ }
+ track.innerHTML=values.map((v,i)=>{
+  const state=v?'hot'+Math.ceil(v*4/peak):start+(i+1)*step<=first?'before':i>last?'future':'zero'
+  return '<i class="'+state+(i===last?' current':'')+'" data-cell="'+i+'" title="'+esc(detail(i))+'"></i>'
+ }).join('')
+ track.setAttribute('aria-valuenow',last)
+ track.setAttribute('aria-valuetext',detail(last))
+ box.querySelector('.heat-labels').innerHTML=[0,10,20,29].map(i=>'<span>'+esc(fmt.format(start+i*step))+'</span>').join('')
+ box.querySelector('.heat-scale').textContent=step===min?'Reports per minute · PT':'Reports per '+step/min+' min · PT'
+ box.querySelector('.closed-stamp').textContent='Closed '+rowFmt.format(first)
+ reset()
+ track.onpointerover=track.onclick=e=>{if(e.target.dataset.cell!==undefined)show(+e.target.dataset.cell)}
+ track.onpointerleave=e=>{if(e.pointerType==='mouse')reset()}
+ track.onfocus=()=>show(+track.getAttribute('aria-valuenow'))
+ track.onblur=reset
+ track.onkeydown=e=>{
+  const i=+track.getAttribute('aria-valuenow'),x={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:n-1}[e.key]
+  if(x!==undefined){e.preventDefault();show(x)}
+ }
+}
+
+// Independent of the original ballot. The closed tally remains a snapshot.
+function setupCelebration(showHistory){
+ const box=$('poll'), poll='rollout-2138086935554113935', key='tibo-time-'+poll
+ const endpoint=new URL('/poll',cloudFeed)
+ const choices=['got','waiting'], count=n=>Number.isSafeInteger(n)&&n>=0
+ const read=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
+ const valid=t=>t?.closed===true&&t.poll==='reset-v1'&&choices.every(k=>count(t.reactions?.[k]))
+ const format=n=>n.toLocaleString('en-US')
+ let buttons, saving=false, previous=0, responses
+ function paint(){
   const saved=read()
-  if((saved.round||1)===round&&saved.vote===vote&&!saved.pending){results=true;selected=vote;draw();return}
+  for(const b of buttons){
+   const vote=b.dataset.vote, n=b.querySelector('strong'), value=format(responses[vote])
+   if(n.textContent!==value)n.textContent=value
+   b.setAttribute('aria-pressed',String(!saved.pending&&saved.vote===vote))
+   b.disabled=saving
+  }
+ }
+ function burst(b){
+  if(paused||matchMedia('(prefers-reduced-motion:reduce)').matches||!b.animate)return
+  const r=b.getBoundingClientRect(), got=b.dataset.vote==='got'
+  const colors=got?['#f07241','#ffbe26','#38bc8b','#986af5']:['#8767ed','#bf80ee','#ec7291']
+  for(let i=0;i<(got?18:9);i++){
+   const particle=document.createElement('span'), direction=Math.random()-.5
+   particle.setAttribute('aria-hidden','true')
+   particle.style.cssText='pointer-events:none;position:fixed;z-index:10;left:'+(r.left+r.width/2)+'px;top:'+(r.top+r.height/2)+'px;color:'+colors[i%colors.length]+';'+(got?'background:currentColor;width:6px;height:10px;border-radius:2px':'font-size:16px')
+   if(!got)particle.textContent='♥'
+   document.body.append(particle)
+   const x=direction*Math.min(240,r.width), y=45+Math.random()*60
+   const move=(a,c,d)=>'translate('+a+'px,'+c+'px) rotate('+d+'deg)'
+   const anim=particle.animate([{transform:move(0,0,0),opacity:1},
+    {transform:move(x*.72,-y,got?200:12),opacity:1,offset:.6},
+    {transform:move(x,got?10:-y-32,got?410:-10),opacity:0}],
+    {duration:650+Math.random()*350,easing:'ease-out'})
+   anim.onfinish=anim.oncancel=()=>particle.remove()
+  }
+ }
+ async function cast(b){
+  const vote=b.dataset.vote, old=read()
+  if(old.vote===vote&&!old.pending)return
   let id
   try{
-   id=saved.id||crypto.randomUUID()
-   localStorage.setItem(storageKey,JSON.stringify({id,vote:saved.vote,round:saved.round||1,pending:true}))
-  }catch{toast('Allow local storage to keep one vote per browser.');return}
-  const r=await fetch(endpoint,{...opts,method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({poll,id,vote,round}),signal:AbortSignal.timeout(9000)})
+   id=old.id||crypto.randomUUID()
+   localStorage.setItem(key,JSON.stringify({id,vote:old.vote,pending:true}))
+  }catch{toast('Allow site storage to save your response.');return}
+  const r=await fetch(endpoint,{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({poll,id,vote}),signal:AbortSignal.timeout(9000)})
   const t=await r.json()
-  if((!r.ok&&r.status!==409)||!valid(t))throw Error()
-  latest=t;previous=Date.now()
-  if(r.status===409){
-   selected=storedVote(t);results=!!selected
-   toast('That round closed. Choose again in round '+roundOf(t)+'.')
-   return
-  }
-  try{localStorage.setItem(storageKey,JSON.stringify({id,vote,round}))}catch{}
-  if(roundOf(t)>round){
-   selected=undefined;results=false
-   toast('You cast vote 1,000! Round '+round+' is saved. A new round is open.')
-   return
-  }
-  selected=vote;results=true
-  toast(({now:'Vote saved. Paws on the button!',wait:'Vote saved. One last prompt…',skip:'Vote saved. Enjoy the catnap.'})[vote])
-  if(!matchMedia('(prefers-reduced-motion:reduce)').matches&&!paused){
-   const motion={now:[0,-9,0,-5,0],wait:[0,-4,0],skip:[0,4,0]}[vote]
-   canvas.animate?.(motion.map(y=>({transform:'translateY('+y+'px)'})),{duration:470,easing:'ease-out'})
-  }
+  if(!r.ok||!valid(t))throw Error()
+  responses=t.reactions
+  renderHeat(box,t)
+  previous=Date.now()
+  localStorage.setItem(key,JSON.stringify({id,vote}))
+  toast(vote==='got'?'You’re back! Go ship something.':'Paws crossed for you!')
+  burst(b)
  }
- for(const b of options)b.onclick=async()=>{
-  if(saving||!latest)return
-  saving=true;draw()
+ async function choose(b){
+  if(saving)return
+  saving=true;paint()
   try{
-   const round=roundOf(latest),vote=()=>cast(b.dataset.choice,round)
-   if(navigator.locks)await navigator.locks.request(storageKey,vote)
-   else await vote()
-  }catch{toast('Could not confirm your vote. Try again.')}
-  finally{saving=false;draw()}
+   if(navigator.locks)await navigator.locks.request(key,()=>cast(b))
+   else await cast(b)
+  }catch{toast('Could not confirm your response. Try again.')}
+  finally{saving=false;paint()}
  }
- window.addEventListener('storage',e=>{if(e.key===storageKey&&read().vote&&!read().pending){results=true;reload()}})
- $('aboutPoll').onclick=()=>dialog('Community poll','<p>Every 1,000 votes, we publish the final tally here and start a fresh round. You can change your choice until that round closes.</p><p>Round 1 prepares a public reply to '+ext(originPost,'Tibo’s question')+' signed “— Tibo Time #TiboTime”. The site owner sends it from their own X account after review. Voting never posts from your account.</p><p>Poll rounds and Codex resets are separate. We log the time a sample account sees a reset, how long it waited, and the vote count when detected.</p><small>One vote per browser per round. The server stores a hash of a random local ID and your choice. Only totals are public. Other browsers or clearing site data can count you again.</small>')
- return {accept,watching,missing(){if(!latest&&!saving)draw()}}
+ function render(t,started=Date.now()){
+  if(saving||started<previous||!valid(t))return
+  if(!buttons){
+   if(!count(t.total)||!['now','wait','skip'].every(k=>count(t.counts?.[k]))||
+      t.counts.now+t.counts.wait+t.counts.skip!==t.total)return
+   box.className='celebration'
+   box.innerHTML='<div class="celebrate-head"><h2 id="voteTitle">Did you get your reset?</h2>'+
+    '<a class="usage" target="_blank" rel="noopener noreferrer" href="https://chatgpt.com/codex/settings/usage">Check my usage ↗</a></div>'+
+    '<div class="reactions"><button type="button" class="reaction" data-vote="got" aria-pressed="false"><span>🎉 Got mine!</span><strong></strong></button>'+
+    '<button type="button" class="reaction" data-vote="waiting" aria-pressed="false"><span>🙏 Still waiting</span><strong></strong></button></div>'+
+    '<div class="heat-panel"><div class="heat-head"><span class="heat-scale"></span><span class="heat-info"></span></div>'+
+    '<div class="heat" role="slider" tabindex="0" aria-label="Got mine reports over time" aria-valuemin="0" aria-valuemax="29"></div><div class="heat-labels"></div></div>'+
+    '<div class="final-tally"><button type="button" class="round-history">Round 1 final · '+format(t.total)+(t.total===1?' vote':' votes')+' ↗</button>'+
+    '<span>Reset now <b>'+format(t.counts.now)+'</b></span><span>Give me time <b>'+format(t.counts.wait)+'</b></span>'+
+    '<span>Skip this one <b>'+format(t.counts.skip)+'</b></span><span class="closed-stamp"></span></div>'
+   buttons=[...box.querySelectorAll('.reaction')]
+   for(const b of buttons)b.onclick=()=>choose(b)
+   box.querySelector('.round-history').onclick=()=>showHistory()
+   window.addEventListener('storage',e=>{if(e.key===key&&!saving)paint()})
+   box.hidden=false
+  }
+  previous=started;responses=t.reactions;paint();renderHeat(box,t)
+ }
+ return {render}
 }
 
 // Desktop notifications while a tab is open. Permission alone is not an opt-in.
