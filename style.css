@@ -201,3 +201,8 @@ footer span a{color:var(--ink);font-weight:650}
  header{gap:6px}#alerts{width:26px}.creator{padding:8px 10px}
 }
 @media(max-width:355px){.shortHandle{display:none}.logo{font-size:19px}.mark{width:25px}#sync{width:31px;height:33px}}
+@media(min-width:741px){
+ .creator{width:36px;min-height:36px;padding:0;flex:none;background:transparent;color:var(--mute)}
+ .creator>span{display:none}
+ .creator:hover,.creator:focus-visible{background:#f4ebe6;color:var(--ink)}
+}
