@@ -1018,3 +1018,86 @@ body.focus #studyFloor .seatSpeech,#studyFloor .seatSpeech[hidden]{display:none!
  #studyTools #dayNight,#studyTools #scenery{min-width:28px}
  #studyTools .creator{margin-left:0}
 }
+
+/* One link field for every provider. The radio stays compact until requested. */
+#station #teaLink,#linkPanel button,#listenOffer button{display:inline-flex;align-items:center;justify-content:center;gap:4px;color:inherit}
+#station #teaLink{position:relative;flex:none;min-width:32px;padding:0 5px}
+#station #teaLink svg,#linkPanel svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.focus #station #teaLink span,#station:has(#cafeApple:not([hidden])) #teaLink span{display:none}
+.focus #station #teaLink{min-width:27px;padding:0}
+.focus #station .track-menu{min-width:0}
+@media(max-width:370px){.focus #station #cafeNext{display:none}}
+#station [data-new]::after,#musicToggle[data-new]::after{content:"";position:absolute;top:1px;right:1px;width:7px;height:7px;border-radius:50%;background:#f14246;box-shadow:0 0 0 1.5px #fff8f0;pointer-events:none}
+#station[data-link]>.station-top,#station[data-link]>.cafe-radio,#station[data-link]>.station-tracks{display:none}
+body #station[data-link]{width:min(344px,calc(100vw - 28px));height:auto;max-height:calc(100dvh - 42px - env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain;border-radius:19px;padding:9px 12px 12px;transition:background-color var(--fade),color var(--fade)}
+body #station[data-screen]{width:min(422px,calc(100vw - 28px))}
+#linkPanel,#listenOffer{--button:#392236;--paper2:#fffaf2;--field:#723d4710;--stroke:#78403e25;font:600 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+.focus #linkPanel,.focus #listenOffer{--button:var(--accent2);--paper2:var(--contrast);--field:var(--pill);--stroke:var(--line)}
+.linkHeader,#linkForm,.linkActions{display:flex;align-items:center;gap:7px}
+.linkHeader{justify-content:space-between;margin:0 2px 6px -4px}
+#linkPanel button{min-height:32px;border-radius:12px;padding:0 8px;font:inherit;white-space:nowrap}
+#linkPanel #linkBack{gap:0;padding-left:0}
+#linkOriginal{color:inherit;text-decoration:none;opacity:.8}
+#linkPanel button:hover,#listenOffer button:hover,#linkOriginal:hover{opacity:.77}
+#linkInput{min-width:0;width:100%;border:1px solid var(--stroke);border-radius:11px;height:38px;color:inherit;background:var(--field);padding:0 10px;font:400 14px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+#linkInput::placeholder{color:inherit;opacity:.65}
+#linkPanel #linkPlay{height:38px;padding:0 11px;background:var(--button);color:var(--paper2)}
+#linkPanel #linkPlay:disabled{opacity:.55}
+#linkNote{font-size:12px;font-weight:450;line-height:1.45;opacity:.8;margin:8px 3px 0;overflow-wrap:anywhere}
+#linkNote:empty{display:none}
+#linkFrame{margin:10px 0 0}
+#linkFrame iframe{border:none;display:block;width:100%;aspect-ratio:16/9;min-height:200px;background:#101010}
+#linkFrame[data-kind=apple] iframe,#linkFrame[data-kind=spotify] iframe{height:300px;background:transparent}
+.linkActions{margin-top:10px}
+#linkPanel #listenTogether{position:relative;flex:1;background:var(--field);border:1px solid var(--stroke);min-height:36px}
+#station #listenTogether[data-new]::after{right:8px;top:6px}
+#listenOffer{position:fixed;z-index:6;right:clamp(14px,2.2vw,32px);bottom:calc(70px + env(safe-area-inset-bottom));border-radius:19px;box-shadow:0 5px 25px #3516241f;color:#371f30;background:#fffaf2;display:flex;align-items:center;padding:4px 6px 4px 12px;border:1px solid var(--line)}
+.focus #listenOffer{background:var(--tint);color:var(--fg)}
+#station[data-open]+#listenOffer{bottom:calc(172px + env(safe-area-inset-bottom))}
+.focus #station[data-open]+#listenOffer{bottom:calc(89px + env(safe-area-inset-bottom))}
+#station[data-link]+#listenOffer{top:12px;bottom:auto}
+#listenOffer strong{color:var(--paper2);background:var(--button);border-radius:20px;padding:4px 12px;margin-left:5px}
+#listenOffer button{height:32px}
+#listenOffer #listenDismiss{width:30px;font-size:20px;font-weight:400}
+body:has(#station[data-screen]) #toast{top:16px;bottom:auto}
+@media(min-width:830px){body:has(#station[data-screen]:not([data-mini])) #chat{right:max(480px,calc((100vw - 1060px)/2))}body:has(#station[data-mini]) #chat{right:max(330px,calc((100vw - 1060px)/2))}}
+@media(pointer:coarse){#linkInput{font-size:16px}}
+/* Collapse in place. Moving an iframe between parents also resets playback. */
+#linkPanel #linkBack{position:relative;padding-right:10px;gap:2px}
+#station[data-screen] #linkBack svg{transform:rotate(-90deg)}
+#linkOriginal{margin-left:auto}
+#linkPanel #linkStop{min-width:34px;min-height:34px;border-radius:50%;padding:0}
+#linkPanel #linkStop:hover{background:var(--field)}
+#linkPanel #linkExpand{gap:8px;flex:1;padding:0 6px 0 9px;min-height:36px;justify-content:flex-start}
+#linkExpand svg:last-child{margin-left:auto;opacity:.7}
+#station[data-listening] #miniSource::after{content:' · Together';font-weight:500;opacity:.75}
+body #station[data-link][data-mini]{width:min(282px,calc(100vw - 28px));padding:3px 6px 6px;border-radius:17px}
+#station[data-mini] .linkHeader{margin:0;gap:4px}
+#station[data-mini] :is(#linkForm,#linkNote,.linkActions,#linkOriginal){display:none}
+#station[data-mini] #linkFrame{margin:0}
+#station[data-mini] #linkFrame iframe{height:200px}
+#station[data-link][data-mini]:has(#linkFrame[data-kind="bilibili"]){width:auto;padding:3px 5px 3px 3px;border-radius:24px;overflow:clip}
+#station[data-mini] #linkFrame[data-kind="bilibili"]{position:absolute;visibility:hidden;pointer-events:none;inset:auto 0 0 auto;width:min(396px,calc(100vw - 54px))}
+#station[data-mini] #linkFrame[data-kind="bilibili"] iframe{height:auto}
+#station[data-mini]:has(#linkFrame[data-kind="bilibili"]) #linkStop{border-left:1px solid var(--stroke);border-radius:0 50% 50% 0}
+@media(pointer:coarse){#linkPanel #linkStop,#linkPanel #linkExpand,#linkPanel #linkBack{min-height:40px}#linkPanel #linkStop{min-width:40px}}
+
+
+#station #cafeTrackMenu[data-new]::after{top:0;right:1px}
+
+/* Invitation and player share one short, dismissible guide. */
+#inviteSeat,#focusInviteSeat{position:relative}
+:is(#inviteSeat,#focusInviteSeat)[data-new]::after{content:"";position:absolute;right:3px;top:4px;width:7px;height:7px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px #fcfaf7;pointer-events:none}
+.focus #focusInviteSeat[data-new]::after{box-shadow:0 0 0 1.5px var(--paper)}
+.focus #dialog:has(.teaGuide) #close{color:var(--fg)}
+#linkPanel #listenHelp{order:3;min-width:32px;padding:0}
+#linkPanel #listenHelp svg{width:17px;height:17px}
+#dialog:has(.teaGuide){width:min(370px,calc(100vw - 28px));padding:23px 24px 20px;background:#fffaf4;color:#332333;--guidebutton:#372638;--guidetext:#fff8ea;--guideidx:#efe5dc}
+.focus #dialog:has(.teaGuide){background:var(--tint);color:var(--fg);--guidebutton:var(--accent2);--guidetext:var(--contrast);--guideidx:var(--pill)}
+.teaGuide ol{list-style:none;counter-reset:steps;padding:0;margin:18px 0 12px}
+.teaGuide li{counter-increment:steps;position:relative;font:450 14px/1.5 var(--ui);padding-left:34px;margin-bottom:13px}
+.teaGuide li::before{content:counter(steps);position:absolute;left:0;top:0;background:var(--guideidx);width:23px;height:23px;font:700 12px/23px var(--ui);border-radius:50%;text-align:center}
+#detail .teaGuide small{font-size:12px;color:inherit;opacity:.76}
+#guideOpen{width:100%;border-radius:13px;min-height:42px;font-weight:650;background:var(--guidebutton);color:var(--guidetext);margin-top:7px}
+#detail .teaGuide #seatLink{width:100%;font-size:14px;min-height:36px;margin:6px 0 0}
+@media(max-width:365px){#linkPanel .linkActions{gap:2px}#linkPanel .linkActions button{font-size:12px;padding-inline:5px}#linkPanel #listenHelp{min-width:26px}}

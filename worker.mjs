@@ -791,6 +791,7 @@ export default {
     if(path==='/usage')return usage(request,env.DB)
     if(path==='/chat')return teaChat.fetch(request,env.DB)
     if(path==='/presence')return presence(request,env.DB)
+    if(path==='/listen'||path==='/resolve-bili')return teaListen(request,env.DB,path)
     const isPoll=path==='/poll'
     const responseHeaders=isPoll?{...headers,'Access-Control-Allow-Methods':'GET, HEAD, POST, OPTIONS',
       'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}:headers
@@ -958,7 +959,9 @@ async function presence(request,db){
    if(hash)statements.push(db.prepare(`INSERT INTO tibo_presence(id,seen) VALUES(?,?)
     ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?`)
     .bind(hash,now,now-15000))
-   if(party)statements.push(joinBuddy(db,party,now))
+   if(party)statements.push(joinBuddy(db,party,now),
+    db.prepare('DELETE FROM tibo_listen WHERE seat=? AND (party<>? OR joined<>(SELECT joined FROM tibo_buddy WHERE seat=?))')
+      .bind(hash,party.group,hash))
    statements.push(db.prepare(seatTotals).bind(since))
    return teaChat.sample(db,viewer,statements,party)
   }
@@ -966,7 +969,7 @@ async function presence(request,db){
   try{totals=await query()}catch(e){
    if(!String(e).includes('no such table'))throw e
    await db.prepare(presenceTable).run()
-   if(party)await db.batch([db.prepare(buddyTable),db.prepare(buddyIndex)])
+   if(party)await db.batch([db.prepare(buddyTable),db.prepare(buddyIndex),db.prepare(listenTable)])
    totals=await query()
   }
   if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h,viewer,party)
@@ -976,6 +979,8 @@ async function presence(request,db){
 async function expirePresence(db){
  try{await db.prepare('DELETE FROM tibo_presence WHERE seen<=?').bind(Date.now()-activeWindow).run()}
  catch(e){if(!String(e).includes('no such table'))console.warn('Presence cleanup delayed')}
+ try{await db.prepare('DELETE FROM tibo_listen WHERE at<=?').bind(Date.now()-listenLife).run()}
+ catch(e){if(!String(e).includes('no such table'))console.warn('Listening cleanup delayed')}
 }
 
 async function seatDigest(id){
@@ -1026,16 +1031,13 @@ async function withVoiceTables(db,attempt){
 // Resolve the first two live arrivals in the same snapshot as the room.
 // A third visitor sees the ordinary room. No lookup can return the caller.
 function neighbor(db,{seat,group},voice,now){
- const sql=`WITH pair AS (
-   SELECT b.seat FROM tibo_buddy b JOIN tibo_presence p ON p.id=b.seat
-   WHERE b.party=? AND p.seen>? AND p.seen=b.seen
-   ORDER BY b.joined,b.rowid LIMIT 2
-  )
-  SELECT substr(q.seat,1,1) GLOB '[A-Z0-5]' AS book
+ const sql=`${listenPair}
+  SELECT substr(q.seat,1,1) GLOB '[A-Z0-5]' AS book,
+   EXISTS(SELECT 1 FROM tibo_listen WHERE seat=q.seat AND joined=q.joined AND party=? AND at>?) AS listening
    ${voice?',(SELECT speaker FROM tibo_voice WHERE seat=q.seat AND at>?) AS speaker':''}
   FROM pair q WHERE q.seat<>? AND EXISTS(SELECT 1 FROM pair WHERE seat=?)`
  const since=now-activeWindow
- return db.prepare(sql).bind(group,since,...(voice?[now-speakingFor]:[]),seat,seat)
+ return db.prepare(sql).bind(group,since,group,now-listenLife,...(voice?[now-speakingFor]:[]),seat,seat)
 }
 async function sample(db,viewer,queries,party){
  function unpack(results,speech){
@@ -1043,6 +1045,7 @@ async function sample(db,viewer,queries,party){
   if(!party)return totals
   const peer=results[queries.length].results[0]
   const buddy=peer&&totals.online>=2?{book:!!peer.book}:null
+  if(buddy&&peer.listening)buddy.listening=true
   if(buddy&&peer.speaker&&speech?.some(m=>m.speaker===peer.speaker&&!m.mine))buddy.speaker=peer.speaker
   return {...totals,buddy}
  }
@@ -1195,7 +1198,7 @@ return {fetch:chat,sweep:sweepChat,sample}
 // Analytics is write-only over HTTP. The private D1 report returns aggregates.
 // A 12-bit Pacific-day tally bucket collides by design. No account, chat,
 // presence or voting identifiers are used. -1 denotes an unavailable bucket.
-const usageKeys=new Set('log_open invite_copy share_x card_save card_share work_done try_chime from_newtab newtab_start from_invite invite_start from_card card_start from_morning morning_start from_evening evening_start active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
+const usageKeys=new Set('link_open link_play link_return link_min link_expand link_stop link_out listen_start listen_copy listen_join listen_leave listen_hide link_s listen_s pick_sunset pick_midnight pick_terrace pick_porch pick_drift pick_lantern listen_help listen_guide_open log_open invite_copy share_x card_save card_share work_done try_chime from_newtab newtab_start from_invite invite_start from_card card_start from_morning morning_start from_evening evening_start active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
 const usageHour=3600000, usageLimit=16384
 const pacificDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'})
 const usageTable=`CREATE TABLE IF NOT EXISTS tibo_usage_hour (
@@ -1323,7 +1326,7 @@ async function ownerReport(request,db,path){
   const {results}=await db.prepare(q).all()
   const rows=JSON.stringify(results).replaceAll('<','\\u003c')
   const prepared=template.replace('const metricLabels={','const metricLabels={'+"\"log_open\": \"Focus log opens\", \"invite_copy\": \"Copy invite taps\", \"share_x\": \"X drafts opened\", \"card_save\": \"PNG taps\", \"card_share\": \"Share sheet taps\", \"work_done\": \"Work timers completed\", \"try_chime\": \"Chime previews\", \"from_newtab\": \"New tab visits\", \"newtab_start\": \"New tab work starts\", \"from_invite\": \"Invite visits\", \"invite_start\": \"Invite work starts\", \"from_card\": \"Shared card visits\", \"card_start\": \"Shared card work starts\", \"from_morning\": \"Morning X visits\", \"morning_start\": \"Morning X work starts\", \"from_evening\": \"Evening X visits\", \"evening_start\": \"Evening X work starts\",")
-  const report=await teaBriefReport(prepared,db,results)
+  const report=await teaBriefReport(prepared.replace('const metricLabels={','const metricLabels={'+"\"link_open\": \"Open link player\", \"link_play\": \"Open player taps\", \"link_return\": \"Return to radio\", \"link_min\": \"Minimize player\", \"link_expand\": \"Expand player\", \"link_stop\": \"Stop external player\", \"link_out\": \"Open original\", \"listen_start\": \"Share listening taps\", \"listen_copy\": \"Copy listening invite\", \"listen_join\": \"Join listening taps\", \"listen_leave\": \"Leave listening\", \"listen_hide\": \"Dismiss listening invite\", \"link_s\": \"External player open time\", \"listen_s\": \"Listening session time\", \"pick_sunset\": \"Sunset selections\", \"pick_midnight\": \"Midnight selections\", \"pick_terrace\": \"Terrace selections\", \"pick_porch\": \"Porch selections\", \"pick_drift\": \"Drift selections\", \"pick_lantern\": \"Lantern selections\", \"listen_help\": \"Listening guide taps\", \"listen_guide_open\": \"Open player from guide\","),db,results)
   return send(200,report.replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
  }catch{return send(503,shell('<h1>Report unavailable</h1><p>Reload in a moment.</p>'))}
 }
@@ -1417,3 +1420,215 @@ async function teaBriefReport(template,db,results){
  }catch{return template}
 }
 
+// One media clock per invitation. A heartbeat can reveal an offer, never
+// a URL. Only the two live seats can open the clock or start hosting it.
+const listenLife=95000
+const listenTable=`CREATE TABLE IF NOT EXISTS tibo_listen (
+ party TEXT PRIMARY KEY, seat TEXT UNIQUE NOT NULL REFERENCES tibo_buddy(seat) ON DELETE CASCADE,
+ joined INTEGER NOT NULL, media TEXT NOT NULL, at INTEGER NOT NULL
+)`
+const listenPair=`WITH pair AS (
+ SELECT b.seat,b.joined FROM tibo_buddy b JOIN tibo_presence p ON p.id=b.seat
+ WHERE b.party=? AND p.seen>? AND p.seen=b.seen ORDER BY b.joined,b.rowid LIMIT 2
+)`
+function teaListenState(value){
+ if(!value||typeof value.url!=='string'||typeof value.playing!=='boolean'||
+    !Number.isFinite(value.position)||value.position<0||!Number.isSafeInteger(value.index)||value.index<0||
+    Object.keys(value).length!==4)return null
+ const media=teaParseMedia(value.url)
+ if(!media)return null
+ return {url:media.url,position:value.position,playing:value.playing,index:value.index}
+}
+// Read one redirect header from the fixed short-link service. No user URL,
+// cookies or host headers are forwarded and the destination is never fetched.
+async function teaResolveBili(code){
+ const response=await fetch('https://b23.tv/'+code,{method:'HEAD',redirect:'manual',signal:AbortSignal.timeout(4500)})
+ const location=response.headers.get('Location')||''
+ if(![301,302,303,307,308].includes(response.status)||
+    !/^https:\/\/(?:(?:www|m)\.)?bilibili\.com\//i.test(location))return null
+ const parsed=teaParseMedia(location)
+ if(!parsed||!/^https:\/\/(?:(?:www|m)\.)?bilibili\.com\//i.test(parsed.url))return null
+ return parsed.url
+}
+async function teaListen(request,db,path){
+ const h={...headers,'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type',
+  'Access-Control-Max-Age':'600','Vary':'Origin'}
+ const send=(status,data)=>new Response(data==null?null:JSON.stringify(data),{status,headers:h})
+ const fail=(status,error)=>send(status,{error})
+ if(request.headers.get('Origin')!==host)return fail(403,'Origin not allowed')
+ if(request.method==='OPTIONS')return send(204,null)
+ if(request.method!=='POST')return fail(405,'POST required')
+ if(new URL(request.url).search)return fail(400,'Invalid request')
+ if(request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')
+  return fail(415,'Expected JSON')
+ if(!request.body)return fail(400,'Missing request')
+ let body
+ try{
+  const reader=request.body.getReader(), bytes=new Uint8Array(4096)
+  let size=0
+  for(;;){
+   const {done,value}=await reader.read()
+   if(done)break
+   if(size+value.length>bytes.length){await reader.cancel();return fail(413,'Too large')}
+   bytes.set(value,size);size+=value.length
+  }
+  body=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes.subarray(0,size)))
+  if(!body||typeof body!=='object'||Array.isArray(body))throw Error()
+ }catch{return fail(400,'Invalid request')}
+ if(path==='/resolve-bili'){
+  const {code}=body
+  if(Object.keys(body).length!==1||typeof code!=='string'||!/^[A-Za-z0-9]{1,64}$/.test(code)||
+     teaBiliCode('https://b23.tv/'+code)!==code)return fail(400,'Invalid short link')
+  try{
+   const url=await teaResolveBili(code)
+   return url?send(200,{url}):fail(422,'Use a full Bilibili video link')
+  }catch{return fail(502,'Short link unavailable')}
+ }
+ const {id,party,state}=body
+ if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id)||
+    typeof party!=='string'||!/^[a-f0-9]{32}$/.test(party)||
+    Object.keys(body).some(k=>!['id','party','state'].includes(k)))return fail(400,'Invalid seat')
+ if(!db)return fail(503,'Unavailable')
+ const now=Date.now(),cutoff=now-listenLife
+ try{
+  const media=state==null?null:teaListenState(state)
+  if(state!=null&&!media)return fail(400,'Invalid playback state')
+  const group=await seatDigest('party:'+party),seat=await seatDigest(id)
+  const sql=(q,...args)=>db.prepare(listenPair+' '+q).bind(group,now-activeWindow,...args)
+  // D1 runs the conditional write and resulting read in one transaction.
+  // A guest never displaces an active host, even on simultaneous starts.
+  const batch=[]
+  if(state===null)batch.push(sql(`DELETE FROM tibo_listen
+   WHERE party=? AND seat=? AND at<=? AND EXISTS(SELECT 1 FROM pair WHERE seat=?)`,group,seat,now,seat))
+  else if(media)batch.push(sql(`INSERT INTO tibo_listen(party,seat,joined,media,at)
+   SELECT ?,seat,joined,?,? FROM pair WHERE seat=?
+   ON CONFLICT(party) DO UPDATE SET seat=excluded.seat,joined=excluded.joined,media=excluded.media,at=excluded.at
+   WHERE at<=excluded.at AND (seat=excluded.seat OR at<=? OR NOT EXISTS(
+    SELECT 1 FROM pair WHERE seat=tibo_listen.seat AND joined=tibo_listen.joined))`,
+    group,JSON.stringify(media),now,seat,cutoff))
+  batch.push(sql(`SELECT (SELECT COUNT(*) FROM pair)=2 AS paired,s.seat=me.seat AS mine,s.media,s.at
+   FROM pair me LEFT JOIN tibo_listen s ON s.party=? AND s.at>?
+   AND EXISTS(SELECT 1 FROM pair WHERE seat=s.seat AND joined=s.joined) WHERE me.seat=?`,group,cutoff,seat))
+  const row=(await db.batch(batch)).at(-1).results[0]
+  if(!row)return fail(403,'Join the invitation first')
+  if(state!==undefined&&row.media&&!row.mine)return fail(409,'Your friend is hosting')
+  if(media&&(!row.mine||row.at!==now))return fail(409,'Playback has changed')
+  const current=row.media?teaListenState(JSON.parse(row.media)):null
+  return send(200,{now,paired:!!row.paired,mine:!!row.mine,state:current?{...current,at:row.at}:null})
+ }catch(e){
+  if(String(e).includes('no such table'))return fail(403,'Join the invitation first')
+  return fail(503,'Listening unavailable')
+ }
+}
+
+// Public media links only. No HTML, custom iframe sources, redirects or network I/O.
+// Construct both destinations from an allowlisted provider and validated path parts.
+function teaParseMedia(value){
+ if(typeof value!=='string'||value.length>4096)return null
+ let s=value.trim()
+ // Bilibili's Share button can copy a title alongside its one URL.
+ const share=/^[^<>]*?[\s】：](https:\/\/(?:(?:www|m)\.)?bilibili\.com\/video\/[^\s<>]+)$/i.exec(s)
+ if(share&&!s.slice(0,-share[1].length).includes('://'))s=share[1]
+ if(!/^https:\/\/[a-z0-9.-]+\//i.test(s)||/[\s\\<>"\x00-\x1f\x7f]/.test(s))return null
+ const path=s.split(/[?#]/,1)[0]
+ if(/\/(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c/i.test(path))return null
+ let u
+ try{u=new URL(s)}catch{return null}
+ if(u.protocol!=='https:'||u.port||u.username||u.password)return null
+ const host=u.hostname,p=u.pathname.replace(/\/$/,''),q=u.searchParams
+ const item=(kind,label,url,embed)=>({kind,label,url,embed})
+ const time=raw=>{
+  if(!raw||raw.length>20)return 0
+  const hms=/^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s?)?$/.exec(raw)
+  if(!hms)return 0
+  const n=Number(hms[1]||0)*3600+Number(hms[2]||0)*60+Number(hms[3]||0)
+  return n>0&&n<=604800?n:0
+ }
+ if(['www.youtube.com','youtube.com','m.youtube.com','music.youtube.com','youtu.be','www.youtube-nocookie.com'].includes(host)){
+  const short=host==='youtu.be',embedOnly=host==='www.youtube-nocookie.com'
+  if(embedOnly&&!p.startsWith('/embed/'))return null
+  const playlist=!short&&['/playlist','/embed','/embed/videoseries'].includes(p)
+  const id=short?p.slice(1):p==='/watch'?q.get('v'):/^\/(?:shorts|live|embed)\/([a-zA-Z0-9_-]+)$/.exec(p)?.[1]
+  const video=playlist?'':id
+  if(!playlist&&(!video||!/^[a-zA-Z0-9_-]{11}$/.test(video)))return null
+  const raw=q.get('list'),list=raw&&/^[a-zA-Z0-9_-]{10,128}$/.test(raw)?raw:''
+  if(!video&&!list)return null
+  const start=time(q.get('t')||q.get('start')||(/^#t=([^&]+)/.exec(u.hash)?.[1]))
+  const web=new URL(video?'https://www.youtube.com/watch':'https://www.youtube.com/playlist')
+  const player=new URL('https://www.youtube.com/embed'+(video?'/'+video:''))
+  if(video)web.searchParams.set('v',video)
+  if(list){
+   web.searchParams.set('list',list)
+   player.searchParams.set('listType','playlist')
+   player.searchParams.set('list',list)
+  }
+  if(start){web.searchParams.set('t',start+'s');player.searchParams.set('start',String(start))}
+  for(const [key,val] of [['controls','1'],['playsinline','1'],['autoplay','0'],['enablejsapi','1']])player.searchParams.set(key,val)
+  const result=item('youtube','YouTube',web.href,player.href)
+  if(video)result.video=video
+  if(list)result.list=list
+  if(start)result.start=start
+  return result
+ }
+ if(['www.bilibili.com','m.bilibili.com','bilibili.com','player.bilibili.com'].includes(host)){
+  let id
+  if(host==='player.bilibili.com'&&p==='/player.html'){
+   if(q.has('episodeId')||q.has('seasonId'))return null
+   id=q.get('bvid')||('av'+q.get('aid'))
+  }else if(host!=='player.bilibili.com')id=/^\/video\/([^/]+)$/.exec(p)?.[1]
+  if(!id||! /^(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,15})$/.test(id))return null
+  const web=new URL('https://www.bilibili.com/video/'+id+'/')
+  const player=new URL('https://player.bilibili.com/player.html')
+  if(id.startsWith('BV'))player.searchParams.set('bvid',id)
+  else player.searchParams.set('aid',id.slice(2))
+  const page=q.get('p'),start=time(q.get('t'))
+  if(page&&/^[1-9][0-9]{0,4}$/.test(page)){web.searchParams.set('p',page);player.searchParams.set('p',page)}
+  if(start){web.searchParams.set('t',String(start));player.searchParams.set('t',String(start))}
+  player.searchParams.set('autoplay','0')
+  player.searchParams.set('danmaku','0')
+  const result=item('bilibili','Bilibili',web.href,player.href)
+  if(start)result.start=start
+  return result
+ }
+ if(host==='open.spotify.com'){
+  const m=/^\/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:embed\/)?((?:track|playlist|album|episode|show)\/[A-Za-z0-9]{22})$/.exec(p)
+  return m?item('spotify','Spotify','https://open.spotify.com/'+m[1],'https://open.spotify.com/embed/'+m[1]):null
+ }
+ if(['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(host)){
+  const m=/^\/([a-zA-Z0-9_-]{1,100})\/(?:sets\/)?[a-zA-Z0-9_-]{1,160}$/.exec(p)
+  if(!m||/^(?:discover|you|stream|search|charts|stations|settings|upload|pages|go|login|oauth|connect)$/i.test(m[1])||p.endsWith('/sets'))return null
+  const url='https://soundcloud.com'+p
+  return item('soundcloud','SoundCloud',url,'https://w.soundcloud.com/player/?url='+encodeURIComponent(url)+'&auto_play=false&show_comments=false')
+ }
+ if(host==='music.apple.com'||host==='embed.music.apple.com'){
+  const m=/^\/([a-zA-Z]{2})\/(album|song|playlist)\/(?:([^/]{1,900})\/)?([^/]+)$/.exec(p)
+  if(!m)return null
+  const [,region,kind,title,id]=m
+  if(kind==='playlist'?!/^pl\.[a-zA-Z0-9_-]{5,128}$/.test(id):!/^[1-9]\d{0,15}$/.test(id))return null
+  let slug=''
+  if(title){
+   try{slug=decodeURIComponent(title)}catch{return null}
+   if(/[\x00-\x1f\x7f\/\\<>"?#%]/.test(slug)||slug.length>240)return null
+   slug=encodeURIComponent(slug).replace(/'/g,'%27')+'/'
+  }
+  let dest='/'+region.toLowerCase()+'/'+kind+'/'+slug+id
+  const song=q.get('i')
+  if(kind==='album'&&song&&/^[1-9]\d{0,15}$/.test(song))dest+='?i='+song
+  return item('apple','Apple Music','https://music.apple.com'+dest,'https://embed.music.apple.com'+dest)
+ }
+ if(host==='vimeo.com'||host==='www.vimeo.com'||host==='player.vimeo.com'){
+  const id=(host==='player.vimeo.com'?/^\/video\/([1-9]\d{0,11})$/:/^\/([1-9]\d{0,11})$/).exec(p)?.[1]
+  if(!id||q.has('h'))return null
+  return item('vimeo','Vimeo','https://vimeo.com/'+id,'https://player.vimeo.com/video/'+id+'?autoplay=0&dnt=1')
+ }
+ return null
+}
+
+// Only the path code is sent for optional short-link resolution.
+function teaBiliCode(value){
+ if(typeof value!=='string'||value.length>4096)return ''
+ const s=value.trim()
+ const m=/(?:^|[\s】：])https:\/\/b23\.tv\/([a-zA-Z0-9]{4,24})\/?(?:\?[A-Za-z0-9._%&=+-]+)?$/i.exec(s)
+ if(!m||s.slice(0,m.index).includes('://')||/[<>\\"]/.test(s))return ''
+ return m[1]
+}

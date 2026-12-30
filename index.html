@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=27">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=29">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -47,7 +47,7 @@
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
-<button id="inviteSeat" type="button" aria-label="Invite a friend to sit next to you" title="Invite a friend · Copy link">
+<button id="inviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
 <button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
@@ -60,7 +60,7 @@
  <span id="occupancy"></span>
  <button id="scenery" type="button" aria-label="Show classroom background" aria-pressed="false" title="Show classroom background"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m3 18 5-5 3 3 5-6 5 6"/></svg><span>Background</span></button>
  <button id="dayNight" aria-label="Light mode" title="Light mode" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg></button>
- <button id="focusInviteSeat" type="button" aria-label="Invite a friend to sit next to you" title="Invite a friend · Copy link">
+ <button id="focusInviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
 <button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
@@ -195,12 +195,15 @@
    <span class="cafe-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
   </div>
 <div class="station-tracks" role="group" aria-label="Track controls">
-  <label class="track-menu">
+  <label class="track-menu" id="cafeTrackMenu">
    <select id="cafeTrack" aria-label="Choose a track">
     <optgroup label="Lo-fi">
      <option value="sunset">Sunset</option>
      <option value="midnight">Midnight</option>
      <option value="terrace">Terrace</option>
+     <option value="porch">Porch</option>
+     <option value="drift">Drift</option>
+     <option value="lantern">Lantern</option>
     </optgroup>
     <optgroup label="Sounds">
      <option value="dark">Dark noise</option>
@@ -214,9 +217,39 @@
   <button id="cafeNext" type="button" title="Next track" aria-label="Next track">
    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5v14l10-7z" fill="currentColor"/><path d="M19 5v14" stroke-width="3"/></svg>
   </button>
+  <button type="button" id="teaLink" title="Play a link · YouTube, Bilibili and more" aria-label="Play a link" aria-expanded="false" aria-controls="linkPanel">
+   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 15l8-8m-6 0 3-3a5 5 0 0 1 7 7l-3 3M14 17l-3 3a5 5 0 0 1-7-7l3-3"/></svg><span>Link</span>
+  </button>
   <button id="cafeApple" type="button" title="Apple Background Sounds" aria-label="Apple Background Sounds" aria-haspopup="dialog" hidden>Apple <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></button>
  </div>
+ <section id="linkPanel" aria-label="Play a link" hidden>
+  <div class="linkHeader">
+   <button id="linkBack" type="button" aria-label="Back to radio" title="Back to radio"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg><span id="linkBackLabel">Radio</span></button>
+   <button type="button" id="linkExpand" aria-label="Expand player" title="Expand player" hidden>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 14a9 9 0 1 1 18 0v4M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg>
+    <span id="miniSource"></span>
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg>
+   </button>
+   <a id="linkOriginal" target="_blank" rel="noopener noreferrer" hidden></a>
+   <button type="button" id="linkStop" aria-label="Stop playback and return to radio" title="Stop playback and return to radio" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <form id="linkForm">
+   <input id="linkInput" type="text" inputmode="url" enterkeyhint="go" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="none" maxlength="4096" aria-label="Video, song or playlist link" placeholder="Paste a video or playlist link" required>
+   <button type="submit" id="linkPlay" aria-label="Open player" title="Open player"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="M10 9v6l5-3z" fill="currentColor" stroke-width="1"/></svg>Open</button>
+  </form>
+  <div id="linkFrame" hidden></div>
+  <div class="linkActions" hidden>
+   <button id="listenTogether" type="button" title="Copy an invite for one friend">Listen together</button>
+   <button id="listenHelp" type="button" aria-label="How to listen together" title="How to listen together" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#info"/></svg></button>
+   <button id="listenCopy" type="button" hidden>Copy invite</button>
+  </div>
+  <div id="linkNote" role="status"></div>
+ </section>
 </aside>
+<div id="listenOffer" hidden>
+ <button id="listenJoin" type="button">Friend is listening <strong>Join</strong></button>
+ <button id="listenDismiss" type="button" aria-label="Dismiss listening invitation">×</button>
+</div>
 <section id="studyZone" role="img" aria-label="Study room · Connecting" hidden>
  <div class="wallWrap"><div><canvas id="studyWall" width="344" height="60" aria-hidden="true"></canvas></div></div><div class="wallGap"></div>
  <div id="studyFloor" aria-hidden="true"><span id="youTag" hidden>YOU</span><span id="friendTag" hidden>FRIEND</span></div>
@@ -261,5 +294,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=28"></script>
+<script type="module" src="app.mjs?v=30"></script>
 </body></html>

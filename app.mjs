@@ -339,13 +339,40 @@ function teaTakeInvite(){
   }catch{}
  }
  window.addEventListener('hashchange',take)
+ const normal=$('inviteSeat'),focus=$('focusInviteSeat')
+ const inviteSeen=typeof teaNewFeature==='function'?teaNewFeature('invite-listen-v1',normal,focus):null
+ function guide(copied=false,manual=''){
+  const intro=manual?'Copy the link below and send it privately to one friend.':
+   copied?'Invite copied. Send it privately to one friend.':'Copy an invite and send it privately to one friend.'
+  dialog('Listen together',
+   '<div class="teaGuide"><ol><li>'+intro+(manual?'<input id="seatLink" type="text" readonly aria-label="Invitation link">':'')+'</li>'+
+   '<li>Open <b>Link</b> in the player. Paste a video or playlist and press <b>Open</b>.</li>'+
+   '<li>Tap <b>Listen together</b>. Your friend opens the invite and taps <b>Join</b>.</li></ol>'+
+   '<small>YouTube follows your controls. Bilibili shares an estimated start time.</small>'+
+   '<button id="guideOpen" type="button">Open player</button></div>')
+  const go=$('guideOpen')
+  if(go)go.onclick=()=>{
+   $('dialog').close()
+   const station=$('station')
+   if(station.hasAttribute('data-mini'))$('linkExpand').click()
+   else if(!station.hasAttribute('data-link'))$('teaLink').click()
+   else if(!station.hasAttribute('data-screen'))$('linkInput').focus()
+  }
+  if(manual){const field=$('seatLink');field.value=manual;field.focus();field.select()}
+  inviteSeen?.()
+ }
+ const help=$('listenHelp')
+ if(help)help.onclick=()=>guide()
  async function copy(){
+  const first=normal?.hasAttribute?.('data-new')||focus?.hasAttribute?.('data-new')
   const url=teaPairLink(teaInviteMinutes)
   if(!document.body.classList.contains('in-cafe'))location.hash='tea'
   try{
    await navigator.clipboard.writeText(url)
+   if(first){guide(true);return}
    toast('Invite copied. Send it to one friend to sit together.')
   }catch{
+   if(first){guide(false,url);return}
    dialog('Sit next to me','<p>Send this link to one friend. Stay in Tea Time to sit together.</p><input id="seatLink" type="text" readonly aria-label="Invitation link">')
    const input=$('seatLink')
    input.value=url;input.focus();input.select()
@@ -1368,7 +1395,7 @@ function setupPresence(cafe){
  const endpoint=new URL('/presence',cloudFeed)
  const post={method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'}
  const room=$('cafe'),volume=$('cafeVolume'),mute=$('cafeMute')
- const listening=()=>room?.hasAttribute('data-playing')&&(volume?.value==null||+volume.value>0)
+ const listening=()=>$('station')?.hasAttribute?.('data-listening')||$('station')?.hasAttribute?.('data-yt-playing')||room?.hasAttribute('data-playing')&&(volume?.value==null||+volume.value>0)
  const fresh=(at,ms)=>at<=Date.now()&&at>Date.now()-ms
  const known=n=>Number.isSafeInteger(n)&&n>=0
  let active=false,live=false,away=false,offline=navigator.onLine===false,busy=false
@@ -1533,7 +1560,8 @@ function setupPresence(cafe){
 // main thread's frame rate never controls the beat. All sounds are made here.
 function teaInstruments(song='sunset'){
  const night=song==='midnight', terrace=song==='terrace'
- const rate=24000, beat=night?.96:terrace?.64:.8, pi=Math.PI*2, rnd=Math.random
+ const porch=song==='porch', drift=song==='drift', lantern=song==='lantern'
+ const rate=24000, beat=porch?.84:drift?1.08:lantern?.72:night?.96:terrace?.64:.8, pi=Math.PI*2, rnd=Math.random
  const cache=new Map()
  const make=(time,f)=>{
   const a=new Float32Array(Math.round(time*rate))
@@ -1584,16 +1612,77 @@ function teaInstruments(song='sunset'){
  })
  // A hand-swept brush and short muted rim. Reuse buffers across phrases.
  let slow=0,fast=0
- const brush=night&&make(.7,t=>{
+ const brush=(night||lantern)&&make(.7,t=>{
   const w=rnd()*2-1;slow+=.08*(w-slow);fast+=.43*(w-fast)
   return (fast-slow)*Math.sin(Math.PI*t/.7)**2*(.84+.16*Math.sin(67*t))
  })
- const rim=terrace&&make(.13,t=>(1-Math.exp(-880*t))*(.59*Math.sin(pi*456*t)+
+ const rim=(terrace||lantern)&&make(.13,t=>(1-Math.exp(-880*t))*(.59*Math.sin(pi*456*t)+
    .29*Math.sin(pi*762*t)+.12*(rnd()*2-1))*Math.exp(-43*t))
+ // Gently detuned strings, soft pads, tines and a breathy reed. Each
+ // pitched voice is rendered once, then reused across all later phrases.
+ const sine=(porch||drift||lantern)&&make(4096/rate,t=>Math.sin(pi*t*rate/4096))
+ function tone(k,v){
+  const key=v+':'+k
+  if(cache.has(key))return cache.get(key)
+  // Seconds, attack rate, decay rate, tuning spread, paired string,
+  // second and third partials, and the release rate of those partials.
+  const [seconds,on,off,spread,pair,two,three,damp]={
+   nylon:[2.38,174,1.63,1.0017,.16,.31,.14,3.6],
+   thumb:[2.6,106,1.16,.9994,.10,.32,.085,2.7],
+   cloud:[3.6,3.8,.43,1.0031,.38,.085,.044,.66],
+   drop:[3.6,23,.82,1.0013,.21,.105,.16,1.9],
+   root:[3.6,9,.63,1.0011,.14,.15,.053,.9],
+   wood:[1.58,106,1.97,.9992,.11,.41,.153,3.25],
+   tine:[2.26,73,1.78,1.0033,.20,.16,.22,5],
+   reed:[1.66,19,1.3,1.001,.14,.18,.30,1.2]
+  }[v]
+  const a=new Float32Array(Math.round(seconds*rate))
+  const step=440*Math.pow(2,(k-69)/12)*4096/rate
+  const attack=Math.exp(-on/rate),decay=Math.exp(-off/rate),color=Math.exp(-damp/rate)
+  let h=1,g=1,bright=1
+  for(let i=0;i<a.length;i++){
+   const p=i*step,body=sine[p&4095]*(1-pair)+sine[(p*spread)&4095]*pair
+   const edge=two*sine[(2*p)&4095]+three*sine[(3.001*p)&4095]
+   a[i]=.8*(1-h)*g*(body+edge*bright)
+   h*=attack;g*=decay;bright*=color
+  }
+  cache.set(key,a)
+  return a
+ }
  // Each voicing has a separate bass note and a small pool for sparse answers.
  // Midnight: descending D minor ninth chords with an ascending answer.
  // The third phrase thins out before an altered dominant returns home.
- const bars=night?[
+ const bars=porch?[
+  // Open A voicings, an alternating thumb, then a bass walk home.
+  [45,[52,59,61,66],[69,71,73]], [44,[52,59,64,68],[71,68,64]],
+  [42,[52,57,61,66],[69,66,64]], [38,[54,57,61,64],[66,69,73]],
+  [37,[52,57,59,64],[73,71,69]], [35,[50,57,61,64],[66,62,64]],
+  [40,[52,57,59,62],[69,71,66]], [40,[52,56,62,66],[68,66,64]],
+  [37,[52,56,59,64],[64,68,71]], [42,[52,59,61,66],[69,68,66]],
+  [35,[54,57,61,62],[66,64,62]], [40,[52,56,62,66],[64,68,71]],
+  [38,[54,57,61,64],[73,69,66]], [37,[52,57,59,64],[71,69,64]],
+  [35,[50,57,61,66],[62,64,66]], [40,[52,56,59,62],[71,68,64]]
+ ]:drift?[
+  // Floating add-nine chords. One sustained common tone threads each pair.
+  [42,[52,57,61,68],[76,73,69]], [44,[51,59,64,68],[71,75,76]],
+  [33,[52,56,61,71],[73,76,80]], [35,[54,59,63,73],[78,75,71]],
+  [37,[52,56,59,68],[76,71,68]], [35,[54,59,63,73],[75,73,71]],
+  [33,[52,56,61,71],[68,69,73]], [44,[52,59,64,66],[71,76,78]],
+  [38,[54,57,61,64],[69,73,76]], [42,[50,57,61,64],[76,78,73]],
+  [40,[52,59,61,66],[71,68,66]], [42,[52,57,61,68],[69,73,76]],
+  [33,[52,56,61,68],[80,76,73]], [35,[54,59,63,68],[78,75,71]],
+  [40,[52,57,59,66],[69,71,76]], [37,[52,56,59,64],[71,68,64]]
+ ]:lantern?[
+  // Major ninths and a borrowed minor fourth over a walking low line.
+  [34,[53,57,60,62],[65,69,72,74]], [33,[53,55,60,64],[67,69,72,76]],
+  [31,[53,57,58,62],[70,69,65,62]], [36,[52,58,62,69],[67,70,74,76]],
+  [33,[55,59,60,64],[72,71,67,64]], [38,[54,58,60,64],[69,66,70,72]],
+  [31,[53,58,60,62],[70,67,65,62]], [36,[53,58,62,67],[65,67,70,74]],
+  [29,[52,55,57,60],[69,67,64,60]], [29,[51,55,56,60],[68,67,63,60]],
+  [39,[50,55,58,65],[67,70,74,77]], [38,[53,57,58,62],[69,70,65,62]],
+  [31,[53,57,58,62],[74,70,69,65]], [33,[49,55,58,65],[73,70,67,65]],
+  [38,[53,57,60,64],[69,72,76,77]], [29,[51,57,62,67],[72,69,67,63]]
+ ]:night?[
   [38,[53,57,60,64],[69,72,76]], [36,[52,55,59,62],[74,71,67]],
   [34,[50,53,57,60],[65,69,72]], [33,[49,55,58,64],[70,67,64]],
   [38,[53,60,64,69],[77,76,72]], [41,[52,57,60,67],[69,72,67]],
@@ -1628,6 +1717,7 @@ function teaInstruments(song='sunset'){
  function phrase(){
   const a=new Float32Array(Math.round((duration+3.6)*rate))
   const mix=(wave,start,gain,hold=4)=>{
+   gain*=porch?.84:drift?1.34:lantern?.92:1
    const from=Math.max(0,Math.round(start*rate)), length=Math.min(wave.length,Math.round(hold*rate),a.length-from)
    const fade=Math.min(Math.round(.065*rate),length>>2)
    for(let i=0;i<length;i++)a[from+i]+=wave[i]*gain*Math.min(1,(length-i)/fade)
@@ -1636,6 +1726,66 @@ function teaInstruments(song='sunset'){
    const m=index++%bars.length,[root,chord,accents]=bars[m],base=4*beat*bar
    const hit=(pos,delay=0)=>base+pos*beat+delay
    const cycle=Math.floor((index-1)/bars.length)%4
+   if(porch){
+    // Fingerpicked triplets with a different turn on alternate passes.
+    const turn=(m+cycle)%4, shape=[[0,2,1,3,2,0],[1,3,2,0,2,1],[0,1,3,2,1,2],[1,2,3,0,2,3]][turn]
+    mix(tone(root,'thumb'),hit(0),.235,2.24)
+    mix(tone(chord[0]-12,'thumb'),hit(2,.008),.17,1.79)
+    for(let j=0;j<shape.length;j++){
+     const finger=shape[j],at=[1,2,4,7,8,10][j]/3
+     if(j===5&&m%4===3)continue
+     mix(tone(chord[finger],'nylon'),hit(at,.004+rnd()*.016),.129+rnd()*.019,1.84)
+    }
+    for(const [at,i] of (m%4===3?[[0,0],[1,1]]:turn<2?[[0,0],[1.67,1],[3,2]]:[[.66,1],[2,2],[3.66,0]])){
+     const lead=tone(accents[i],'nylon')
+     mix(lead,hit(at,.018),.154+rnd()*.014)
+     mix(lead,hit(at,.36),.024,1.77)
+    }
+    continue
+   }
+   if(drift){
+    // Long key releases cover the bar line with a new quiet answering swell.
+    mix(tone(root,'root'),hit(0),.128,3.6)
+    mix(tone(root,'root'),hit(2.23),.084,3.3)
+    for(let j=0;j<4;j++){
+     const pad=tone(chord[j],'cloud')
+     mix(pad,hit(j*.117),.066,3.6)
+     mix(pad,hit(2.11+(3-j)*.104),.054,3.59)
+    }
+    const shape=[[[.18,0],[1.72,1],[2.54,2]],[[1.2,0],[3.06,2]],[[.63,2],[2.43,0]],[[.06,1]]][(m+cycle)%4]
+    for(const [at,i] of shape){
+     const soft=tone(accents[i],'drop')
+     mix(soft,hit(at,rnd()*.046),.103+rnd()*.017)
+     mix(soft,hit(at,.81),.03,2.67)
+     mix(soft,hit(at,1.62),.012,1.86)
+    }
+    continue
+   }
+   if(lantern){
+    const lift=.61+rnd()*.033,open=m%4===3,turn=bars[(m+1)%bars.length][0]
+    // Upright bass pickup leads to the next chord. Short off-beat comping.
+    mix(tone(root,'wood'),hit(0),.268)
+    mix(tone(root+7,'wood'),hit(2),.17,1.12)
+    if(open||m%2===0)mix(tone(turn+(turn>=root?-1:1),'wood'),hit(3+lift),.122,.37)
+    for(const at of (open?[lift,2.05]:m%2?[.04,1+lift,3.03]:[lift,2+lift])){
+     for(let j=0;j<4;j++)mix(tone(chord[j],'tine'),hit(at,j*.01),.099-j*.006,at<1?.87:.55)
+    }
+    mix(kick,hit(0),.308)
+    if(!open)mix(kick,hit(m%2?1+lift:2),.196)
+    for(const at of [1,3]){
+     mix(rim,hit(at,.019),.125)
+     mix(brush,hit(at-.37),.093,.57)
+    }
+    const notes=[[[0,0],[lift,1],[1+lift,3],[3,2]],[[1,0],[1+lift,1],[2,2]],
+     [[lift,3],[2,2],[2+lift,1]],[[0,2],[1,3]]][(m+cycle)%4]
+    for(const [at,j] of notes){
+     if(m%4===2&&cycle===2)break
+     const line=tone(accents[j],'reed')
+     mix(line,hit(at,.024+rnd()*.021),.111,open?1.26:.71)
+     mix(line,hit(at,.38),.019,.82)
+    }
+    continue
+   }
    if(night){
     const rest=m>=8&&m<=10
     // Sparse, rolled voicings alternate with one-note echoes in half time.
@@ -2729,8 +2879,13 @@ function setupCafe(){
  const box=$('cafe'),count=$('cafeCount'),btn=$('cafePlay'),status=$('cafeStatus'),slider=$('cafeVolume'),mute=$('cafeMute')
  const seats=typeof setupSeats==='function'?setupSeats():null
  const select=$('cafeTrack'),skip=$('cafeNext'),apple=$('cafeApple')
- const groups={lofi:['sunset','midnight','terrace'],noise:['dark','balanced','rain','ocean']}
+ const groups={lofi:['sunset','midnight','terrace','porch','drift','lantern'],noise:['dark','balanced','rain','ocean']}
  const modes={lofi:$('cafeLofi'),noise:$('cafeNoise')}
+ const tracksSeen=typeof teaNewFeature==='function'?teaNewFeature('lofi-pack-v1',$('cafeTrackMenu')):null
+ if(tracksSeen){
+  select.addEventListener?.('click',tracksSeen)
+  select.addEventListener?.('keydown',e=>{if([' ','Enter','ArrowDown','ArrowUp'].includes(e.key))tracksSeen()})
+ }
  const key='tibo-time.radio.'
  function read(k){try{return localStorage.getItem(key+k)}catch{return null}}
  function save(k,v){try{localStorage.setItem(key+k,String(v))}catch{}}
@@ -2867,6 +3022,7 @@ function setupCafe(){
  }
  function choose(m,track=current[m]){
   if(!groups[m]?.includes(track)||playing&&mode===m&&current[m]===track)return
+  if(m==='lofi'&&['porch','drift','lantern'].includes(track))tracksSeen?.()
   mode=m;current[mode]=track;paused=false
   save('mode',mode);save(mode,track);save('paused',false)
   release();paint(false);play()
@@ -2898,8 +3054,10 @@ function setupCafe(){
   if(!playing){paused=false;save('paused',false);play()}
   btn.focus({preventScroll:true})
  }
- hide.onclick=()=>{hint(false);expand(false);toggle.focus({preventScroll:true})}
- station.onkeydown=e=>{if(e.key==='Escape'&&e.target!==select)hide.onclick()}
+ let linkSeat=''
+ const links=typeof setupTeaLinks==='function'?setupTeaLinks({station,expand,pauseLocal(){paused=true;stop()}}):null
+ hide.onclick=()=>{hint(false);if(links?.minimize())return;links?.close();expand(false);toggle.focus({preventScroll:true})}
+ station.onkeydown=e=>{if(e.key==='Escape'&&e.target!==select){if(station.hasAttribute?.('data-link'))$('linkBack').click();else hide.onclick()}}
  return {
   watch(fn){watch=fn},inUse,
   setActive(on){
@@ -2908,12 +3066,17 @@ function setupCafe(){
    if(on)regular?.draw()
    if(inRoom===!!on)return
    inRoom=!!on
-   if(!on)hint(false)
+   if(!on){
+    hint(false)
+    if(links?.minimize())return
+    links?.close()
+   }
    expand(!!on)
    if(on&&!paused&&!playing)play()
   },
-  setSeat(id){seats?.setSeat?.(id)},
+  setSeat(id){linkSeat=id;seats?.setSeat?.(id)},
   setOnline(n,readers,buddy){
+   if(n!=null)links?.presence(linkSeat,buddy)
    seats?.setOnline(n,readers,buddy)
    const known=Number.isSafeInteger(n)&&n>=0
    count.toggleAttribute('data-live',known)
@@ -3060,6 +3223,7 @@ function setupUsage(){
  }
  let converted=false
  let enabled=false,away=false,opened=false,section='',seen=false,playing=false,focusing=false,chat=false
+ let linkVisible=false,pairedListening=false
  let mark=Date.now(),idle=mark+90000,cycle=0,period=0,timerUntil=0,session=''
  const visible=()=>!away&&!document.hidden&&!document.prerendering
  const cafe=()=>document.body.classList.contains('in-cafe')
@@ -3085,6 +3249,8 @@ function setupUsage(){
      if(focusing)add('focus_s',active/1000,section,hour)
      if(chat)add('chat_s',active/1000,section,hour)
     }
+    if(linkVisible&&seen)add('link_s',(until-t)/1000,section,hour)
+    if(pairedListening)add('listen_s',(until-t)/1000,section,hour)
     if(playing)add('playback_s',(until-t)/1000,section,hour)
     if(timerUntil>t)add(session,(Math.min(until,timerUntil)-t)/1000,'tea',hour)
     t=until
@@ -3094,6 +3260,8 @@ function setupUsage(){
   if(wake)idle=now+90000
   seen=visible()&&document.hasFocus()
   playing=$('cafe').hasAttribute('data-playing')
+  linkVisible=$('station')?.hasAttribute?.('data-screen')
+  pairedListening=$('station')?.hasAttribute?.('data-listening')
   focusing=document.body.classList.contains('focus')
   chat=!$('chat').hidden
   if(section||cafe()||!$('poll').hidden)section=view()
@@ -3154,6 +3322,8 @@ function setupUsage(){
  const actions=new Map(Object.entries({
   dailyEntry:'log_open',dailyCopy:'invite_copy',inviteSeat:'invite_copy',focusInviteSeat:'invite_copy',
   dailyPost:'share_x',dailySave:'card_save',dailyNative:'card_share',tryChime:'try_chime',
+  listenHelp:'listen_help',guideOpen:'listen_guide_open',teaLink:'link_open',linkPlay:'link_play',linkExpand:'link_expand',linkStop:'link_stop',linkOriginal:'link_out',listenCopy:'listen_copy',
+  listenJoin:'listen_join',listenDismiss:'listen_hide',
   sync:'refresh',alerts:'alerts',myWindow:'set_reset',regularInfo:'set_reset',syncUsage:'sync_usage',
   timerChoice:'timer_open',editDuration:'timer_edit',pomoRestart:'timer_reset',cafeLofi:'lofi',cafeNoise:'sounds',cafeNext:'track',
   pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',focusEstimate:'focus_switch',
@@ -3170,6 +3340,8 @@ function setupUsage(){
   if(!b||b.disabled)return
   const id=b.id,k=actions.get(id)
   if(k)add(k)
+  else if(id==='linkBack')add($('station').hasAttribute('data-screen')?'link_min':'link_return')
+  else if(id==='listenTogether')add($('station').hasAttribute('data-listening')?'listen_leave':'listen_start')
   else if(id==='feedButton')add($('stream').hidden?'posts':'posts_close')
   else if(id==='startFocus')add(focusing?'focus_exit':'focus_enter')
   else if(id==='pomoPlay')add($('timerPanel').classList.contains('running')?'timer_pause':'timer_start')
@@ -3192,13 +3364,18 @@ function setupUsage(){
  },true)
  document.addEventListener('change',e=>{
   if(!enabled||!visible()||!e.isTrusted)return
-  if(e.target===$('cafeTrack')){sample(true);add('track')}
+  if(e.target===$('cafeTrack')){
+   sample(true);add('track')
+   const choice=e.target.selectedIndex
+   if(Number.isInteger(choice)&&choice>=0&&choice<6)add(['pick_sunset','pick_midnight','pick_terrace','pick_porch','pick_drift','pick_lantern'][choice])
+  }
   if(e.target===$('cafeVolume')){sample(true);add('volume')}
  },true)
  for(const type of ['pointerdown','keydown','wheel','touchstart','pointermove'])document.addEventListener(type,e=>{
   if(enabled&&visible()&&e.isTrusted&&Date.now()>idle-89000)sample(true)
  },{capture:true,passive:true})
  const observer=new MutationObserver(checkReady)
+ if($('station'))observer.observe($('station'),{attributes:true,attributeFilter:['data-screen','data-listening']})
  for(const [target,field] of [[document.body,'class'],[$('cafe'),'data-playing'],[$('chat'),'hidden'],[$('poll'),'hidden']])
   observer.observe(target,{attributes:true,attributeFilter:[field]})
  window.addEventListener('focus',()=>sample(true))
@@ -3734,3 +3911,626 @@ function setupTeaChat(){
  }
 }
 setupTeaChat()
+
+// Public media links only. No HTML, custom iframe sources, redirects or network I/O.
+// Construct both destinations from an allowlisted provider and validated path parts.
+function teaParseMedia(value){
+ if(typeof value!=='string'||value.length>4096)return null
+ let s=value.trim()
+ // Bilibili's Share button can copy a title alongside its one URL.
+ const share=/^[^<>]*?[\s】：](https:\/\/(?:(?:www|m)\.)?bilibili\.com\/video\/[^\s<>]+)$/i.exec(s)
+ if(share&&!s.slice(0,-share[1].length).includes('://'))s=share[1]
+ if(!/^https:\/\/[a-z0-9.-]+\//i.test(s)||/[\s\\<>"\x00-\x1f\x7f]/.test(s))return null
+ const path=s.split(/[?#]/,1)[0]
+ if(/\/(?:\.|%2e){1,2}(?:\/|$)|%2f|%5c/i.test(path))return null
+ let u
+ try{u=new URL(s)}catch{return null}
+ if(u.protocol!=='https:'||u.port||u.username||u.password)return null
+ const host=u.hostname,p=u.pathname.replace(/\/$/,''),q=u.searchParams
+ const item=(kind,label,url,embed)=>({kind,label,url,embed})
+ const time=raw=>{
+  if(!raw||raw.length>20)return 0
+  const hms=/^(?:(\d{1,3})h)?(?:(\d{1,5})m)?(?:(\d{1,6})s?)?$/.exec(raw)
+  if(!hms)return 0
+  const n=Number(hms[1]||0)*3600+Number(hms[2]||0)*60+Number(hms[3]||0)
+  return n>0&&n<=604800?n:0
+ }
+ if(['www.youtube.com','youtube.com','m.youtube.com','music.youtube.com','youtu.be','www.youtube-nocookie.com'].includes(host)){
+  const short=host==='youtu.be',embedOnly=host==='www.youtube-nocookie.com'
+  if(embedOnly&&!p.startsWith('/embed/'))return null
+  const playlist=!short&&['/playlist','/embed','/embed/videoseries'].includes(p)
+  const id=short?p.slice(1):p==='/watch'?q.get('v'):/^\/(?:shorts|live|embed)\/([a-zA-Z0-9_-]+)$/.exec(p)?.[1]
+  const video=playlist?'':id
+  if(!playlist&&(!video||!/^[a-zA-Z0-9_-]{11}$/.test(video)))return null
+  const raw=q.get('list'),list=raw&&/^[a-zA-Z0-9_-]{10,128}$/.test(raw)?raw:''
+  if(!video&&!list)return null
+  const start=time(q.get('t')||q.get('start')||(/^#t=([^&]+)/.exec(u.hash)?.[1]))
+  const web=new URL(video?'https://www.youtube.com/watch':'https://www.youtube.com/playlist')
+  const player=new URL('https://www.youtube.com/embed'+(video?'/'+video:''))
+  if(video)web.searchParams.set('v',video)
+  if(list){
+   web.searchParams.set('list',list)
+   player.searchParams.set('listType','playlist')
+   player.searchParams.set('list',list)
+  }
+  if(start){web.searchParams.set('t',start+'s');player.searchParams.set('start',String(start))}
+  for(const [key,val] of [['controls','1'],['playsinline','1'],['autoplay','0'],['enablejsapi','1']])player.searchParams.set(key,val)
+  const result=item('youtube','YouTube',web.href,player.href)
+  if(video)result.video=video
+  if(list)result.list=list
+  if(start)result.start=start
+  return result
+ }
+ if(['www.bilibili.com','m.bilibili.com','bilibili.com','player.bilibili.com'].includes(host)){
+  let id
+  if(host==='player.bilibili.com'&&p==='/player.html'){
+   if(q.has('episodeId')||q.has('seasonId'))return null
+   id=q.get('bvid')||('av'+q.get('aid'))
+  }else if(host!=='player.bilibili.com')id=/^\/video\/([^/]+)$/.exec(p)?.[1]
+  if(!id||! /^(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,15})$/.test(id))return null
+  const web=new URL('https://www.bilibili.com/video/'+id+'/')
+  const player=new URL('https://player.bilibili.com/player.html')
+  if(id.startsWith('BV'))player.searchParams.set('bvid',id)
+  else player.searchParams.set('aid',id.slice(2))
+  const page=q.get('p'),start=time(q.get('t'))
+  if(page&&/^[1-9][0-9]{0,4}$/.test(page)){web.searchParams.set('p',page);player.searchParams.set('p',page)}
+  if(start){web.searchParams.set('t',String(start));player.searchParams.set('t',String(start))}
+  player.searchParams.set('autoplay','0')
+  player.searchParams.set('danmaku','0')
+  const result=item('bilibili','Bilibili',web.href,player.href)
+  if(start)result.start=start
+  return result
+ }
+ if(host==='open.spotify.com'){
+  const m=/^\/(?:intl-[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:embed\/)?((?:track|playlist|album|episode|show)\/[A-Za-z0-9]{22})$/.exec(p)
+  return m?item('spotify','Spotify','https://open.spotify.com/'+m[1],'https://open.spotify.com/embed/'+m[1]):null
+ }
+ if(['soundcloud.com','www.soundcloud.com','m.soundcloud.com'].includes(host)){
+  const m=/^\/([a-zA-Z0-9_-]{1,100})\/(?:sets\/)?[a-zA-Z0-9_-]{1,160}$/.exec(p)
+  if(!m||/^(?:discover|you|stream|search|charts|stations|settings|upload|pages|go|login|oauth|connect)$/i.test(m[1])||p.endsWith('/sets'))return null
+  const url='https://soundcloud.com'+p
+  return item('soundcloud','SoundCloud',url,'https://w.soundcloud.com/player/?url='+encodeURIComponent(url)+'&auto_play=false&show_comments=false')
+ }
+ if(host==='music.apple.com'||host==='embed.music.apple.com'){
+  const m=/^\/([a-zA-Z]{2})\/(album|song|playlist)\/(?:([^/]{1,900})\/)?([^/]+)$/.exec(p)
+  if(!m)return null
+  const [,region,kind,title,id]=m
+  if(kind==='playlist'?!/^pl\.[a-zA-Z0-9_-]{5,128}$/.test(id):!/^[1-9]\d{0,15}$/.test(id))return null
+  let slug=''
+  if(title){
+   try{slug=decodeURIComponent(title)}catch{return null}
+   if(/[\x00-\x1f\x7f\/\\<>"?#%]/.test(slug)||slug.length>240)return null
+   slug=encodeURIComponent(slug).replace(/'/g,'%27')+'/'
+  }
+  let dest='/'+region.toLowerCase()+'/'+kind+'/'+slug+id
+  const song=q.get('i')
+  if(kind==='album'&&song&&/^[1-9]\d{0,15}$/.test(song))dest+='?i='+song
+  return item('apple','Apple Music','https://music.apple.com'+dest,'https://embed.music.apple.com'+dest)
+ }
+ if(host==='vimeo.com'||host==='www.vimeo.com'||host==='player.vimeo.com'){
+  const id=(host==='player.vimeo.com'?/^\/video\/([1-9]\d{0,11})$/:/^\/([1-9]\d{0,11})$/).exec(p)?.[1]
+  if(!id||q.has('h'))return null
+  return item('vimeo','Vimeo','https://vimeo.com/'+id,'https://player.vimeo.com/video/'+id+'?autoplay=0&dnt=1')
+ }
+ return null
+}
+
+// Only the path code is sent for optional short-link resolution.
+function teaBiliCode(value){
+ if(typeof value!=='string'||value.length>4096)return ''
+ const s=value.trim()
+ const m=/(?:^|[\s】：])https:\/\/b23\.tv\/([a-zA-Z0-9]{4,24})\/?(?:\?[A-Za-z0-9._%&=+-]+)?$/i.exec(s)
+ if(!m||s.slice(0,m.index).includes('://')||/[<>\\"]/.test(s))return ''
+ return m[1]
+}
+
+// A two-seat listening session uses the same short-lived admission as the desks.
+// No media URL is sent to the room until the host chooses Listen together.
+function teaListenSession(ui){
+ let seat='',pair=false,role='',group='',rev=0,timer,posting=false,dirty=false,failed=0
+ let sent,stopSignal,ignored=false,available=false,joining=false
+ const interval=delay=>{clearTimeout(timer);if(role)timer=setTimeout(pulse,delay)}
+ const origin=new URL('/listen',cloudFeed)
+ async function call(id,party,state,signal){
+  const r=await fetch(origin,{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',
+   headers:{'Content-Type':'application/json'},body:JSON.stringify({id,party,state}),signal:signal||AbortSignal.timeout(7000)})
+  if(!r.ok)throw Object.assign(Error('Listen unavailable'),{status:r.status})
+  return r.json()
+ }
+ function clear(send=true){
+  const id=seat,p=group,host=role==='host'
+  clearTimeout(timer);rev++;role=group='';dirty=posting=joining=false;sent=null;failed=0
+  stopSignal?.abort()
+  if(send&&host&&id&&p)call(id,p,null).catch(()=>{})
+  ignored=available
+  ui.mode('',pair);ui.offer(false)
+ }
+ function describe(body){
+  const state=body?.state,media=state&&teaParseMedia(state.url)
+  if(!media||!Number.isFinite(state.position)||!Number.isFinite(state.at)||!Number.isFinite(body.now))return null
+  return {media,position:state.position+(state.playing?Math.max(0,Math.min(95000,body.now-state.at))/1000:0),
+   playing:state.playing===true,index:state.index||0,at:state.at,received:Date.now()}
+ }
+ async function pulse(){
+  if(!role||posting)return
+  if(!seat||group!==teaParty){clear(false);return}
+  const turn=rev,host=role==='host'
+  posting=true;dirty=false
+  const update=host?ui.snapshot():undefined
+  if(host&&!update){clear();return}
+  const abort=stopSignal=new AbortController(),timeout=setTimeout(()=>abort.abort(),7200)
+  let delay=host?26000:4000
+  try{
+   const body=await call(seat,group,update,abort.signal)
+   if(rev!==turn)return
+   if(group!==teaParty){clear(false);return}
+   failed=0
+   if(host){
+    if(!body.mine)throw Object.assign(Error('Busy'),{status:409})
+    sent={...update,local:Date.now()}
+    ui.mode(role,body.paired)
+   }else{
+    const next=describe(body)
+    if(!next||body.mine||!body.paired){clear(false);ui.note('Your friend stopped sharing. You can keep listening.');return}
+    ui.follow(next)
+   }
+  }catch(error){
+   if(rev!==turn)return
+   if(error.status===409||error.status===400||++failed>=4){
+    clear(false)
+    ui.note(error.status===409?'Your friend is already sharing. Join their session instead.':'Couldn’t connect. Reopen your seat invite and try again.')
+    if(error.status===409){ignored=false;ui.offer(true)}
+    return
+   }
+   delay=failed*1300
+   if(failed>1)ui.note('Reconnecting to your friend…')
+  }finally{
+   clearTimeout(timeout)
+   if(rev===turn){posting=false;interval(dirty?200:delay)}
+  }
+ }
+ function changed(){
+  if(role!=='host')return
+  if(posting){dirty=true;return}
+  interval(260)
+ }
+ async function join(){
+  if(joining||role||!seat||!teaParty)return
+  joining=true
+  const turn=rev,id=seat,p=teaParty
+  try{
+   const body=await call(id,p)
+   if(turn!==rev||seat!==id||teaParty!==p)return
+   const next=describe(body)
+   if(!next||body.mine||!body.paired)throw Error()
+   role='guest';group=teaParty;failed=0
+   ui.offer(false)
+   ui.follow(next,true);ui.mode(role,true)
+   interval(4000)
+  }catch{
+   if(turn!==rev||seat!==id||teaParty!==p)return
+   clear(false);ui.failed('Your friend’s session is unavailable.')
+  }finally{if(turn===rev)joining=false}
+ }
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&role)interval(500)
+ })
+ return {
+  changed,join,leave:clear,
+  hideOffer(){ignored=true;ui.offer(false)},
+  host(){
+   if(role||joining)return
+   if(!seat||!teaParty){ui.note('Waiting for your seat. Try again in a moment.');return}
+   role='host';group=teaParty;failed=0
+   ui.offer(false);ui.mode(role,pair,true)
+   pulse()
+  },
+  // Some YouTube seeks do not change the player state. Publish only a
+  // meaningful deviation from the last running clock, never a 1 Hz heartbeat.
+  checkSeek(){
+   if(role!=='host'||posting||!sent)return
+   const state=ui.snapshot()
+   if(!state||state.url!==sent.url)return
+   const expected=sent.position+(sent.playing?(Date.now()-sent.local)/1000:0)
+   if(state.index!==sent.index||Math.abs(state.position-expected)>3)changed()
+  },
+  role:()=>role,
+  presence(id,peer){
+   if(id&&seat&&id!==seat&&role)clear(false)
+   if(id)seat=id
+   if(!id)return
+   const changedPair=pair!==!!peer
+   pair=!!peer
+   if(group&&group!==teaParty){clear(false);return}
+   if(!peer?.listening)ignored=false
+   available=!!peer?.listening
+   ui.offer(available&&!ignored&&!role)
+   if(role==='host'&&changedPair&&sent)ui.mode(role,pair)
+   if(role==='guest'&&!pair)interval(250)
+  }
+ }
+}
+
+let teaYTReady
+function teaYouTubeAPI(){
+ if(window.YT?.Player)return Promise.resolve(window.YT)
+ if(teaYTReady)return teaYTReady
+ teaYTReady=new Promise((resolve,reject)=>{
+  const s=document.createElement('script')
+  let timer
+  function fail(){clearTimeout(timer);s.remove();teaYTReady=null;reject(Error('Player API unavailable'))}
+  timer=setTimeout(fail,14000)
+  s.src='https://www.youtube.com/iframe_api'
+  s.referrerPolicy='strict-origin-when-cross-origin'
+  s.onerror=fail
+  const old=window.onYouTubeIframeAPIReady
+  window.onYouTubeIframeAPIReady=()=>{
+   clearTimeout(timer)
+   if(window.YT?.Player)resolve(window.YT)
+   else fail()
+   try{old?.()}catch{}
+  }
+  document.head.append(s)
+ })
+ return teaYTReady
+}
+
+// Attach to the user's existing YouTube embed. Only an accepted invitation
+// calls follow(). The official controls stay available throughout.
+function teaLinkYT(frame,media,events){
+ let player,ready=false,dead=false,blocked=false,waiting=null,reported='',audible=false
+ let lastSeek=-Infinity,lastPlay=-Infinity,lastSwitch=-Infinity,lastIndex=-1,failed=false,cue=''
+ const note=text=>{if(!dead)events.note(text)}
+ function playing(on){
+  if(on===audible)return
+  audible=on;events.playing(on)
+ }
+ function fail(){
+  if(dead||failed)return
+  failed=true;ready=false;waiting=null;playing(false)
+  note('YouTube sync is unavailable. Try the player controls or open the link on YouTube.')
+ }
+ function read(){
+  if(dead||!ready||!player)return null
+  try{
+   const state=player.getPlayerState(),pos=player.getCurrentTime()
+   const i=media.list?player.getPlaylistIndex?.():0
+   return {state,index:Number.isSafeInteger(i)&&i>=0?i:0,
+    position:Number.isFinite(pos)&&pos>=0?pos:0}
+  }catch{return null}
+ }
+ function snapshot(){
+  const s=read()
+  return s?{playing:s.state===1,index:s.index,position:s.position}:null
+ }
+ function apply(){
+  if(!waiting||blocked||failed||dead)return
+  const s=read()
+  if(!s)return
+  const next=waiting,now=Date.now()
+  waiting=null
+  const age=Number.isFinite(next.received)?Math.max(0,now-next.received):0
+  if(age>95000)return
+  if(s.state===3){waiting=next;return}
+  const position=next.position+(next.playing?age/1000:0)
+  try{
+   const playlist=media.list&&player.getPlaylist?.()
+   // A different item or an out-of-range clock can be an interstitial.
+   // Leave it alone and wait for another regular host update.
+   const expected=media.list?playlist?.[s.index]:media.video
+   const current=player.getVideoUrl?.()
+   if(current&&expected){
+    const id=/[?&]v=([a-zA-Z0-9_-]{11})(?:&|#|$)/.exec(current)?.[1]
+    if(id&&id!==expected)return
+   }
+   if(media.list&&next.index!==s.index){
+    if(playlist?.length&&next.index>=playlist.length)return
+    if(now-lastSwitch<6000&&next.index===lastIndex){waiting=next;return}
+    lastSwitch=now;lastIndex=next.index
+    if(next.playing){
+     waiting=next
+     player.playVideoAt(next.index)
+    }else{
+     player.cuePlaylist({listType:'playlist',list:media.list,index:next.index,startSeconds:position})
+    }
+    return
+   }
+   const duration=player.getDuration?.()
+   if(duration>0&&position>duration+1)return
+   const drift=Math.abs(position-s.position)
+   if(!next.playing&&s.state===1)player.pauseVideo()
+   // seekTo can start a cued player. Never request it while waiting paused.
+   if(!next.playing&&s.state!==1&&s.state!==2){
+    const key=s.index+':'+Math.floor(position)
+    if(drift>.75&&key!==cue&&now-lastSeek>=6000){
+     cue=key;lastSeek=now
+     if(media.list)player.cuePlaylist({listType:'playlist',list:media.list,index:s.index,startSeconds:position})
+     else if(media.video)player.cueVideoById?.({videoId:media.video,startSeconds:position})
+    }
+    return
+   }
+   if(next.playing&&s.state===0&&duration>0&&position>=duration-1)return
+   if(drift>(next.playing?3:.75)&&now-lastSeek>=6000){
+    lastSeek=now
+    player.seekTo(position,true)
+   }
+   if(next.playing&&s.state!==1&&now-lastPlay>=6000){
+    lastPlay=now
+    player.playVideo()
+   }
+  }catch{fail()}
+ }
+ function follow(next){
+  if(dead||failed||!next||!Number.isFinite(next.position)||next.position<0||
+     next.position>31536000||!Number.isSafeInteger(next.index)||next.index<0||next.index>100000||
+     typeof next.playing!=='boolean'||next.media?.url&&next.media.url!==media.url)return
+  waiting=next
+  apply()
+ }
+ function stateChange(e){
+  if(dead||failed||!ready)return
+  const state=e.data
+  playing(state===1)
+  if(![0,1,2,5].includes(state))return
+  if(state===1){blocked=false;cue=''}
+  const key=state+':'+read()?.index
+  if(key!==reported){reported=key;events.changed()}
+  if(state===1&&waiting)apply()
+ }
+ function destroy(){
+  if(dead)return
+  dead=true;waiting=null;ready=false;playing(false)
+  try{player?.destroy()}catch{}
+  player=null
+ }
+ teaYouTubeAPI().then(YT=>{
+  if(dead)return
+  player=new YT.Player(frame,{events:{
+   onReady(e){
+    if(dead||failed)return
+    player=e?.target||player;ready=true
+    playing(read()?.state===1)
+    apply()
+   },
+   onStateChange:stateChange,
+   onError:fail,
+   onAutoplayBlocked(){
+    if(dead||failed||blocked)return
+    blocked=true;playing(false)
+    note('Press Play in the YouTube player to join your friend.')
+   }
+  }})
+ }).catch(fail)
+ return {destroy,snapshot,follow}
+}
+
+// Use a new key when a feature ships. Each dot clears only on first use.
+function teaNewFeature(name,...buttons){
+ const key='tibo-time.new.'+name
+ const paint=v=>buttons.forEach(b=>b?.toggleAttribute?.('data-new',v))
+ let seen=false
+ try{seen=localStorage.getItem(key)==='1'}catch{}
+ const refresh=()=>paint(!seen)
+ refresh()
+ window.addEventListener('storage',e=>{if(e.key===key&&e.newValue==='1'){seen=true;refresh()}})
+ const dismiss=()=>{seen=true;refresh();try{localStorage.setItem(key,'1')}catch{}}
+ dismiss.refresh=refresh
+ return dismiss
+}
+
+function setupTeaLinks({station,expand,pauseLocal}){
+ const entry=$('teaLink'),panel=$('linkPanel')
+ if(!entry||!panel?.querySelector||!document.createElement)return null
+ const form=$('linkForm'),input=$('linkInput'),play=$('linkPlay'),back=$('linkBack')
+ const restore=$('linkExpand'),end=$('linkStop'),backLabel=$('linkBackLabel')
+ const collapseSeen=teaNewFeature('minimize-v1',back)
+ const together=$('listenTogether'),copy=$('listenCopy'),offer=$('listenOffer')
+ const frameBox=$('linkFrame'),original=$('linkOriginal'),actions=together.parentElement
+ const seen=teaNewFeature('links-v1',entry,$('musicToggle')),tried=teaNewFeature('listen-v1',together)
+ const note=text=>{$('linkNote').textContent=text}
+ const help='YouTube, Bilibili, Spotify, Apple Music, SoundCloud or Vimeo'
+ let media,yt,check,started=0,request=0,paired=false,preparing=false
+ // Keep the same document, provider controls and seat clock alive while collapsed.
+ function size(mini){
+  const active=!!media
+  mini=active&&mini
+  station.toggleAttribute('data-mini',mini)
+  back.hidden=mini
+  restore.hidden=!mini
+  end.hidden=!active
+  backLabel.textContent=active?'Minimize':'Radio'
+  back.title=active?'Minimize and keep playing':'Back to radio'
+  back.setAttribute('aria-label',back.title)
+  if(active){
+   $('miniSource').textContent=media.label
+   restore.title='Expand '+media.label+' player'
+   restore.setAttribute('aria-label',restore.title)
+  }
+  if(!active)back.removeAttribute('data-new')
+  station.scrollTop=0
+ }
+ function minimize(){
+  if(!media)return false
+  if(!station.hasAttribute('data-mini')){
+   collapseSeen()
+   request++;play.disabled=false
+   size(true)
+   restore.focus({preventScroll:true})
+  }
+  return true
+ }
+ function open(focus=true){
+  seen()
+  expand(true)
+  station.toggleAttribute('data-link',true)
+  entry.setAttribute('aria-expanded','true')
+  panel.hidden=false
+  size(false)
+  if(!media)note(help)
+  if(focus){input.focus({preventScroll:true});input.select()}
+ }
+ function dispose(){
+  clearInterval(check)
+  yt?.destroy();yt=null
+  station.removeAttribute('data-yt-playing')
+  frameBox.replaceChildren()
+ }
+ function close(){
+  if(panel.hidden)return
+  request++;play.disabled=false
+  session.leave()
+  dispose()
+  panel.hidden=actions.hidden=frameBox.hidden=original.hidden=true
+  station.removeAttribute('data-link')
+  station.removeAttribute('data-screen')
+  entry.setAttribute('aria-expanded','false')
+  original.removeAttribute('href')
+  media=null
+  size(false)
+ }
+ function description(role){
+  if(!media)return help
+  if(!role&&media.kind==='youtube')return 'Press Play in YouTube to start.'
+  if(!role)return media.kind==='bilibili'?'Friends join at an estimated time. Pause separately.':''
+  if(media.kind==='youtube')return role==='host'?'You control playback.':'Following your friend. Press Play if needed.'
+  if(media.kind==='bilibili')return 'Shared start time. Play and pause separately.'
+  return 'Same link, separate playback controls.'
+ }
+ function mode(role,pair,pending=false){
+  paired=pair;preparing=pending
+  together.textContent=role==='guest'?'Leave session':role==='host'?'Stop sharing':'Listen together'
+  together.title=role==='guest'?'Keep listening on your own':role==='host'?'Stop sharing with your friend':'Copy an invite for one friend'
+  copy.hidden=role!=='host'
+  station.toggleAttribute('data-listening',!!role)
+  note(pending?'Starting session…':role==='host'&&!pair?'Waiting for a friend to join.':description(role))
+ }
+ function mount(next,sync){
+  dispose();pauseLocal()
+  media=next
+  const url=new URL(media.embed)
+  const pos=sync?.position??media.start??0
+  if(media.kind==='youtube'){
+   const origin=window.origin||location.origin
+   if(/^https?:\/\//.test(origin))url.searchParams.set('origin',origin)
+   if(pos)url.searchParams.set('start',String(Math.floor(pos)))
+   // Use the native play button. No scripted start for the local viewer.
+   url.searchParams.set('autoplay','0')
+  }else if(media.kind==='bilibili'){
+   if(pos)url.searchParams.set('t',String(Math.floor(pos)))
+   url.searchParams.set('autoplay','1')
+  }else if(media.kind==='vimeo')url.searchParams.set('autoplay','1')
+  else if(media.kind==='soundcloud')url.searchParams.set('auto_play','true')
+  original.href=media.url
+  original.textContent=media.label+' ↗'
+  original.hidden=actions.hidden=frameBox.hidden=false
+  station.toggleAttribute('data-screen',true)
+  frameBox.dataset.kind=media.kind
+  const mini=station.hasAttribute('data-mini')
+  size(mini)
+  if(!mini)collapseSeen.refresh()
+  const frame=document.createElement('iframe')
+  frame.title=media.label+' player'
+  frame.allow='autoplay; encrypted-media; fullscreen; picture-in-picture'
+  frame.allowFullscreen=true
+  frame.referrerPolicy='strict-origin-when-cross-origin'
+  frame.src=url.href
+  frameBox.replaceChildren(frame)
+  started=Date.now()-pos*1000
+  input.value=media.url
+  input.scrollLeft=0
+  input.blur()
+  mode(session.role(),paired,preparing)
+  if(media.kind==='youtube'){
+   yt=teaLinkYT(frame,media,{changed:session.changed,note,playing:on=>{
+    station.toggleAttribute('data-yt-playing',on)
+    if(on&&!session.role())note('')
+   }})
+   check=setInterval(session.checkSeek,2000)
+  }
+  session.changed()
+ }
+ const session=teaListenSession({
+  snapshot(){
+   if(!media)return null
+   const state=yt?.snapshot()
+   const bili=media.kind==='bilibili'
+   return {url:media.url,...(state||{index:0,playing:bili,position:bili?Math.max(0,(Date.now()-started)/1000):media.start||0})}
+  },
+  mode,note,failed:toast,
+  offer:on=>{offer.hidden=!on},
+  follow(next,first){
+   if(first){request++;play.disabled=false;open(false);tried()}
+   if(first||next.media.url!==media?.url)mount(next.media,next)
+   yt?.follow(next)
+  }
+ })
+ function failure(text){
+  note(text)
+  input.focus({preventScroll:true})
+  input.select()
+ }
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const value=input.value.trim(),turn=++request
+  let next=teaParseMedia(value)
+  const code=!next&&teaBiliCode(value)
+  if(code){
+   play.disabled=true;note('Opening Bilibili…')
+   try{
+    const result=await fetch(new URL('/resolve-bili',cloudFeed),{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({code}),redirect:'error',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6500)})
+    const resolved=result.ok&&teaParseMedia((await result.json()).url)
+    if(resolved?.kind==='bilibili')next=resolved
+   }catch{}
+   if(request!==turn)return
+   play.disabled=false
+   if(!next)return failure('Couldn’t open the short link. Paste the full bilibili.com video link.')
+  }
+  if(!next){
+   if(!media){
+    original.hidden=true
+    try{
+     const web=new URL(value)
+     if(/^https:\/\//i.test(value)&&!web.username&&!web.password&&web.protocol==='https:'){
+      original.href=web.href;original.textContent='Open original ↗';original.hidden=false
+     }
+    }catch{}
+   }
+   return failure('Try a public video or playlist from YouTube, Bilibili, Spotify, Apple Music, SoundCloud or Vimeo.')
+  }
+  if(session.role()==='guest')session.leave()
+  mount(next)
+ }
+ input.oninput=()=>{
+  request++;play.disabled=false
+  if(!media){original.hidden=true;note(help)}
+ }
+ async function invite(url){
+  try{
+   await navigator.clipboard.writeText(url)
+   toast('Invite copied. Send it to one friend.')
+  }catch{
+   if(!session.role())return
+   dialog('Listen together','<p>Share this link with one friend.</p><input id="listenLink" readonly aria-label="Listening invitation">')
+   const field=$('listenLink')
+   field.value=url;field.focus();field.select()
+  }
+ }
+ together.onclick=()=>{
+  if(!media)return
+  tried()
+  if(session.role()){session.leave();return}
+  const url=teaPairLink(teaInviteMinutes)
+  // The Bilibili clock starts at mount. Sharing never restarts playback.
+  session.host()
+  if(session.role()==='host')invite(url)
+ }
+ copy.onclick=()=>invite(teaPairLink(teaInviteMinutes))
+ $('listenJoin').onclick=()=>session.join()
+ $('listenDismiss').onclick=session.hideOffer
+ entry.onclick=()=>open()
+ end.onclick=()=>{close();entry.focus({preventScroll:true})}
+ back.onclick=()=>{if(!minimize())end.onclick()}
+ restore.onclick=()=>{size(false);back.focus({preventScroll:true})}
+ return {open,close,minimize,presence:session.presence}
+}
