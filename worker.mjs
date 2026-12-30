@@ -1,5 +1,5 @@
 // Tibo Time — Cloudflare Worker. Binding: DB (D1). Cron: */2 * * * *.
-// All upstream URLs are fixed. The public API reads snapshots; cron owns updates.
+// Only cron updates the feed. The poll uses separately namespaced D1 keys.
 const host = 'https://sidiment.github.io'
 const urls = [
   'https://codex-reset.com/api/feed',
@@ -167,7 +167,7 @@ function build(old,sources,checkedAt) {
   return {feed,health,rows}
 }
 
-// One indexed lookup per public read. Archives and both snapshots commit together.
+// Archives and both snapshots commit together.
 const sql='CREATE TABLE IF NOT EXISTS tibo_time (k TEXT PRIMARY KEY, v TEXT NOT NULL)'
 async function read(db,k) {
   try {
@@ -205,22 +205,103 @@ async function sync(db) {
 
 const headers={'Access-Control-Allow-Origin':host,'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS',
   'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff','Cache-Control':'no-store'}
+
+const poll='reset-v1'
+const choices=['now','wait','skip']
+const prefix='poll:'+poll+':'
+// All scalar subqueries are exact primary-key lookups. Never scan the ballots.
+const columns=choices.map(c=>"(SELECT v FROM tibo_time WHERE k='"+prefix+c+"') AS n_"+c).join(',')
+const totals='SELECT '+columns
+function aggregate(row) {
+  const counts={now:Number(row.n_now||0),wait:Number(row.n_wait||0),skip:Number(row.n_skip||0)}
+  return {poll,counts,total:counts.now+counts.wait+counts.skip}
+}
+async function withSchema(db,run) {
+  try { return await run() }
+  catch (e) {
+    if (!String(e).includes('no such table')) throw e
+    await db.prepare(sql).run()
+    return run()
+  }
+}
+async function readFeed(db) {
+  // Append only the current aggregate to the stored snapshot, never any ballot.
+  const row=await withSchema(db,()=>db.prepare("SELECT v,"+columns+" FROM tibo_time WHERE k='feed'").first())
+  if (!row?.v) return
+  return row.v.slice(0,-1)+',"poll":'+JSON.stringify(aggregate(row))+'}'
+}
+async function cast(db,id,vote) {
+  // A random UUID is a device token, not proof of a unique person. Only store
+  // a poll-specific digest. Neither the raw token nor an address is recorded.
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(poll+':'+id.toLowerCase()))
+  const key='ballot:'+poll+':'+btoa(String.fromCharCode(...new Uint8Array(digest)))
+  // D1 executes a batch as one transaction. Every decision sees the original
+  // ballot until statement 3. An identical retry writes zero rows.
+  const result=await withSchema(db,()=>db.batch([
+    db.prepare('UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?)')
+      .bind(prefix,key,vote),
+    db.prepare("INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1")
+      .bind(prefix+vote,key,vote),
+    db.prepare('INSERT INTO tibo_time(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v')
+      .bind(key,vote),
+    db.prepare(totals)
+  ]))
+  return aggregate(result[3].results[0])
+}
+async function ballot(request) {
+  if (!request.body || Number(request.headers.get('Content-Length'))>512) return null
+  const reader=request.body.getReader(), buf=new Uint8Array(512)
+  let size=0
+  for (;;) {
+    const {value,done}=await reader.read()
+    if (done) break
+    if (size+value.length>buf.length) {await reader.cancel();return null}
+    buf.set(value,size)
+    size+=value.length
+  }
+  const item=JSON.parse(new TextDecoder().decode(buf.subarray(0,size)))
+  if (item?.poll!==poll || !choices.includes(item.vote) || typeof item.id!=='string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)) return null
+  return item
+}
 export default {
   async scheduled(event,env) { await sync(env.DB) },
-  async fetch(request,env) {
+  async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
-    const reply=(status,value)=>new Response(request.method==='HEAD'?null:value,{status,headers})
-    if (path!=='/feed.json' && path!=='/health') return reply(404,'{"error":"Not found"}')
+    const isPoll=path==='/poll'
+    const responseHeaders=isPoll?{...headers,'Access-Control-Allow-Methods':'GET, HEAD, POST, OPTIONS',
+      'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}:headers
+    const reply=(status,value)=>new Response(request.method==='HEAD'?null:value,{status,headers:responseHeaders})
+    if (!isPoll && path!=='/feed.json' && path!=='/health') return reply(404,'{"error":"Not found"}')
+    if (isPoll && ['POST','OPTIONS'].includes(request.method) && request.headers.get('Origin')!==host)
+      return reply(403,'{"error":"Origin not allowed"}')
     if (request.method==='OPTIONS') return reply(204,null)
-    if (!['GET','HEAD'].includes(request.method)) return reply(405,'{"error":"Read only"}')
+    if (!['GET','HEAD'].includes(request.method) && !(isPoll && request.method==='POST')) return reply(405,'{"error":"Method not allowed"}')
     if (!env.DB) return reply(503,'{"error":"DB binding unavailable"}')
     try {
+      if (isPoll) {
+        if (request.method==='POST') {
+          if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')
+            return reply(415,'{"error":"Expected JSON"}')
+          const item=await ballot(request).catch(()=>null)
+          if (!item) return reply(400,'{"error":"Invalid ballot"}')
+          return reply(200,JSON.stringify(await cast(env.DB,item.id,item.vote)))
+        }
+        const row=await withSchema(env.DB,()=>env.DB.prepare(totals).first())
+        return reply(200,JSON.stringify(aggregate(row)))
+      }
       const key=path==='/health'?'health':'feed'
-      let body=await read(env.DB,key)
+      const load=()=>key==='feed'?readFeed(env.DB):read(env.DB,key)
+      let body=await load()
       if (!body) {
         await sync(env.DB)
-        body=await read(env.DB,key)
+        body=await load()
       }
+      // If a cron tick is missed, allow a single background catch-up.
+      // Normal reads do no extra work and the same D1 lease guards all writers.
+      if(body && key==='feed' && ctx?.waitUntil &&
+         Date.now()-Date.parse(JSON.parse(body).checkedAt)>190000)
+        ctx.waitUntil(sync(env.DB))
       return body?reply(200,body):reply(503,'{"error":"Initializing"}')
     } catch { return reply(503,'{"error":"Storage unavailable"}') }
   }

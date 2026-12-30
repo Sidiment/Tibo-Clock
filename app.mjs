@@ -239,7 +239,7 @@ function showSources(){
  (workerCheck?'<small>Cloudflare last checked · '+stamp(workerCheck)+'</small>':'')+
  '<p>Refresh checks public indexes of '+ext('https://x.com/thsottiaux/with_replies','Tibo’s posts and replies')+'. These can lag behind X or miss posts.</p>'+providers+
  '<p>'+ext('https://codex-reset.com/api/feed','Codex Reset')+' · '+ext('https://github.com/PengZoneLab/thsottiaux-Tibo-x-monitor','PengZoneLab')+' · '+ext('https://docs.fxembed.com/','FxEmbed')+'</p>'+
- (isLocal?'<p>Local server · '+esc(data.model?.name||'Rules')+'</p>':'<p>Cloudflare checks every two minutes. This page updates every two minutes while visible. GitHub Actions is scheduled every ten minutes to score posts with MobileBERT. Runs may be delayed.</p>')+
+ (isLocal?'<p>Local server · '+esc(data.model?.name||'Rules')+'</p>':'<p>Cloudflare checks every two minutes. This page checks every two minutes while visible or when alerts are on. Browsers may pause background checks. GitHub Actions is scheduled every ten minutes to score posts with MobileBERT. Runs may be delayed.</p>')+
  '<small>'+(data.updatedAt?'Saved feed · '+stamp(data.updatedAt)+'<br>':'')+data.posts.filter(p=>p.scores).length+' of '+data.posts.length+' posts have model scores. Text rules and reviewed posts determine precise timing.</small>'+
  (data.observations.length?'<small>Last sample reset · '+stamp(data.observations[0].at)+'</small>':''))
 }
@@ -252,6 +252,8 @@ async function requestFeed(path,opts={}){
  return body
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
+const ballotUI=setupBallot()
+const alerts=setupAlerts()
 async function refresh(manual=false){
  if(busy)return
  busy=true;$('sync').disabled=true;$('sync').querySelector('span').textContent='Checking…'
@@ -263,7 +265,9 @@ async function refresh(manual=false){
   workerCheck=0
   if(location.origin==='https://sidiment.github.io'){
    try{
+    const started=Date.now()
     const cloud=await requestFeed(cloudFeed,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4500)})
+    ballotUI?.accept(cloud.poll,started)
     const t=Date.parse(cloud.worker?.checkedAt)
     const age=Date.now()-t
     if(age>=-60000&&age<300000&&!cloud.stale&&cloud.sources.some(s=>s.ok&&s.name!=='GitHub Pages')){
@@ -290,6 +294,8 @@ async function refresh(manual=false){
  }catch(e){console.warn('Live check failed',e)}
  finally{
   online=success;checked=Date.now();busy=false;$('sync').disabled=false;$('sync').querySelector('span').textContent='Refresh';freshness()
+  ballotUI?.missing()
+  if(success)alerts.check(data,pred)
   if(!data.posts.length){$('timer').textContent='Unavailable';$('evidence').textContent='Could not reach any sources. Try Refresh.'}
   if(manual){
    const count=data.posts.filter(p=>!ids.has(p.id)).length
@@ -305,13 +311,208 @@ const period=120000
 const pollPhase=12000+Math.floor(Math.random()*18000)
 function poll(){
  setTimeout(()=>{
-  if(!document.hidden)refresh()
+  if(!document.hidden||alerts.enabled())refresh()
   poll()
  },period-(Date.now()-pollPhase)%period)
 }
 poll()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(Date.now()-checked>30000)refresh()}})
 refresh()
+
+// The only vote-related data sent on a normal feed read is the public tally.
+function setupBallot(){
+ const box=$('poll')
+ if(!box||location.origin!=='https://sidiment.github.io'||!box.querySelectorAll)return
+ box.hidden=false
+ const poll='reset-v1',storageKey='tibo-time-'+poll
+ const options=[...box.querySelectorAll('[data-choice]')]
+ const total=$('voteTotal'),toggle=$('voteMode'),endpoint=new URL('/poll',cloudFeed)
+ const names=options.map(b=>b.dataset.choice)
+ const label=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
+ const read=()=>{try{return JSON.parse(localStorage.getItem(storageKey))||{}}catch{return {}}}
+ let selected=read().vote,results=names.includes(selected),saving=false,latest,previous=0
+ function valid(t){
+  return t?.poll===poll&&names.every(c=>Number.isSafeInteger(t.counts?.[c])&&t.counts[c]>=0)
+    &&t.total===names.reduce((n,c)=>n+t.counts[c],0)
+ }
+ function draw(){
+  total.textContent=saving?'Saving…':!latest?'Poll offline':label(latest.total)
+  toggle.textContent=!latest?'Retry':results?(selected?'Change vote':'Vote'):'See results'
+  toggle.disabled=saving
+  box.classList.toggle('results',!!latest&&results)
+  const shares=names.map(c=>latest?.total?100*latest.counts[c]/latest.total:0)
+  // Largest remainders keep the three displayed percentages at 100.
+  const pct=shares.map(Math.floor)
+  if(latest?.total){
+   const order=[0,1,2].sort((a,b)=>(shares[b]-pct[b])-(shares[a]-pct[a]))
+   for(let i=0,left=100-pct[0]-pct[1]-pct[2];i<left;i++)pct[order[i]]++
+  }
+  options.forEach((b,i)=>{
+   const choice=names[i],n=latest?.counts[choice]||0
+   b.disabled=saving||!latest
+   b.setAttribute('aria-pressed',String(selected===choice))
+   b.style.setProperty('--share',pct[i]+'%')
+   b.querySelector('small').textContent=latest&&results?label(n):b.dataset.line
+   b.querySelector('strong').textContent=pct[i]+'%'
+  })
+ }
+ function accept(t,started=Date.now()){
+  if(!saving&&started>=previous&&valid(t)){
+   latest=t;previous=started;selected=read().vote;draw()
+  }
+ }
+ const opts={cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'}
+ async function reload(){
+  const started=Date.now()
+  try{
+   const r=await fetch(endpoint,{...opts,signal:AbortSignal.timeout(6000)})
+   const t=await r.json()
+   if(!r.ok||!valid(t))throw Error()
+   accept(t,started)
+  }catch{if(!latest)draw();toast('Poll unavailable. Try again shortly.')}
+ }
+ toggle.onclick=()=>{
+  if(!latest)return reload()
+  results=!results;draw()
+  if(results&&Date.now()-previous>5000)reload()
+ }
+ async function cast(vote){
+  const saved=read()
+  if(saved.vote===vote&&!saved.pending){results=true;selected=vote;draw();return}
+  let id
+  try{
+   id=saved.id||crypto.randomUUID()
+   localStorage.setItem(storageKey,JSON.stringify({id,vote:saved.vote,pending:true}))
+  }catch{toast('Allow local storage to keep one vote per browser.');return}
+  const r=await fetch(endpoint,{...opts,method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({poll,id,vote}),signal:AbortSignal.timeout(9000)})
+  const t=await r.json()
+  if(!r.ok||!valid(t))throw Error()
+  latest=t;previous=Date.now();selected=vote;results=true
+  try{localStorage.setItem(storageKey,JSON.stringify({id,vote}))}catch{}
+  toast(({now:'Vote saved. Paws on the button!',wait:'Vote saved. One last prompt…',skip:'Vote saved. Enjoy the catnap.'})[vote])
+  if(!matchMedia('(prefers-reduced-motion:reduce)').matches&&!paused){
+   const motion={now:[0,-9,0,-5,0],wait:[0,-4,0],skip:[0,4,0]}[vote]
+   canvas.animate?.(motion.map(y=>({transform:'translateY('+y+'px)'})),{duration:470,easing:'ease-out'})
+  }
+ }
+ for(const b of options)b.onclick=async()=>{
+  if(saving||!latest)return
+  saving=true;draw()
+  try{
+   const vote=()=>cast(b.dataset.choice)
+   if(navigator.locks)await navigator.locks.request(storageKey,vote)
+   else await vote()
+  }catch{toast('Could not confirm your vote. Try again.')}
+  finally{saving=false;draw()}
+ }
+ window.addEventListener('storage',e=>{if(e.key===storageKey&&read().vote&&!read().pending){results=true;reload()}})
+ $('aboutPoll').onclick=()=>dialog('Community poll','<p>What would you do with the red button? This fan poll has no effect on Codex limits or the countdown.</p><p>Pick another answer to switch your vote. Totals update when the feed refreshes.</p><small>One vote per browser. Voting creates a random local ID. The server stores a hash of that ID and your choice. Only totals are public. A different browser or clearing site data can count you again.</small>')
+ return {accept,missing(){if(!latest&&!saving)draw()}}
+}
+
+// Desktop notifications while a tab is open. Permission alone is not an opt-in.
+function setupAlerts(){
+ const key='tibo-time.alerts.v1', opened=Date.now(), button=$('alerts')
+ const supported=window.isSecureContext && typeof Notification==='function' && typeof Notification.requestPermission==='function'
+ function read(){
+  try{return JSON.parse(localStorage.getItem(key)||'{}')||{}}catch{return null}
+ }
+ function save(state){
+  try{localStorage.setItem(key,JSON.stringify(state));return true}catch{return false}
+ }
+ const enabled=()=>supported && Notification.permission==='granted' && !!read()?.since
+ function sync(){
+  const on=enabled()
+  button.dataset.enabled=String(on)
+  button.querySelector('span').textContent=on?'Alerts on':'Alerts'
+  button.setAttribute('aria-label','Desktop alerts, '+(on?'on':'off'))
+ }
+ function send(title,body,tag){
+  try{
+   const n=new Notification('Tibo Time · '+title,{body,icon:new URL('./tibo.jpg',location.href).href,tag:'tibo-time-'+tag})
+   n.onclick=()=>{window.focus();n.close()}
+   n.onerror=()=>toast('Delivery failed. Check browser and system notification settings.')
+   return true
+  }catch{return false}
+ }
+ function panel(message=''){
+  sync()
+  const on=enabled()
+  const storage='Allow site storage in your browser to save alert settings.'
+  const issue=!supported?'Try Chrome or Edge on a computer over HTTPS.':
+    !read()?storage:Notification.permission==='denied'?'Notifications are blocked. Open site settings beside the address bar, allow notifications and reload.':''
+  const actions=on?'<button id="alertTest">Send test</button><button id="alertOff">Turn off</button>':
+    '<button id="alertEnable">Enable alerts</button>'
+  dialog('Desktop alerts',
+   '<p>Get notified when Tibo gives a reset time, confirms a reset, or a sample account sees one. Estimates stay on this page.</p>'+
+   '<div class="explain">Keep a tab open. Background tabs can be paused, so alerts may arrive late or be missed.</div>'+
+   '<small>On Windows, allow notifications for this site in Chrome or Edge. In Settings → System → Notifications, turn on your browser and check Do not disturb.</small>'+
+   '<div class="alert-actions">'+(issue?'':actions)+'</div><p role="status" id="alertStatus">'+esc(issue||message)+'</p>')
+  if(issue)return
+  const status=$('alertStatus')
+  if(on){
+   $('alertTest').onclick=()=>{status.textContent=send('Test alert','Desktop alerts are on. This is a test.','test')?
+    'Test sent. If it didn’t appear, check your browser and Windows settings.':'This browser couldn’t send a desktop notification.'}
+   $('alertOff').onclick=()=>{
+    if(!save({})){status.textContent=storage;return}
+    panel('Alerts are off.');$('alertEnable')?.focus()
+   }
+  }else{
+   $('alertEnable').onclick=async e=>{
+    const trigger=e.currentTarget
+    trigger.disabled=true
+    try{
+     const permission=Notification.permission==='granted'?'granted':await Notification.requestPermission()
+     if(permission!=='granted'){
+      status.textContent=permission==='denied'?'Blocked. Allow notifications in browser site settings and reload.':'Permission dismissed. Alerts are still off.'
+     }else if(!save({since:Date.now()})) status.textContent=storage
+     else{
+      sync()
+      if(trigger.isConnected && $('dialog').open){panel('Alerts are on for this browser.');$('alertTest')?.focus()}
+     }
+    }catch{status.textContent='Couldn’t enable notifications. Try a desktop browser.'}
+    finally{trigger.disabled=false}
+   }
+  }
+ }
+ button.setAttribute('aria-haspopup','dialog')
+ button.onclick=()=>panel()
+ window.addEventListener('storage',e=>{if(e.key===key||e.key===null)sync()})
+ window.addEventListener('focus',sync)
+ sync()
+
+ function check(data,pred){
+  if(!enabled())return
+  function notify(){
+   const state=read(), now=Date.now()
+   if(!state?.since||!enabled())return
+   // No backfill on sign-up, reopen, or resume after a long sleep.
+   const floor=Math.max(opened,state.since,now-20*60000)
+   const fresh=t=>t>floor && t<=now
+   const observed=Math.max(0,...(data.observations||[]).map(o=>Date.parse(o.at)).filter(fresh))
+   const confirmed=Math.max(0,...(data.posts||[]).filter(p=>p.analysis?.status==='confirmed').map(p=>Date.parse(p.at)).filter(fresh))
+   const latest=Math.max(observed,confirmed)
+   if(latest && latest>(state.reset||0) && now-(state.sent||0)>=3600000){
+    state.reset=latest;state.sent=now
+    if(save(state) && !send(confirmed?'Reset confirmed':'Reset observed',
+     (confirmed?'Tibo reported a reset.':'A sample account saw a reset.')+' Check your own usage page.','reset'))
+     toast('Couldn’t send a desktop alert. Check your settings.')
+   }
+   const p=pred?.post,a=p?.analysis
+   if(!['at','by','around'].includes(pred?.mode)||a?.status!=='forecast'||!fresh(Date.parse(p.at)))return
+   const target=Date.parse(a.target)
+   if(target!==pred.target||target<=now||target===state.target||Date.parse(p.at)<=(state.reset||0))return
+   state.target=target
+   if(save(state) && !send('Reset announced','Tibo expects a reset '+pred.mode+' '+stamp(target)+'.','time-'+target))
+    toast('Couldn’t send a desktop alert. Check your settings.')
+  }
+  // Serialize the read, claim and notification across tabs in Chrome and Edge.
+  if(navigator.locks)return navigator.locks.request(key,notify).catch(()=>{})
+  notify()
+ }
+ return {enabled,check}
+}
 
 // Count first visits on the production site only. This sends a shared site key,
 // never a per-user ID. Polling and the Refresh button only read the count.
