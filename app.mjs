@@ -311,7 +311,7 @@ const period=120000
 const pollPhase=28000+Math.floor(Math.random()*16000)
 function poll(){
  setTimeout(()=>{
-  if(!document.hidden||alerts.enabled())refresh()
+  if(!document.hidden||alerts.enabled()||ballotUI?.watching?.())refresh()
   poll()
  },period-(Date.now()-pollPhase)%period)
 }
@@ -338,7 +338,9 @@ function setupBallot(){
  const progress=$('goalProgress'),goalCount=$('goalCount')
  const roundOf=t=>t?.round||1
  const storedVote=t=>{const s=read();return (s.round||1)===roundOf(t)?s.vote:undefined}
- let linked=false
+ let linked=false,wasWaiting=false
+ const reviewing=()=>location.hash==='#review-round-1'
+ const watching=()=>reviewing()&&roundOf(latest)===1
  const asked='2026-12-30T00:08:58.273Z'
  const originPost='https://x.com/thsottiaux/status/2138064766333804799'
  function goal(){
@@ -348,6 +350,19 @@ function setupBallot(){
   goalCount.textContent=progress.value.toLocaleString('en-US')+' / 1,000'
   $('roundNo').textContent='Round '+n.toLocaleString('en-US')
   $('roundLog').disabled=false
+  if(reviewing()){
+   document.title=(n===1?latest.total.toLocaleString('en-US')+' / 1,000 votes':'Reply ready')+' · Tibo Time'
+   if($('liveRound'))$('liveRound').textContent='Round '+n+' is open · '+label(latest.total)+' of 1,000.'
+   if(n>1){
+    $('roundLog').textContent='Review round 1 reply'
+    $('roundLog').onclick=()=>showRounds(1,true)
+    if(wasWaiting&&$('liveRound')&&$('dialog').open){
+     $('dialog').close()
+     showRounds(1,true)
+    }
+   }
+   wasWaiting=n===1
+  }
   if(!linked&&!$('dialog').open&&/^#(rounds|round-\d+|review-round-\d+)$/.test(location.hash)){
    linked=true
    const wanted=Number(location.hash.match(/\d+$/)?.[0])||0
@@ -368,7 +383,7 @@ function setupBallot(){
   const start=r.round===1?asked:r.startAt
   const obs=data.observations.filter(o=>Date.parse(o.at)>=Date.parse(start)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))[0]
   const outcome=obs?'<small>Reset observed · '+stamp(obs.at)+' · '+duration(start,obs.at)+(r.round===1?' after Tibo’s question':' after this round opened')+'</small>':'<small>Waiting for a reset observation.</small>'
-  const message=review?'<h3>Reply for review</h3><div class="words">'+esc(replyText(r))+'</div>'+ext('https://twitter.com/intent/tweet?in_reply_to=2138064766333804799&text='+encodeURIComponent(replyText(r)),'Review reply on X')+'<small>Check the account and the original post before sending. Only reply once.</small>':''
+  const message=review?'<h3>Reply for review</h3><div class="words">'+esc(replyText(r))+'</div>'+ext('https://twitter.com/intent/tweet?in_reply_to=2138064766333804799&text='+encodeURIComponent(replyText(r)),'Review reply on X')+'<small>Check the account and the original post before sending. Only reply once. If the composer doesn’t open as a reply, paste the text under '+ext(originPost,'Tibo’s original post')+'.</small>':''
   return '<h3>Round '+r.round+' · 1,000 votes</h3><small>Closed '+stamp(r.at)+'</small><div class="explain">'+breakdown+'</div>'+outcome+message
  }
  function resetCard(o){
@@ -378,7 +393,8 @@ function setupBallot(){
  async function showRounds(wanted=0,review=false){
   const active=roundOf(latest)
   const r1=active===1
-  dialog('Rounds & resets','<p>Round '+active+' is open · '+label(latest.total)+' of 1,000.</p><div id="logBody" aria-live="polite">Loading history…</div><small>Reset times come from a sample account. Your limits may update at a different time. Vote counts are recorded when we detect a reset.</small>')
+  const reminder=review&&r1?'<small>Keep this tab open. It checks every two minutes for the first 1,000 votes. Once the reply is ready, review it and send it from your X account. Background tabs may pause.</small>':''
+  dialog('Rounds & resets','<p id="liveRound" role="status">Round '+active+' is open · '+label(latest.total)+' of 1,000.</p>'+reminder+'<div id="logBody"  aria-live="polite">Loading history…</div><small>Reset times come from a sample account. Your limits may update at a different time. Vote counts are recorded when we detect a reset.</small>')
   const body=$('logBody')
   const load=async q=>{
    const r=await fetch(endpoint.href+q,{...opts,signal:AbortSignal.timeout(6500)})
@@ -500,7 +516,7 @@ function setupBallot(){
  }
  window.addEventListener('storage',e=>{if(e.key===storageKey&&read().vote&&!read().pending){results=true;reload()}})
  $('aboutPoll').onclick=()=>dialog('Community poll','<p>Every 1,000 votes, we publish the final tally here and start a fresh round. You can change your choice until that round closes.</p><p>Round 1 prepares a public reply to '+ext(originPost,'Tibo’s question')+' signed “— Tibo Time #TiboTime”. The site owner sends it from their own X account after review. Voting never posts from your account.</p><p>Poll rounds and Codex resets are separate. We log the time a sample account sees a reset, how long it waited, and the vote count when detected.</p><small>One vote per browser per round. The server stores a hash of a random local ID and your choice. Only totals are public. Other browsers or clearing site data can count you again.</small>')
- return {accept,missing(){if(!latest&&!saving)draw()}}
+ return {accept,watching,missing(){if(!latest&&!saving)draw()}}
 }
 
 // Desktop notifications while a tab is open. Permission alone is not an opt-in.
