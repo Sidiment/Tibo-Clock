@@ -23,6 +23,61 @@ async function hydrate() {
   return feed
 }
 
+// Supplement only records missed between polls. Never accept worker analysis,
+// scores, links or timestamps as evidence of a successful live collection.
+async function workerHistory() {
+  if (!process.env.LIVE_URL) return {}
+  try {
+    const r = await fetch('https://tibo-time.2230252278.workers.dev/feed.json', {
+      redirect:'error', signal:AbortSignal.timeout(6000)
+    })
+    if (!r.ok) return {}
+    const body = await r.text()
+    if (body.length > 800_000) return {}
+    return JSON.parse(body) ?? {}
+  } catch { return {} }
+}
+
+function supplement(archive, posts, observations) {
+  const idOK = id => typeof id === 'string' && /^[1-9]\d{14,18}$/.test(id)
+  const handle = s => typeof s === 'string' && /^\w{1,15}$/.test(s)
+  const clean = s => typeof s === 'string' ? s.replace(/\0/g,'').trim().slice(0,25000) : ''
+  const linked = (p, author='thsottiaux') => idOK(p?.id) &&
+    (p.url === undefined || p.url === 'https://x.com/'+author+'/status/'+p.id)
+  const stamp = id => Number(BigInt(id) >> 22n) + 1288834974657
+  const list = a => Array.isArray(a) ? a.slice(0,240) : []
+  const seen = new Set(posts.map(p=>p.id))
+  for (const p of list(archive.posts)) {
+    if (!linked(p) || seen.has(p.id) || !clean(p.text) || stamp(p.id)>Date.now() ||
+        (p.author !== undefined && p.author !== 'thsottiaux') ||
+        !['codex-reset.com','PengZoneLab'].includes(p.source)) continue
+    const post = {id:p.id,at:new Date(stamp(p.id)).toISOString(),text:clean(p.text),source:p.source}
+    if (p.isReply === true) post.isReply = true
+    if (handle(p.replyTo)) post.replyTo = p.replyTo
+    for (const field of ['parent','root']) {
+      const item = p[field], ref = p[field+'Id'] ?? item?.id
+      if (!idOK(ref) || BigInt(ref) >= BigInt(p.id)) continue
+      post[field+'Id'] = ref
+      if (field === 'parent') post.isReply = true
+      if (item?.id === ref && handle(item.author) && linked(item,item.author) && clean(item.text))
+        post[field] = {id:ref,author:item.author,text:clean(item.text)}
+    }
+    seen.add(p.id)
+    posts.push(post)
+  }
+  const recorded = new Set(observations.map(o=>o.id))
+  for (const o of list(archive.observations)) {
+    if (!linked(o) || recorded.has(o.id) || stamp(o.id)>Date.now() ||
+        typeof o.at !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(o.at)) continue
+    const time = Date.parse(o.at)
+    if (!Number.isFinite(time) || time>Date.now() || new Date(time).toISOString().slice(0,19)!==o.at.slice(0,19)) continue
+    recorded.add(o.id)
+    observations.push({id:o.id,at:new Date(time).toISOString()})
+  }
+  posts.sort(byDate)
+  observations.sort(byDate)
+}
+
 function merge(...lists) {
   const indexed = new Map()
   for (const post of lists.flat()) {
@@ -69,7 +124,7 @@ function infer(posts) {
 }
 
 const local = JSON.parse(await readFile(feedPath, 'utf8'))
-const live = await hydrate()
+const [live, archive] = await Promise.all([hydrate(), workerHistory()])
 const previous = merge(local.posts, live.posts ?? [])
 const summaries = new Map(local.posts.filter(p=>p.summary).map(p=>[p.id,p.summary]))
 for (const p of previous) if (summaries.has(p.id)) p.summary = summaries.get(p.id)
@@ -81,8 +136,9 @@ if (!fresh.sources.some(s => s.ok)) {
   process.exit(0)
 }
 const posts = merge(previous, fresh.posts)
-if (!posts.length) throw Error('Refusing to publish an empty feed')
 const observations = merge(local.observations ?? [], live.observations ?? [], fresh.observations ?? [])
+supplement(archive, posts, observations)
+if (!posts.length) throw Error('Refusing to publish an empty feed')
 let inferred = 0
 try {
   inferred = infer(posts)

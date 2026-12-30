@@ -219,7 +219,8 @@ function absorb(d){
  }
  render()
 }
-function latestScan(){return Math.max(0,...data.sources.filter(s=>s.ok&&s.at&&Date.parse(s.at)<=Date.now()+60000).map(s=>Date.parse(s.at)))}
+let workerCheck=0
+function latestScan(){return Math.max(0,...data.sources.filter(s=>s.name!=='GitHub Pages'&&s.ok&&s.at&&Date.parse(s.at)<=Date.now()+60000).map(s=>Date.parse(s.at)))}
 function freshness(){
  if(!checked)return
  const stamp=latestScan(),age=Math.max(0,Math.floor((Date.now()-checked)/1000))
@@ -235,9 +236,10 @@ function showSources(){
   return '<small>'+esc(s.name)+' · '+(fresh&&!fresh.ok?'Unavailable this check':!s.ok?'Unavailable':s.at?stamp(s.at):'No timestamp provided')+'</small>'
  }).join('')
  dialog('Feed status','<p>'+check+'</p><div class="explain">'+(scan?'Latest upstream scan · '+stamp(scan):'Source timestamp unavailable')+'</div>'+
+ (workerCheck?'<small>Cloudflare last checked · '+stamp(workerCheck)+'</small>':'')+
  '<p>Refresh checks public indexes of '+ext('https://x.com/thsottiaux/with_replies','Tibo’s posts and replies')+'. These can lag behind X or miss posts.</p>'+providers+
  '<p>'+ext('https://codex-reset.com/api/feed','Codex Reset')+' · '+ext('https://github.com/PengZoneLab/thsottiaux-Tibo-x-monitor','PengZoneLab')+' · '+ext('https://docs.fxembed.com/','FxEmbed')+'</p>'+
- (isLocal?'<p>Local server · '+esc(data.model?.name||'Rules')+'</p>':'<p>The page checks every two minutes while open. GitHub Actions is scheduled every ten minutes to collect posts and score context with MobileBERT. Runs may be delayed.</p>')+
+ (isLocal?'<p>Local server · '+esc(data.model?.name||'Rules')+'</p>':'<p>Cloudflare checks every two minutes. This page updates every two minutes while visible. GitHub Actions is scheduled every ten minutes to score posts with MobileBERT. Runs may be delayed.</p>')+
  '<small>'+(data.updatedAt?'Saved feed · '+stamp(data.updatedAt)+'<br>':'')+data.posts.filter(p=>p.scores).length+' of '+data.posts.length+' posts have model scores. Text rules and reviewed posts determine precise timing.</small>'+
  (data.observations.length?'<small>Last sample reset · '+stamp(data.observations[0].at)+'</small>':''))
 }
@@ -249,6 +251,7 @@ async function requestFeed(path,opts={}){
  if(!body.posts?.length||!Array.isArray(body.sources)||!Array.isArray(body.observations))throw Error('Invalid snapshot')
  return body
 }
+const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
 async function refresh(manual=false){
  if(busy)return
  busy=true;$('sync').disabled=true;$('sync').querySelector('span').textContent='Checking…'
@@ -257,15 +260,31 @@ async function refresh(manual=false){
  let success=false
  attempts=[]
  try{
-  try{
-   const saved=await requestFeed('./feed.json?check='+Date.now())
-   isLocal=saved.local===true&&['127.0.0.1','localhost'].includes(location.hostname)
-   if(!data.updatedAt||Date.parse(saved.updatedAt)>=Date.parse(data.updatedAt))absorb(saved)
-  }catch(e){console.warn('Saved feed unavailable',e)}
-  const d=isLocal?await requestFeed('./api/refresh',{method:'POST',signal:AbortSignal.timeout(105000)}):await quick(data.posts)
-  attempts=d.sources
-  success=!d.stale&&attempts.some(s=>s.ok)
-  if(success)absorb(d)
+  workerCheck=0
+  if(location.origin==='https://sidiment.github.io'){
+   try{
+    const cloud=await requestFeed(cloudFeed,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4500)})
+    const t=Date.parse(cloud.worker?.checkedAt)
+    const age=Date.now()-t
+    if(age>=-60000&&age<300000&&!cloud.stale&&cloud.sources.some(s=>s.ok&&s.name!=='GitHub Pages')){
+     absorb(cloud)
+     workerCheck=t;attempts=cloud.sources;success=true
+    }
+   }catch(e){console.warn('Cloudflare unavailable',e)}
+  }
+  if(!success){
+   try{
+    const saved=await requestFeed('./feed.json?check='+Date.now())
+    isLocal=saved.local===true&&['127.0.0.1','localhost'].includes(location.hostname)
+    if(!data.updatedAt||Date.parse(saved.updatedAt)>=Date.parse(data.updatedAt))absorb(saved)
+   }catch(e){console.warn('Saved feed unavailable',e)}
+  }
+  if(manual||!success){
+   const d=isLocal?await requestFeed('./api/refresh',{method:'POST',signal:AbortSignal.timeout(105000)}):await quick(data.posts)
+   const live=!d.stale&&d.sources.some(s=>s.ok)
+   if(!success)attempts=d.sources
+   if(live){absorb(d);success=true}
+  }
  }catch(e){console.warn('Live check failed',e)}
  finally{
   online=success;checked=Date.now();busy=false;$('sync').disabled=false;$('sync').querySelector('span').textContent='Refresh';freshness()
@@ -279,7 +298,16 @@ async function refresh(manual=false){
 }
 $('sync').onclick=()=>{refresh(true);visitorCount()}
 setInterval(tick,1000);setInterval(freshness,5000)
-setInterval(()=>{if(!document.hidden)refresh()},120000)
+// Distribute reads across the seconds following each even-minute cron tick.
+const period=120000
+const pollPhase=12000+Math.floor(Math.random()*18000)
+function poll(){
+ setTimeout(()=>{
+  if(!document.hidden)refresh()
+  poll()
+ },period-(Date.now()-pollPhase)%period)
+}
+poll()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(Date.now()-checked>30000)refresh()}})
 refresh()
 
