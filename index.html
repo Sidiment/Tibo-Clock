@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=35-room">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=36-side">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -190,7 +190,8 @@
  <span>Focus mode</span>
 </button>
 </section>
-<nav id="ttRoomBoard" aria-label="Room rankings">
+<aside id="ttRoomBoard" aria-label="Room rankings">
+ <div id="ttRack">
  <button id="ttRanks" type="button" aria-haspopup="dialog" aria-controls="dailyDialog" title="Room leaderboard">
   <svg viewBox="0 0 20 19" aria-hidden="true" shape-rendering="crispEdges">
    <path fill="#6a3925" d="M4 1h12v2h4v5h-1v2h-2v1h-3v1h-2v3h3v1h1v3H4v-3h1v-1h3v-3H6v-1H3v-1H1V8H0V3h4z"/>
@@ -198,12 +199,27 @@
    <path fill="#e99f3c" d="M5 5h10v4h-2v2h-2v4H9v-4H7V9H5zM6 16h8v2H6z"/>
    <path fill="#fff9cf" d="M6 3h2v5H6zm2 5h1v1H8z"/>
   </svg>
-  <span>Leaderboard</span><svg class="ttArrow" aria-hidden="true"><use href="#arrow"/></svg>
+  <span>Leaderboard</span><svg class="ttExpand" viewBox="0 0 20 20" aria-hidden="true"><path d="M12 3h5v5M8 17H3v-5m14-9-5 5m-9 9 5-5"/></svg><svg class="ttArrow" aria-hidden="true"><use href="#arrow"/></svg>
  </button>
+ <section id="ttSide" aria-label="Room leaderboard">
+  <div id="ttRange" role="group" aria-label="Sidebar ranking period">
+   <button type="button" id="ttSideToday" aria-pressed="true">Today</button>
+   <button type="button" id="ttSideAll" aria-pressed="false">All time</button>
+  </div>
+  <div class="ttColumns"><span id="ttSize">Study room</span><span>Focus</span></div>
+  <div id="ttScroll" tabindex="0" role="region" aria-label="Room participants by focus time">
+   <div id="ttPeople" role="list"></div>
+   <button id="ttMore" type="button" hidden>Show more</button>
+  </div>
+  <div id="ttPinned" hidden></div>
+  <div id="ttSideHint" role="status">Loading today’s list…</div>
+  <button type="button" id="ttSideRetry" hidden>Try again</button>
+ </section>
  <button id="ttHall" type="button" aria-haspopup="dialog" aria-controls="dailyDialog" title="View past daily winners">
   <span id="ttFeatured"></span><span class="ttHallName">Daily winners</span><svg class="ttArrow" aria-hidden="true"><use href="#arrow"/></svg>
  </button>
-</nav>
+ </div>
+</aside>
 <button type="button" id="musicToggle" aria-controls="station" aria-expanded="false" aria-label="Play Lo-fi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg><span>Lo-fi</span></button>
 <aside id="station" aria-label="Tea Time radio">
  <div class="station-top">
@@ -439,5 +455,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=35-room"></script>
+<script type="module" src="app.mjs?v=36-side"></script>
 </body></html>

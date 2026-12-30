@@ -20,7 +20,9 @@ Guests get a numbered nickname without signing up. Verified totals are stored un
 
 ### Room leaderboard
 
-Open **Leaderboard** for today's focus, all-time focus, daily winners and yesterday's results. The room shows up to three recent winners. Only public scores qualify. Days with no scores are skipped. Exact ties for the daily winner use alphabetical nickname order. People who choose to hide their scores are removed from the public results, including past days.
+On desktop, **Today** appears beside the classroom. It lists everyone who visited today and shares their activity, including guests. A visit shows **0m** until a work timer earns verified focus time and a rank. The green **You** row stays visible as you scroll. The player shows how many people are online right now.
+
+Switch to **All time** for lifetime focus or open **Daily winners** for past first-place finishes. Select **Leaderboard** to see the full list and yesterday's results. Smaller screens keep a compact leaderboard button. Focus mode hides the leaderboard on every screen. Days with no scores are skipped. Exact ties for the daily winner use alphabetical nickname order. People who choose to hide their scores are removed from the public results, including past days.
 
 ### Tests
 

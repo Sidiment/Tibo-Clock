@@ -827,6 +827,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   }
   const localOnly=local()
   return {todayMs:t.ms,sessions:t.sessions,streak,yesterdayStreak,saved:guest?!!db:success,days,total,
+   awaitingVisit:!localOnly&&connected()&&!latest,
    pendingName:guest&&!localOnly&&connected()&&!meta.name&&!load(firstSync)&&!latest,
    guest,name:guest?name():meta.name||'Member',listed:!localOnly&&(meta.listed??guest),localOnly,online:success&&connected()&&!localOnly,
    rank:!localOnly&&meta.date===today?rank(meta.rank):null,overall:!localOnly&&meta.listed!==false?rank(meta.overall):null,
@@ -966,7 +967,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
    nickName=null
   }
   revision=load(prefix+'revision')
-  guest=!signed();generation++;queue=Promise.resolve();profile=null;meta={};success=false
+  guest=!signed();generation++;queue=Promise.resolve();profile=null;meta={};success=false;latest=0
   archive.clear();past=emptyTotals();archiveDate='';reloadBooks=true
   tab=uuid();dirty=true;records.clear();previous='';ack=fence=lastBeat=0
   arrival=last=persisted=now;stay=uuid();here=active&&connected()
@@ -1268,8 +1269,8 @@ function mountDaily(){
   }
   const elapsed=short(baseTime+(running?Math.max(0,now-lastRead):0))
   const name=record.name||'',place=rank(record.rank)
-  const title=(name?name+' · ':'')+elapsed+' focused today'+(place?' · '+place+' today':'')+
-   (record.overall?' · '+rank(record.overall)+' all time':'')+' · My stats'
+  const title=(name?name+' · ':'')+elapsed+' focused today'+(place&&!focused()?' · '+place+' today':'')+
+   (record.overall&&!focused()?' · '+rank(record.overall)+' all time':'')+' · My stats'
   if(button.title!==title){button.title=title;button.setAttribute('aria-label',title)}
   set('ttAlias',name)
   const userLabel=record.guest?'Sign in':'Account'
@@ -1440,6 +1441,133 @@ function mountDaily(){
  let cursor=null,hallDate='',hallSeen=0,hallSerial=0,yearIndex=0
  const hallBadge=typeof teaNewFeature==='function'?teaNewFeature('room-winners-v2',by('ttRanks')):null
  const journalDate=()=>record.days.at(-1).date
+ // Today's guest list is separate from live presence. Use only the server's
+ // authenticated "me" to mark a row, never a local guest number or chat name.
+ const rail=by('ttRoomBoard'),roster=by('ttPeople'),viewport=by('ttScroll'),pinned=by('ttPinned')
+ const more=by('ttMore'),sidebarStatus=by('ttSideHint'),sidebarRetry=by('ttSideRetry')
+ const wide=globalThis.matchMedia?.('(min-width:1060px)')
+ const focused=()=>document.body?.classList?.contains?.('focus')
+ const sideVisible=()=>wide?.matches&&document.body?.classList?.contains?.('in-cafe')&&!focused()&&!document.hidden
+ let sidePeriod='today',sideTicket=0,sideNext=null,sidePending=false,sideAt=0,sideOwner='',sideDay='',sideCount=0
+ let afterTimer=false,sideReady=false
+ const elapsedLabel=ms=>ms>0&&ms<1000?'<1s':short(ms)
+ function memberRow(row,mine){
+  const item=el('div',''),position=el('span',row.rank?String(row.rank):'–')
+  item.className='ttStudent';item.setAttribute('role','listitem')
+  item.toggleAttribute('data-unranked',!row.rank)
+  position.dataset.rank=String(row.rank||0)
+  if(!row.rank)position.setAttribute('aria-label','Unranked')
+  const name=el('span',''),label=el('span',row.name),time=el('span',elapsedLabel(row.ms))
+  label.className='ttNick';label.title=row.name;name.append(label)
+  time.className='ttTime'
+  if(mine){
+   item.toggleAttribute('data-me',true)
+   const you=el('span','You');you.className='ttYou';name.append(you)
+  }
+  item.append(position,name,time)
+  return item
+ }
+ function clearSide(){
+  sideTicket++;sidePending=false;sideNext=null;sideAt=0;sideCount=0
+  pinned.hidden=true;pinned.replaceChildren()
+  roster.replaceChildren();viewport.scrollTop=0
+  sidebarRetry.hidden=more.hidden=true
+  set('ttSize',sidePeriod==='today'?'Study room':'All time')
+  say(sidebarStatus,'Loading…')
+ }
+ function setSidePeriod(value){
+  sidePeriod=value
+  press('ttSideToday',value==='today');press('ttSideAll',value==='all')
+  clearSide()
+ }
+ async function loadSide(append=false){
+  if(!sideVisible()||sidePending||typeof ttRequest!=='function')return
+  const ticket=++sideTicket,offset=append?sideNext:0
+  sidePending=true;sidebarRetry.hidden=true;more.disabled=true
+  try{
+   const result=await ttRequest({op:'board',period:sidePeriod,offset})
+   if(ticket!==sideTicket||!sideVisible())return
+   if(!result?.ok||!Array.isArray(result.rows))throw Error()
+   const {rows,me}=result
+   const count=Number.isSafeInteger(result.total)?result.total:rows.length
+   set('ttSize',count+(count===1?' person':' people')+(sidePeriod==='today'?' today':' ranked'))
+   const names=new Set(append?Array.from(roster.children,item=>item.dataset.name):[])
+   const lines=[]
+   for(const row of rows){
+    if(names.has(row.name))continue
+    names.add(row.name)
+    const item=memberRow(row,row.name===me?.name)
+    item.dataset.name=row.name
+    lines.push(item)
+   }
+   if(append)roster.append(...lines)
+   else roster.replaceChildren(...lines)
+   // Sticky rows keep you visible above and below the scroll window.
+   // When your own row is beyond this page, show it separately until loaded.
+   pinned.hidden=!me||names.has(me.name)
+   pinned.replaceChildren(...(pinned.hidden?[]:[memberRow(me,true)]))
+   sideNext=result.nextOffset??null;more.hidden=sideNext===null
+   sideAt=Date.now();sideCount=names.size
+   const empty=sidePeriod==='all'?'No verified focus time yet.':'No public visits yet.'
+   say(sidebarStatus,!count?empty:!me&&(record.localOnly||!record.listed)?'Your activity is private.':'')
+  }catch{
+   if(ticket!==sideTicket)return
+   say(sidebarStatus,sideCount?'Showing the last update.':'Couldn’t load the list.',true)
+   sidebarRetry.hidden=false
+  }finally{
+   if(ticket===sideTicket){sidePending=false;more.disabled=false}
+  }
+ }
+ function syncSide(force=false){
+  if(!sideVisible())return
+  const day=journalDate(),owner=[record.name,record.guest,record.listed,record.localOnly].join('/')
+  if(day!==sideDay||owner!==sideOwner){
+   if(day!==sideDay)setSidePeriod('today')
+   else clearSide()
+   sideOwner=owner;sideDay=day;sideReady=false
+  }
+  // The member's first heartbeat must land before the initial Today read.
+  if(!record.online&&!record.localOnly&&!sideReady){
+   if(record.awaitingVisit||record.pendingName||navigator.onLine===false){
+    if(navigator.onLine===false)say(sidebarStatus,'Offline. Waiting for a connection…')
+    return
+   }
+  }
+  if(!sideReady&&record.online){
+   sideReady=true;force=true
+   if(sidePending){sideTicket++;sidePending=false}
+  }
+  // Do not reorder the list under someone reading an older page.
+  if(!force&&sideCount>50&&viewport.scrollTop>0)return
+  if(force||Date.now()-sideAt>=55000||!sideAt)void loadSide()
+ }
+ function roomMode(){
+  const quiet=!!focused()
+  label()
+  rail.toggleAttribute('inert',quiet)
+  rail.setAttribute('aria-hidden',String(quiet))
+  if(quiet||!sideVisible()){
+   sideTicket++;sidePending=false;sideAt=0
+  }
+  if(quiet){hallSerial++;return}
+  if(record)syncSide(true)
+  if(globalThis.location?.hostname)featured()
+ }
+ wide?.addEventListener?.('change',roomMode)
+ if(typeof ResizeObserver==='function'&&by('station')){
+  const player=by('station')
+  new ResizeObserver(()=>{
+   if(player.offsetHeight>0)rail.style.setProperty('--tt-audio-height',player.offsetHeight+'px')
+  }).observe(player)
+ }
+ const chooseSide=key=>{
+  if(key===sidePeriod)return
+  hallBadge?.();setSidePeriod(key);void loadSide()
+ }
+ by('ttSideToday').onclick=()=>chooseSide('today')
+ by('ttSideAll').onclick=()=>chooseSide('all')
+ more.onclick=()=>loadSide(true)
+ sidebarRetry.onclick=()=>loadSide(sideNext!==null&&sideCount>0)
  function feature(rows){
   const deck=by('ttFeatured'),prev=record.days.at(-2).date
   const items=rows.filter(x=>x.date&&x.name).slice(0,3).map(x=>{
@@ -1452,7 +1580,7 @@ function mountDaily(){
   by('ttHall').toggleAttribute('data-scores',!!items.length)
  }
  async function featured(force=false){
-  if(typeof ttRequest!=='function'||!record?.days?.length)return
+  if(focused()||typeof ttRequest!=='function'||!record?.days?.length)return
   const day=journalDate(),now=Date.now()
   if(!force&&day===hallDate&&now-hallSeen<900000)return
   if(day!==hallDate)feature([])
@@ -1486,6 +1614,7 @@ function mountDaily(){
   }
  }
  async function board(clear=true,earlier=false){
+  if(focused())return
   const ticket=++generation,rowsEl=by('ttRows'),mine=by('ttMine'),retry=by('ttRetry'),list=by('ttLeaders')
   const hall=period==='champions',older=by('ttOlder')
   for(const [key,id] of Object.entries(periods))press(id,key===period)
@@ -1498,7 +1627,8 @@ function mountDaily(){
   }
   older.disabled=true;retry.hidden=true
   try{
-   const result=await ttRequest({op:'board',period,...(earlier&&cursor?{before:cursor}:{})})
+   const page=hall?(earlier&&cursor?{before:cursor}:{}):{offset:earlier&&cursor?cursor:0}
+   const result=await ttRequest({op:'board',period,...page})
    if(ticket!==generation||!dialog.open||view!=='ttRanks')return
    if(!result?.ok||!Array.isArray(result.rows))throw Error('No scores')
    const {rows,me}=result
@@ -1506,28 +1636,30 @@ function mountDaily(){
     const tr=el('tr',''),place=el('td','')
     if(hall)place.textContent=pretty(row.date)
     else{
-     const badge=el('b',String(row.rank))
-     badge.dataset.rank=String(row.rank);place.append(badge)
+     const badge=el('b',row.rank?String(row.rank):'–')
+     badge.dataset.rank=String(row.rank||0);place.append(badge)
     }
     tr.toggleAttribute('data-me',row.name===me?.name)
-    tr.append(place,el('td',row.name),el('td',short(row.ms)))
+    tr.append(place,el('td',row.name),el('td',elapsedLabel(row.ms)))
     return tr
    })
    if(earlier){rowsEl.append(...lines);lines[0]?.scrollIntoView?.({block:'nearest'})}
    else rowsEl.replaceChildren(...lines)
    if(hall&&!earlier){hallSerial++;feature(rows)}
-   cursor=hall?result.nextBefore:null;older.hidden=!cursor;older.disabled=false
+   cursor=hall?result.nextBefore:result.nextOffset
+   set('ttOlder',hall?'Earlier winners':'Show more');older.hidden=!cursor;older.disabled=false
    list.hidden=!rowsEl.children.length
    mine.hidden=!me
-   if(me)mine.replaceChildren(el('b',rank(me.rank)),el('span',me.name+' · You'),el('b',short(me.ms)))
+   if(me)mine.replaceChildren(el('b',rank(me.rank)||'–'),el('span',me.name+' · You'),el('b',elapsedLabel(me.ms)))
    let note=rows.length?'Only verified focus time counts. Days reset at midnight PT.':'No focus times yet.'
    if(hall)note=rows.length?'First place for each completed day with public scores. Midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
    else if(record.localOnly||!record.listed)note+=' Your score is private.'
    else if(!me&&period==='today'&&running)note+=' Your timer is running. Scores update about once a minute.'
    else if(!me&&period==='today'&&record.todayMs>0)note='Only verified focus time counts. Older or offline time stays in My stats.'
-   else if(!me&&period==='today')note+=' Start a work timer to join.'
+   else if(!me&&period==='today')note+=' Start a work timer to earn a rank.'
    else if(!me&&period==='all'&&record.total?.ms>0)note='Only verified focus time counts toward the all-time board.'
-   else if(me&&period!=='yesterday'){
+   else if(me&&!me.rank&&period==='today')note=running?'Scores update about once a minute.':'Start a work timer to earn a rank.'
+   else if(me?.rank&&period!=='yesterday'){
     const above=rows.filter(row=>row.ms>me.ms).at(-1)
     if(above&&above.rank===me.rank-1)note=Math.ceil((above.ms-me.ms+1)/60000)+' min to pass #'+above.rank+' at their current time.'
    }
@@ -1541,6 +1673,7 @@ function mountDaily(){
  function display(now=Date.now()){
   label(now,true)
   if(hallDate&&hallDate!==journalDate()){announceYear();featured()}
+  syncSide(afterTimer);afterTimer=false
   if(!dialog.open)return
   const key=[record.guest,record.name,record.days.at(-1).date].join('/')
   const changed=info!==key
@@ -1572,6 +1705,7 @@ function mountDaily(){
  by('ttToday').onclick=()=>{previous=false;resetHint();display()}
  by('ttYesterday').onclick=()=>{previous=true;resetHint();display()}
  function openPanel(which,tab='today'){
+  if(which==='ttRanks'&&focused())return
   previous=false;period=tab;selected='';claim.checked=false
   if(which==='ttRanks')hallBadge?.()
   else seen?.()
@@ -1581,7 +1715,7 @@ function mountDaily(){
  }
  button.onclick=()=>openPanel('ttHistory')
  by('ttUser').onclick=()=>openPanel('ttProfile')
- by('ttRanks').onclick=()=>openPanel('ttRanks')
+ by('ttRanks').onclick=()=>openPanel('ttRanks',sideVisible()?sidePeriod:'today')
  by('ttHall').onclick=()=>openPanel('ttRanks','champions')
  by('ttMyStats').onclick=()=>show('ttHistory')
  by('ttOlder').onclick=()=>board(false,true)
@@ -1717,19 +1851,22 @@ function mountDaily(){
   }else by('ttYear').toggleAttribute('data-new',false)
  }
  announceYear()
- if(globalThis.location?.hostname)featured()
+ if(globalThis.location?.hostname)Promise.resolve().then(()=>{if(!focused())featured()})
  setInterval(()=>{
   if(document.hidden)return
   if(hallDate&&Date.now()-hallSeen>=900000)featured()
-  if(dialog.open&&view==='ttRanks'&&period!=='champions')board(false)
+  if(!dialog.open)syncSide()
+  if(dialog.open&&view==='ttRanks'&&period!=='champions'&&by('ttRows').children.length<=50)board(false)
   else if(dialog.open&&view!=='ttProfile')display()
   else if(!running)label(Date.now(),true)
  },60000)
  return {
+  roomMode,
   sync(mode,deadline,done,workMinutes){
    const next=mode==='work'&&!!deadline
    const changed=running!==next
    const justFinished=mode==='work'&&done&&!finished
+   if(running&&!next)afterTimer=true
    running=next;finished=mode==='work'&&done;minutes=workMinutes
    if((changed||justFinished)&&dialog.open)display()
    else label(Date.now(),changed||justFinished)
@@ -2224,6 +2361,7 @@ function setupStudyRoom(){
    $('hero').hidden=active
    cafe.setActive(active)
    document.body.classList.toggle('in-cafe',active)
+   if(typeof teaJournal!=='undefined')teaJournal?.roomMode?.()
    if(!active&&!paused)requestAnimationFrame(play)
    if(preview||location.hash==='#reset')window.scrollTo({top:0,behavior:'instant'})
   }
@@ -3603,6 +3741,7 @@ function setupFocus(clock){
   if(!on&&$('durationDialog').open)$('durationDialog').close()
   body.classList.toggle('focus',on)
   roomSpeech.focus(on)
+  if(typeof teaJournal!=='undefined')teaJournal?.roomMode?.()
   control.setAttribute('aria-pressed',String(on))
   control.querySelector('span').textContent=on?'Exit focus':'Focus mode'
   control.title=on?'Exit focus':'Focus mode'

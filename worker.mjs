@@ -2028,6 +2028,10 @@ const {ttScores,ttExpireScores}=(()=>{
    (!d.left||d.work!=='')&&(d.event!=='start'||d.left>0)
  }
  const dayRow=p=>({date:p.day,ms:p.ms,spent:p.spent,sessions:p.sessions})
+ // The first accepted tick counts immediately. Older leases only recorded tabs.
+ // Reading a profile, changing a name or opening a board never marks a visit.
+ const visited=live=>!!live.visited||Object.keys(live.tabs||{}).length>0
+ const visitSQL="(spent>0 OR json_extract(live,'$.visited')=1 OR json_extract(live,'$.tabs')<>'{}')"
  const archive=(db,p,row)=>sql(db,`INSERT INTO tt_days(uid,day,ms,spent,sessions)
   SELECT uid,?,?,?,? FROM tt_member WHERE uid=? AND rev=?
   ON CONFLICT(uid,day) DO UPDATE SET ms=excluded.ms,spent=excluded.spent,sessions=excluded.sessions`,
@@ -2036,6 +2040,7 @@ const {ttScores,ttExpireScores}=(()=>{
  // elapsed totals. Union concurrent tab leases and stop at the timer deadline.
  function advance(p,d,now){
   const live=JSON.parse(p.live),tabs=live.tabs||{},prior=p.at,today=dayOf(now)
+  const wasHere=visited(live)
   let through=prior,focus=prior,finish=0
   for(const [tab,v] of Object.entries(tabs)){
    if(now-prior<=grace){
@@ -2058,7 +2063,7 @@ const {ttScores,ttExpireScores}=(()=>{
    tabs[d.tab]=run?(last&&last.id===d.work?{...last,at:now}:
     {at:now,start:now,end:now+d.left,id:d.work}):{at:now,end:0,id:d.work}
   }
-  p.live=JSON.stringify({tabs,done:live.done||0})
+  p.live=JSON.stringify({tabs,done:live.done||0,visited:d.event!=='leave'||(p.day===today&&wasHere)})
   p.at=now
   p.rev=crypto.randomUUID()
   function credit(from,to){
@@ -2071,7 +2076,7 @@ const {ttScores,ttExpireScores}=(()=>{
   if(today!==p.day){
    const border=midnight(today)
    credit(prior,border)
-   if(p.spent&&(p.guest!==1||p.day>=shift(today,-6)))closed=dayRow(p)
+   if((p.spent||wasHere)&&(p.guest!==1||p.day>=shift(today,-6)))closed=dayRow(p)
    p.day=today;p.ms=p.spent=p.sessions=0
    start=border
   }
@@ -2106,7 +2111,7 @@ const {ttScores,ttExpireScores}=(()=>{
   }
   return p&&now<p.at?{ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest}:fail(409,'busy')
  }
- const history=(db,p,start)=>sql(db,'SELECT day AS date,ms,spent,sessions FROM tt_days WHERE uid=? AND day>=? ORDER BY day',p.uid,start)
+ const history=(db,p,start)=>sql(db,'SELECT day AS date,ms,spent,sessions FROM tt_days WHERE uid=? AND day>=? AND spent>0 ORDER BY day',p.uid,start)
  // A claim takes records only from the server-verified guest identity. Use the
  // larger daily totals on overlapping dates rather than rewarding double use.
  async function claim(db,p,from,now){
@@ -2115,19 +2120,20 @@ const {ttScores,ttExpireScores}=(()=>{
    const guest=await member(db,from).first()
    if(!guest||!guest.guest)return p
    const start=guest.guest===1?shift(today,-6):'0000-01-01'
-   const old=p.rev,prior=dayRow(p)
+   const old=p.rev,prior=dayRow(p),wasHere=visited(JSON.parse(p.live))
    for(const k of ['ms','spent','sessions'])p[k]=Math.max(p.day===today?p[k]:0,guest.day===today?guest[k]:0)
    p.day=today;p.rev=crypto.randomUUID()
    if(dayOf(p.at)!==today){p.at=now;p.live='{}'}
+   if(guest.day===today&&visited(JSON.parse(guest.live)))p.live=JSON.stringify({...JSON.parse(p.live),visited:true})
    // A single bounded-size transaction works even for multiple years. The
    // first statement checks both revisions. Every later write depends on it.
    const pack=[store(db,p,old,true,guest)]
-   if(prior.date<today&&prior.spent)pack.push(archive(db,p,prior))
+   if(prior.date<today&&(prior.spent||wasHere))pack.push(archive(db,p,prior))
    pack.push(sql(db,`INSERT INTO tt_days(uid,day,ms,spent,sessions)
     SELECT ?,day,ms,spent,sessions FROM (
      SELECT day,ms,spent,sessions FROM tt_days WHERE uid=?
-     UNION ALL SELECT day,ms,spent,sessions FROM tt_member WHERE uid=?
-    ) WHERE day>=? AND day<? AND spent>0 AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=?)
+     UNION ALL SELECT day,ms,spent,sessions FROM tt_member WHERE uid=? AND ${visitSQL}
+    ) WHERE day>=? AND day<? AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=?)
     ON CONFLICT(uid,day) DO UPDATE SET ms=MAX(ms,excluded.ms),spent=MAX(spent,excluded.spent),
      sessions=MAX(sessions,excluded.sessions)`,p.uid,from,from,start,today,p.uid,p.rev))
    pack.push(sql(db,`DELETE FROM tt_member WHERE uid=? AND guest<>0 AND rev=?
@@ -2179,7 +2185,7 @@ const {ttScores,ttExpireScores}=(()=>{
   try{
    days=(await sql(db,`WITH owner AS (SELECT * FROM tt_member WHERE uid=? AND (guest<>0)=?)
     SELECT d.day AS date,d.ms,d.spent,d.sessions FROM tt_days d JOIN owner m ON m.uid=d.uid
-     WHERE d.day BETWEEN ? AND ? AND d.day<m.day AND (m.guest<>1 OR d.day>=?)
+     WHERE d.day BETWEEN ? AND ? AND d.day<m.day AND d.spent>0 AND (m.guest<>1 OR d.day>=?)
     UNION ALL SELECT day,ms,spent,sessions FROM owner WHERE day BETWEEN ? AND ? AND spent>0 AND (guest<>1 OR day>=?)
     ORDER BY date`,uid,+guest,begin,end,shift(today,-6),begin,end,shift(today,-6)).all()).results
   }catch(e){if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e}
@@ -2187,10 +2193,10 @@ const {ttScores,ttExpireScores}=(()=>{
  }
  // Never create a profile on a read-only board request. The standings do
  // not contain account identifiers, personal room time, or timer metadata.
- async function board(db,uid,period,day){
-  let scores='SELECT uid,name,ms FROM tt_member WHERE listed=1 AND day=?',params=[day]
+ async function board(db,uid,period,day,offset){
+  let scores=`SELECT uid,name,ms FROM tt_member WHERE listed=1 AND day=? AND ${visitSQL}`,params=[day]
   if(period==='all'){
-   scores='SELECT uid,name,lifetime AS ms FROM tt_member WHERE listed=1 AND guest<>1'
+   scores='SELECT uid,name,lifetime AS ms FROM tt_member WHERE listed=1 AND guest<>1 AND lifetime>0'
    params=[]
   }else if(period==='yesterday'){
    // A date lives in exactly one place per person. Rollover is atomic.
@@ -2203,26 +2209,33 @@ const {ttScores,ttExpireScores}=(()=>{
    const start=shift(day,-((new Date(day+'T00:00Z').getUTCDay()+6)%7))
    scores=`SELECT m.uid,m.name,m.ms+COALESCE(SUM(d.ms),0) AS ms FROM tt_member m
     LEFT JOIN tt_days d ON d.uid=m.uid AND d.day BETWEEN ? AND ?
-    WHERE m.guest<>1 AND m.listed=1 AND m.day BETWEEN ? AND ? GROUP BY m.uid`
+    WHERE m.guest<>1 AND m.listed=1 AND m.day BETWEEN ? AND ? GROUP BY m.uid HAVING m.ms+COALESCE(SUM(d.ms),0)>0`
    params=[start,day,start,day]
   }
+  // A single snapshot keeps the page, self row and count aligned, even for
+  // someone outside the visible page. Zero focus is a visit, never a rank.
+  const pageSize=50
   let result
   try{
    result=await sql(db,`WITH scores AS (${scores}),
-    ranked AS (SELECT uid,name,ms,RANK() OVER(ORDER BY ms DESC) AS rank FROM scores WHERE ms>0),
-    top AS (SELECT name,ms,rank FROM ranked ORDER BY rank,name COLLATE NOCASE LIMIT 50)
-    SELECT *,0 AS mine FROM top UNION ALL SELECT name,ms,rank,1 FROM ranked WHERE uid=?`,...params,uid).all()
+    ranked AS (SELECT uid,name,ms,CASE WHEN ms>0 THEN RANK() OVER(ORDER BY ms DESC) END AS rank FROM scores),
+    page AS (SELECT name,ms,rank FROM ranked ORDER BY ms DESC,name COLLATE NOCASE LIMIT ? OFFSET ?)
+    SELECT name,ms,rank,0 AS kind FROM page
+    UNION ALL SELECT name,ms,rank,1 FROM ranked WHERE uid=?
+    UNION ALL SELECT NULL,NULL,COUNT(*),2 FROM ranked
+    ORDER BY kind,ms DESC,name COLLATE NOCASE`,...params,pageSize,offset,uid).all()
   }catch(e){
    if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e
-   return {ok:true,rows:[],me:null}
+   return {ok:true,rows:[],me:null,total:0,nextOffset:null}
   }
   const rows=[]
-  let me=null
-  for(const {name,ms,rank,mine} of result.results){
-   if(mine)me={name,ms,rank}
+  let me=null,total=0
+  for(const {name,ms,rank,kind} of result.results){
+   if(kind===2)total=rank
+   else if(kind===1)me={name,ms,rank}
    else rows.push({name,ms,rank})
   }
-  return {ok:true,rows,me}
+  return {ok:true,rows,me,total,nextOffset:offset+pageSize<total?offset+pageSize:null}
  }
  async function profile(db,p,now){
   const today=dayOf(now),yesterday=shift(today,-1),first=shift(today,p.guest===1?-6:-90)
@@ -2250,15 +2263,15 @@ const {ttScores,ttExpireScores}=(()=>{
  }
  async function ttScores(db,uid,guest,data,now=Date.now()){
   if(!uid||typeof guest!=='boolean'||!data||typeof data!=='object')return fail()
-  const {op,name,listed,period}=data
+  const {op,name,listed,period='today',offset=0}=data
   if(!['beat','profile','edit','check','board','claim','year'].includes(op)||
-   op==='beat'&&!validBeat(data)||op==='board'&&!periods.includes(period)||
+   op==='beat'&&!validBeat(data)||op==='board'&&(!periods.includes(period)||!Number.isSafeInteger(offset)||offset<0||offset>2147483647)||
    op==='edit'&&(typeof listed!=='boolean'||!guest&&!alias(name))||
    op==='check'&&!alias(name)||op==='claim'&&(!data.from||data.from===uid))return fail()
   if(guest&&(op==='check'||op==='claim'))return fail(403,'guest')
   if(op==='year')return yearLog(db,uid,guest,data.year,dayOf(now))
   if(op==='board'&&period==='champions')return champions(db,dayOf(now),data.before,data.limit)
-  if(op==='board')return board(db,uid,period,dayOf(now))
+  if(op==='board')return board(db,uid,period,dayOf(now),offset)
   const keep=guest&&data.keep===true
   let p
   try{p=await getMember(db,uid,guest,now,name,keep)}
@@ -2440,6 +2453,10 @@ const ttAuth=(()=>{
   if(!data||typeof data!=='object'||typeof data.op!=='string'||(n>1024&&data.op!=='google'))return reply(400)
   try{
    const out=await route(db,data,request.headers.get('Authorization')||'',Date.now())
+   // Older browser tabs predate pagination and stringify null ranks.
+   if(data.op==='board'&&['today','yesterday'].includes(data.period)&&!('offset' in data)&&'rows' in out&&out.ok){
+    for(const row of out.rows)if(row.rank===null)row.rank='–'
+   }
    return reply('status' in out?out.status:(out.ok?200:400),out)
   }catch{return reply(503,{ok:false,error:'unavailable'})}
  }

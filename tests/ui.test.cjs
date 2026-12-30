@@ -6,9 +6,9 @@ const vm=require('node:vm')
 const read=p=>fs.readFileSync(path.join(process.env.RANK_SITE||path.join(__dirname,'..'),p),'utf8')
 const html=read('index.html'),app=read('app.mjs')
 const snippet=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i);assert(i>=0&&j>i);return app.slice(i,j)}
-const code=snippet('function teaShortTime(','function mountDaily(')+snippet('function mountDaily(', '\n}')+'\n}\nmountDaily()'
+const code=snippet('function teaShortTime(','function mountDaily(')+snippet('function mountDaily(', '\n}')+'\n}\nconst journal=mountDaily();globalThis.testMode=journal.roomMode'
 const frame=()=>new Promise(setImmediate)
-function make({google=true,signed=false,localOnly=false,query,brokenCopy=false,gis=false}={}){
+function make({desktop=false,google=true,signed=false,localOnly=false,query,brokenCopy=false,gis=false}={}){
  const makeEl=()=>({hidden:false,style:{},classList:{toggle(){}},dataset:{},attributes:{},children:[],
    append(...xs){this.children.push(...xs)},replaceChildren(...xs){this.children=xs},
    setAttribute(k,v){this.attributes[k]=''+v},toggleAttribute(k,v){if(v)this.attributes[k]=true;else delete this.attributes[k]},
@@ -48,6 +48,10 @@ function make({google=true,signed=false,localOnly=false,query,brokenCopy=false,g
   teaPairLink:()=> 'https://example.com/#tea-SECRET',
   setTimeout:(fn,ms)=>{delayed.push({fn,ms});return delayed.length},clearTimeout(){},setInterval(){},
   addEventListener(k,fn){listeners[k]=fn}}
+ if(desktop){
+  env.matchMedia=()=>({matches:true})
+  env.document.body.classList.contains=k=>k==='in-cafe'||k==='focus'&&env.quiet
+ }
  env.window=env
  const g={}
  let auth=''
@@ -74,7 +78,7 @@ function make({google=true,signed=false,localOnly=false,query,brokenCopy=false,g
   }
  }
  vm.runInNewContext(auth+'\n'+code,env)
- return {g,d,click:id=>d(id).click(),record:data,delayed,events:listeners,drawn,calls,copied,links,files,claim:()=>claim,download:()=>download}
+ return {g,d,roomMode:(quiet=false)=>{env.quiet=quiet;env.testMode()},click:id=>d(id).click(),record:data,delayed,events:listeners,drawn,calls,copied,links,files,claim:()=>claim,download:()=>download}
 }
 test('Guest card uses selected day everywhere, never a private room code',async()=>{
  const m=make(),{d,click,drawn}=m
@@ -244,4 +248,51 @@ test('A first visit never displays a different guest number during assignment',(
  assert.equal(d('ttAlias').textContent,'Guest')
  m.record.pendingName=false;m.record.name='tibo031';m.events.ttchange()
  assert.equal(d('ttAlias').textContent,'tibo031')
+})
+test('Desktop Today lists visitors before a timer, with one highlighted You across pages',async()=>{
+ const me={name:'tibo051',ms:0,rank:null}
+ const rows=Array.from({length:50},(_,i)=>({name:'Visitor'+i,ms:i?0:4000,rank:i?null:1}))
+ const m=make({desktop:true,query:p=>({ok:true,me,rows:p.offset?[me]:rows,total:51,nextOffset:p.offset?null:50})})
+ const {d}=m
+ m.roomMode();await frame()
+ assert.equal(m.calls[0].period,'today')
+ assert.equal(m.calls[0].offset,0)
+ assert.equal(d('ttSize').textContent,'51 people today')
+ assert.equal(d('ttPeople').children.length,50)
+ assert.equal(d('ttPinned').children[0].attributes['data-me'],true)
+ assert.equal(d('ttPinned').children[0].children[0].textContent,'–')
+ assert.equal(d('ttPinned').children[0].children[2].textContent,'0m')
+ await m.click('ttMore')
+ assert.equal(m.calls.at(-1).offset,50)
+ assert.equal(d('ttPeople').children.length,51)
+ assert.equal(d('ttPeople').children.filter(n=>n.attributes['data-me']).length,1)
+ assert.equal(d('ttPinned').hidden,true)
+ assert.equal(d('ttMore').hidden,true)
+})
+test('Focus suppresses the roster and ignores late replies, resetting to Today next day',async()=>{
+ let release
+ const m=make({desktop:true,query:()=>new Promise(done=>{release=done})})
+ m.roomMode();m.roomMode(true)
+ assert.equal(m.d('ttRoomBoard').attributes['aria-hidden'],'true')
+ assert.equal(m.d('ttRoomBoard').attributes.inert,true)
+ release({ok:true,rows:[{name:'Old',ms:50000,rank:1}]})
+ await frame();m.events.ttchange()
+ assert.equal(m.calls.length,1)
+ assert.equal(m.d('ttPeople').children.length,0)
+ m.roomMode(false);assert.equal(m.d('ttRoomBoard').attributes['aria-hidden'],'false')
+ m.click('ttSideAll');assert.equal(m.calls.at(-1).period,'all')
+ m.record.days.at(-1).date='2026-12-31';m.events.ttchange()
+ assert.equal(m.calls.at(-1).period,'today')
+})
+test('Returning visitor waits for check-in, a private viewer never highlights a matching name',async()=>{
+ const m=make({desktop:true,query:()=>({ok:true,rows:[{name:m.record.name,ms:0,rank:null}],me:null})})
+ Object.assign(m.record,{awaitingVisit:true,online:false})
+ m.events.ttchange();m.roomMode()
+ assert.equal(m.calls.length,0)
+ Object.assign(m.record,{awaitingVisit:false,online:true,listed:false})
+ m.events.ttchange();await frame()
+ assert.equal(m.calls.length,1)
+ assert.equal(m.d('ttPinned').hidden,true)
+ assert.equal(m.d('ttPeople').children[0].attributes['data-me'],undefined)
+ assert.match(m.d('ttSideHint').textContent,/private/)
 })
