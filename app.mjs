@@ -304,6 +304,7 @@ async function requestFeed(path,opts={}){
  return body
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
+const regular=setupRegularClock()
 const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
@@ -320,6 +321,7 @@ async function refresh(manual=false){
    try{
     const started=Date.now()
     const cloud=await requestFeed(cloudFeed,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4500)})
+    regular?.receive(cloud.clock,started)
     ballotUI?.accept(cloud.poll,started)
     const t=Date.parse(cloud.worker?.checkedAt)
     const age=Date.now()-t
@@ -349,6 +351,7 @@ async function refresh(manual=false){
   online=success;checked=Date.now();busy=false;$('sync').disabled=false;$('sync').querySelector('span').textContent='Refresh';freshness()
   ballotUI?.missing()
   if(success)alerts.check(data,pred)
+  regular?.draw()
   if(!data.posts.length){$('timer').textContent='Unavailable';$('evidence').textContent='Could not reach any sources. Try Refresh.'}
   if(manual){
    const count=data.posts.filter(p=>!ids.has(p.id)).length
@@ -817,45 +820,87 @@ function setSitePhase(phase,t){
 }
 
 // This ID is independent of the visitor counter and the reset ballots.
+// One heartbeat per browser, with server-pushed counts between heartbeats.
 function setupPresence(cafe){
  const key='tibo.cafe.session.v1'
  const get=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
- let active=false,busy=false,since=0,tabId=null
+ let active=false,busy=false,since=0,tabId=null,session=0,controller,watch,timer
  function listening(){return $('cafe')?.hasAttribute('data-playing')}
+ function show(n){
+  if(!active||!Number.isSafeInteger(n)||n<0)return
+  cafe.setOnline(n)
+  clearTimeout(watch)
+  watch=setTimeout(()=>{if(active)cafe.setOnline(null)},112000)
+ }
  async function update(){
   if(!active||busy||(document.hidden&&!listening())||Date.now()-since<45000)return
   busy=true
-  const beat=async()=>{
+  const epoch=session
+  async function beat(){
+   if(!active||epoch!==session)return
    const memo=get(), now=Date.now()
    if(memo.at<=now&&memo.at>now-65000&&Number.isSafeInteger(memo.online)&&memo.online>0){
-    if(active)cafe.setOnline(memo.online)
+    show(memo.online)
     return
    }
    const id=(memo.at<=now&&memo.at>now-180000?memo.id:null)||tabId||crypto.randomUUID()
    tabId=id
-   const result=await fetch(new URL('/presence',cloudFeed),{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
-     headers:{'Content-Type':'application/json'},body:JSON.stringify({id}),signal:AbortSignal.timeout(7000)})
-   if(!result.ok)throw Error()
-   const {online}=await result.json()
-   if(!Number.isSafeInteger(online)||online<1)throw Error()
-   since=now
-   if(active)cafe.setOnline(online)
-   try{localStorage.setItem(key,JSON.stringify({id,at:now,online}))}catch{}
+   controller?.abort()
+   const link=controller=new AbortController()
+   const timeout=setTimeout(()=>link.abort(),9000)
+   let stream
+   const accept=online=>{
+    if(!active||epoch!==session||link.signal.aborted||!Number.isSafeInteger(online)||online<1)return
+    since=now
+    show(online)
+    try{localStorage.setItem(key,JSON.stringify({id,at:now,online}))}catch{}
+   }
+   try{
+    const result=await fetch(new URL('/presence',cloudFeed),{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
+     headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},body:JSON.stringify({id}),signal:link.signal})
+    if(!result.ok)throw Error()
+    if(!result.headers?.get('Content-Type')?.includes('application/x-ndjson')){
+     accept((await result.json()).online)
+     return
+    }
+    const reader=result.body.getReader(), decoder=new TextDecoder()
+    let pending=''
+    stream=async()=>{
+     while(!link.signal.aborted){
+      const part=await reader.read()
+      if(part.done)return false
+      pending+=decoder.decode(part.value,{stream:true})
+      if(pending.length>8192)throw Error()
+      if(!pending.includes('\n'))continue
+      const lines=pending.split('\n')
+      pending=lines.pop()
+      for(const line of lines)if(line)accept(JSON.parse(line).online)
+      return true
+     }
+     return false
+    }
+    if(!await stream())throw Error()
+   }finally{clearTimeout(timeout)}
+   // Release the cross-tab lock after registering. The connection stays open.
+   ;(async()=>{try{while(await stream()){}}catch{}finally{link.abort()}})()
   }
   try{
    if(navigator.locks)await navigator.locks.request(key,beat)
    else await beat()
-  }catch{if(active)cafe.setOnline(null)}
-  finally{busy=false}
+  }catch{if(active&&epoch===session)cafe.setOnline(null)}
+  finally{if(epoch===session)busy=false}
  }
- window.addEventListener('storage',e=>{if(active&&e.key===key)update()})
+ window.addEventListener('storage',e=>{
+  if(!active||e.key!==key)return
+  const memo=get()
+  if(memo.at>Date.now()-110000)show(memo.online)
+ })
  document.addEventListener('visibilitychange',update)
- let timer
  return {setActive(on){
   if(active===on)return
-  active=on
+  active=on;session++;busy=false
   if(active){since=0;update();timer=setInterval(update,85000)}
-  else{clearInterval(timer);tabId=null}
+  else{clearInterval(timer);clearTimeout(watch);controller?.abort();controller=null}
  },update}
 }
 
@@ -966,6 +1011,7 @@ function setupCafe(){
   playing=value
   const what=mode==='lofi'?'Lo-fi':'White noise'
   box.toggleAttribute('data-playing',value)
+  $('station')?.toggleAttribute?.('data-playing',value)
   for(const [m,b] of Object.entries(modes))b.setAttribute('aria-pressed',String(mode===m))
   btn.title=(value?'Pause ':'Play ')+what
   btn.setAttribute('aria-label',btn.title)
@@ -1065,6 +1111,7 @@ function setupCafe(){
  return {
   setActive(on){
    box.hidden=!on
+   if(on)regular?.draw()
    if(active===!!on)return
    active=!!on
    if(!active){stop();hint(false)}
@@ -1073,7 +1120,7 @@ function setupCafe(){
   setOnline(n){
    const known=Number.isSafeInteger(n)&&n>=0
    count.toggleAttribute('data-live',known)
-   count.querySelector('span').textContent=known?(n===1?'1 person here':n.toLocaleString('en-US')+' studying together'):'Count unavailable'
+   count.querySelector('span').textContent=known?n.toLocaleString('en-US')+' online':'Offline'
   }
  }
 }
@@ -1244,4 +1291,120 @@ function teaArrival(room){
  }
  room.append(burst)
  setTimeout(()=>burst.remove(),6000)
+}
+
+// The server projects a shared sample. A private Usage timestamp overrides
+// one window for this browser only. Neither source can trigger a public reset.
+function setupRegularClock(){
+ const face=$('regularClock'),room=$('cafe'),controls=$('windowOptions')
+ if(!controls?.querySelectorAll||!face)return
+ const choices=[...controls.querySelectorAll('[data-window]')]
+ const spans={fiveHour:18000000,weekly:604800000}
+ const key='tibo-time.windows.v1'
+ const load=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
+ let config=load(),mode=config.mode==='weekly'?'weekly':'fiveHour'
+ let snapshot,offset=0,signature='',digits='',refreshed=0,updating=false
+ function save(){
+  config.mode=mode
+  try{localStorage.setItem(key,JSON.stringify(config))}
+  catch{toast('Changes will last until you close this tab.')}
+ }
+ const now=()=>Date.now()+offset
+ const valid=t=>Number.isSafeInteger(t)&&t>0
+ function receive(c,started){
+  if(!valid(c?.serverNow)||!c.windows||c.serverNow<(snapshot?.serverNow||0))return
+  const end=Date.now()
+  // Use the midpoint of the request to compensate for local clock drift.
+  if(end-started>=0&&end-started<=10000)offset=c.serverNow-Math.round((started+end)/2)
+  snapshot=c
+  refreshed=end
+  draw()
+ }
+ async function sync(){
+  if(updating||Date.now()-refreshed<20000||location.origin!=='https://sidiment.github.io')return
+  updating=true
+  const started=Date.now()
+  try{
+   const res=await fetch(new URL('/clock',cloudFeed),{credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)})
+   if(res.ok)receive(await res.json(),started)
+  }catch{}finally{refreshed=Date.now();updating=false}
+ }
+ function details(){
+  const time=now(),span=spans[mode],mine=config[mode]
+  if(valid(mine)&&mine>time)return {target:mine,personal:true}
+  const base=snapshot?.anchor||Date.parse(data.observations[0]?.at)
+  if(!valid(base)||base>time)return {}
+  const supplied=snapshot?.windows?.[mode]
+  const target=valid(supplied)&&supplied>time?supplied:base+(1+Math.floor((time-base)/span))*span
+  return {target,base,personal:false}
+ }
+ function draw(){
+  if(room.hidden)return
+  const {target,personal}=details()
+  if(config[mode]&&config[mode]<=now()){
+   delete config[mode];save()
+   toast('Your timer ended. Check Usage for your next reset.')
+  }
+  const sig=[mode,target,personal].join('/')
+  if(signature!==sig){
+   signature=sig
+   for(const b of choices)b.setAttribute('aria-pressed',String(b.dataset.window===mode))
+   const label=$('regularLabel')
+   label.textContent=target?(personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):'Waiting for a reset sample'
+   label.title=target?stamp(target):''
+   $('myWindow').textContent=personal?'Edit my time':'Set my time'
+  }
+  if(!target){
+   if(digits!=='empty'){
+    digits='empty';face.textContent='— — : — — : — —';face.setAttribute('aria-label','No estimate available')
+   }
+   if(!busy&&!document.hidden)sync()
+   return
+  }
+  const remaining=Math.max(0,Math.ceil((target-now())/1000))
+  const time=[Math.floor(remaining/3600),Math.floor(remaining/60)%60,remaining%60].map(pad).join(':')
+  if(digits!==time){
+   digits=time
+   face.innerHTML=pixels(time)
+   face.setAttribute('aria-label',time+(personal?' until your reset':' until the estimated reset'))
+  }
+ }
+ function settings(){
+  const {base,personal,target}=details()
+  const sample=base||snapshot?.anchor
+  const name=mode==='weekly'?'weekly':'5-hour'
+  const note=valid(sample)?'The shared estimate repeats every '+(mode==='weekly'?'7 days':'5 hours')+' from a sample reset observed on '+esc(stamp(sample))+'.':'The shared clock needs an observed reset.'
+  dialog('Your '+name+' reset','<p>'+note+' Your account can reset at a different time.</p>'+
+   '<p>Copy the next '+name+' reset time from '+ext('https://chatgpt.com/codex/settings/usage','Usage')+' in your local time zone.</p>'+
+   '<form id="windowForm"><label for="myReset">Local date and time · '+esc(Intl.DateTimeFormat().resolvedOptions().timeZone)+'</label>'+
+   '<input id="myReset" type="datetime-local" required><small>Saved on this browser only. When your timer ends, the shared estimate returns.</small>'+
+   '<div class="timer-actions"><button type="submit">Start countdown</button><button type="button" id="useShared">Use shared estimate</button></div></form>'+
+   '<small>'+ext('https://help.openai.com/en/articles/20001498-how-resets-work-in-codex','How reset windows work')+'</small>')
+  const input=$('myReset')
+  const local=ms=>new Date(ms-new Date(ms).getTimezoneOffset()*60000).toISOString().slice(0,16)
+  input.min=local(now())
+  if(personal)input.value=local(target)
+  input.oninput=()=>input.setCustomValidity('')
+  const apply=()=>{
+   save();signature='';draw();$('dialog').close()
+  }
+  $('windowForm').onsubmit=e=>{
+   e.preventDefault()
+   const t=new Date(input.value).getTime()
+   if(!valid(t)||t<=now()||t-now()>31*86400000||local(t)!==input.value){
+    input.setCustomValidity('Choose a valid upcoming time within 31 days.');input.reportValidity();return
+   }
+   config[mode]=t;apply()
+  }
+  $('useShared').onclick=()=>{delete config[mode];apply()}
+ }
+ for(const b of choices)b.onclick=()=>{mode=b.dataset.window;save();draw()}
+ $('myWindow').onclick=$('regularInfo').onclick=settings
+ window.addEventListener('storage',e=>{
+  if(e.key!==key)return
+  config=load();mode=config.mode==='weekly'?'weekly':'fiveHour';signature='';draw()
+ })
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!room.hidden)draw()})
+ setInterval(()=>{if(!document.hidden)draw()},1000)
+ return {receive,draw}
 }

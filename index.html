@@ -5,7 +5,7 @@
 <title>Tibo Time · Codex reset tracker</title>
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=16">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=17">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -47,12 +47,26 @@
     <path class="cafe-note" fill="#9f413c" d="M6 8h2v1h2v2H8v5H4v-3h2z"/>
     <path class="cafe-note" fill="#763442" d="M36 6h4V5h3v7h-4v-2h2V8h-3v6h-4v-2h2z"/>
    </svg>
-   <div class="cafe-caption">
-    <h1 id="cafeTitle">Tea Time</h1>
-    <button id="cafeCount" aria-describedby="cafeHint" aria-expanded="false" type="button"><i aria-hidden="true"></i><span>Connecting…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
-    <span role="tooltip" id="cafeHint">Browsers active in this room in the last 3 minutes.</span>
+   <h1 id="cafeTitle">Tea Time</h1>
+   <div id="windowOptions" role="group" aria-label="Reset window">
+    <button type="button" data-window="fiveHour" aria-pressed="true">5h</button>
+    <button type="button" data-window="weekly" aria-pressed="false">Weekly</button>
    </div>
   </div>
+  <div id="regularClock" role="timer" aria-live="off">Syncing…</div>
+  <button type="button" id="regularInfo" aria-haspopup="dialog"><span id="regularLabel">Checking reset window…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
+  <button id="myWindow" type="button" aria-haspopup="dialog">Set my time</button>
+ </div>
+</section>
+<aside id="station" aria-label="Tea Time radio">
+ <div class="station-top">
+  <div class="cafe-caption">
+    <button id="cafeCount" aria-describedby="cafeHint" aria-expanded="false" type="button"><i aria-hidden="true"></i><span>Connecting…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
+    <span role="tooltip" id="cafeHint">Browsers active in Tea Time in the last 3 minutes. Updates every 15 seconds.</span>
+  </div>
+   <button id="cafeMute" type="button" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 9q3 3 0 6m3-9q6 6 0 12"/><path d="m16 10 5 5m0-5-5 5"/></svg></button>
+   <input id="cafeVolume" type="range" aria-label="Volume" min="0" max="100" value="35" step="1">
+ </div>
   <div class="cafe-radio" role="group" aria-label="Study sounds">
    <button id="cafePlay" type="button" aria-label="Play" title="Play">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8z"/><path d="M5 4h5v16H5zM14 4h5v16h-5z"/></svg>
@@ -63,12 +77,8 @@
    </div>
    <span id="cafeStatus" role="status"></span>
    <span class="cafe-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-   <button id="cafeMute" type="button" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 9q3 3 0 6m3-9q6 6 0 12"/><path d="m16 10 5 5m0-5-5 5"/></svg></button>
-   <input id="cafeVolume" type="range" aria-label="Volume" min="0" max="100" value="35" step="1">
   </div>
- </div>
-</section>
-
+</aside>
 <section id="poll" aria-labelledby="voteTitle" hidden></section>
 <div class="study-nav"><a href="#tea" id="roomLink">Tea Time</a><button type="button" aria-controls="stream" id="feedButton" hidden>Tibo’s latest posts</button></div>
 <section class="stream" id="stream">
@@ -78,5 +88,5 @@
 </main>
 <footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI</span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=15"></script>
+<script type="module" src="app.mjs?v=16"></script>
 </body></html>

@@ -672,10 +672,25 @@ async function getResetLog(db) {
   return JSON.parse(row.resets)
 }
 
+// A shared reference clock. This is a projection from the last sample,
+// independent of personal allowances, polls, alerts and announcement detection.
+function regularClock(feed,serverNow=Date.now()){
+  let anchor=null
+  for(const o of list(feed?.observations)){
+    const time=Date.parse(o?.at)
+    if(validID(o?.id)&&time>0&&time<=serverNow&&time>anchor)anchor=time
+  }
+  const next=hours=>{
+    const span=hours*3600000
+    return anchor?anchor+(1+Math.floor((serverNow-anchor)/span))*span:null
+  }
+  return {serverNow,anchor,windows:{fiveHour:next(5),weekly:next(168)}}
+}
 async function readFeed(db) {
   const row=await withSchema(db,()=>db.prepare("SELECT v,"+columns+","+historySQL+" FROM tibo_time WHERE k='feed'").bind(endHistory).first())
   if (!row?.v) return
-  return row.v.slice(0,-1)+',"poll":'+JSON.stringify(aggregate(row))+'}'
+  const clock=regularClock(JSON.parse(row.v))
+  return row.v.slice(0,-1)+',"poll":'+JSON.stringify(aggregate(row))+',"clock":'+JSON.stringify(clock)+'}'
 }
 async function cast(db,item) {
   const {id,vote}=item
@@ -777,13 +792,17 @@ export default {
     const responseHeaders=isPoll?{...headers,'Access-Control-Allow-Methods':'GET, HEAD, POST, OPTIONS',
       'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}:headers
     const reply=(status,value)=>new Response(request.method==='HEAD'?null:value,{status,headers:responseHeaders})
-    if (!isPoll && path!=='/feed.json' && path!=='/health') return reply(404,'{"error":"Not found"}')
+    if (!isPoll && path!=='/feed.json' && path!=='/health' && path!=='/clock') return reply(404,'{"error":"Not found"}')
     if (isPoll && ['POST','OPTIONS'].includes(request.method) && request.headers.get('Origin')!==host)
       return reply(403,'{"error":"Origin not allowed"}')
     if (request.method==='OPTIONS') return reply(204,null)
     if (!['GET','HEAD'].includes(request.method) && !(isPoll && request.method==='POST')) return reply(405,'{"error":"Method not allowed"}')
     if (!env.DB) return reply(503,'{"error":"DB binding unavailable"}')
     try {
+      if(path==='/clock'){
+        const feed=JSON.parse(await read(env.DB,'feed')||'{}')
+        return reply(200,JSON.stringify(regularClock(feed)))
+      }
       await settle(env.DB)
       if (isPoll) {
         if (request.method==='POST') {
@@ -822,6 +841,43 @@ export default {
 // Tibo Café. Only short-lived digests of random, independent browser IDs are stored.
 const presenceTable='CREATE TABLE IF NOT EXISTS tibo_presence (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)'
 const activeWindow=180000
+// Share a short-lived room total across all open player streams. The count
+// query runs only when the saved sample has aged out.
+async function roomCount(db){
+ const now=Date.now()
+ const rows=await withSchema(db,()=>db.batch([
+  db.prepare(`INSERT OR REPLACE INTO tibo_time(k,v)
+    SELECT 'room:count',json_object('at',?,'online',(SELECT COUNT(*) FROM tibo_presence WHERE seen>?))
+    WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count' AND json_extract(v,'$.at')>?)`)
+    .bind(now,now-activeWindow,now-7000),
+  db.prepare("SELECT json_extract(v,'$.online') AS online FROM tibo_time WHERE k='room:count'")
+ ]))
+ return rows[1].results[0].online
+}
+// Reuse each heartbeat for the next five updates. A disconnected stream never
+// renews the visitor's presence and does not require another client poll.
+function roomStream(db,initial,h){
+ let timer,cancelled=false
+ const encoder=new TextEncoder()
+ const body=new ReadableStream({
+  start(controller){
+   let left=6
+   function send(online){
+    if(cancelled)return
+    controller.enqueue(encoder.encode(JSON.stringify({online,windowSeconds:180})+'\n'))
+    if(--left===0){controller.close();return}
+    timer=setTimeout(async()=>{
+     if(cancelled)return
+     try{send(await roomCount(db))}
+     catch{if(!cancelled)controller.close()}
+    },15000)
+   }
+   send(initial)
+  },
+  cancel(){cancelled=true;clearTimeout(timer)}
+ })
+ return new Response(body,{headers:{...h,'Content-Type':'application/x-ndjson; charset=utf-8','Cache-Control':'no-store, no-transform'}})
+}
 async function presence(request,db){
  const h={...headers,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}
  const send=(status,data)=>new Response(data==null?null:JSON.stringify(data),{status,headers:h})
@@ -863,6 +919,7 @@ async function presence(request,db){
    await db.prepare(presenceTable).run()
    online=await query()
   }
+  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,online,h)
   return send(200,{online,windowSeconds:180})
  }catch{return send(503,{error:'Presence temporarily unavailable'})}
 }
