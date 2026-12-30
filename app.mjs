@@ -430,7 +430,7 @@ function setupBallot(){
   box.innerHTML=head+
    '<div class="reactions"><button type="button" class="reaction" data-vote="got" aria-pressed="false"><span>🎉 Got mine!</span><strong></strong></button>'+
    '<button type="button" class="reaction" data-vote="waiting" aria-pressed="false" title="Tap again to send another prayer"><span>🙏 Still waiting</span><strong></strong></button></div>'+
-   '<div class="heat-panel"><div class="heat-head"><span class="heat-scale"></span><span class="heat-info"></span></div>'+
+   '<div class="heat-panel"><div class="heat-head"><span class="heat-scale"></span><span class="early-reports"></span><span class="heat-info"></span></div>'+
    '<div class="heat-grid"><div class="heat-key"><span>Got mine</span><span>Prayers</span></div><div class="heat" role="slider" tabindex="0" aria-label="Got mine reports and repeat prayers over time" aria-valuemin="0" aria-valuemax="29"></div><div class="heat-labels"></div></div></div>'+
    '<div class="final-tally"><button type="button" class="round-history"></button>'+
    names.map((k,i)=>'<span>'+titles[i]+' <b data-final="'+k+'"></b></span>').join('')+
@@ -441,6 +441,9 @@ function setupBallot(){
    one('.heat-panel').hidden=true
   }
   one('.round-history').onclick=showHistory
+ }
+ function earlyCount(t){
+  return (t.heat||[]).reduce((n,[ms,c])=>ms<t.reportsFrom?n+c:n,0)
  }
  function paint(){
   if(!latest||!buttons)return
@@ -463,10 +466,10 @@ function setupBallot(){
     b.querySelector('strong').textContent=pct[i]+'%'
    })
   }else{
-   if(t.phase==='coffee')one('.recap-count').textContent=t.reactionPoll?fmt(t.reactions.got)+' got it · '+fmt(t.reactions.waiting)+' waiting':votes(t.total)
+   if(t.phase==='coffee')one('.recap-count').textContent=t.reactionPoll?fmt(t.reactions.got-earlyCount(t))+' got it · '+fmt(t.reactions.waiting)+' waiting':votes(t.total)
    one('.round-history').textContent='Round '+fmt(t.round)+' final · '+votes(t.total)+' ↗'
    for(const k of names)one('[data-final="'+k+'"]').textContent=fmt(t.counts[k])
-   for(const b of buttons)b.querySelector('strong').textContent=fmt(t.reactions[b.dataset.vote])
+   for(const b of buttons)b.querySelector('strong').textContent=fmt(t.reactions[b.dataset.vote]-(b.dataset.vote==='got'?earlyCount(t):0))
   }
   for(const b of buttons){
    b.setAttribute('aria-pressed',String((b.dataset.vote||b.dataset.choice)===selected))
@@ -669,7 +672,13 @@ function renderHeat(box,t){
   }
   return counts
  }
- const values=group(map), taps=group(prayers)
+ const old=new Map([...map].filter(([ms])=>ms<t.reportsFrom))
+ const early=group(old)
+ const values=group(new Map([...map].filter(([ms])=>!(ms<t.reportsFrom)))), taps=group(prayers)
+ const earlyTotal=early.reduce((a,b)=>a+b,0)
+ const tag=box.querySelector('.early-reports')
+ tag.hidden=!earlyTotal
+ tag.textContent=earlyTotal+' early · not counted'
  const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',...(step>=3600000?{month:'short',day:'numeric'}:{})})
  const last=Math.max(0,Math.min(n-1,Math.floor((end-start)/step)))
  const peak=Math.max(...values),most=Math.max(...taps)
@@ -677,10 +686,10 @@ function renderHeat(box,t){
  const detail=i=>{
   const ms=start+i*step
   return fmt.format(ms)+(step>min?' – '+fmt.format(ms+step-min):'')+' PT · '+
-   (ms+step<=first?'Before check-ins':i>last?'Upcoming':values[i]+' got it · '+(taps[i]?taps[i]+' prayer'+(taps[i]===1?'':'s'):'— prayers'))
+   (ms+step<=first?'Before check-ins':i>last?'Upcoming':(early[i]?early[i]+' early · ':'')+values[i]+' got it · '+(taps[i]?taps[i]+' prayer'+(taps[i]===1?'':'s'):'— prayers'))
  }
  const sum=taps.reduce((a,b)=>a+b,0)
- const summary=sum.toLocaleString('en-US')+' prayer'+(sum===1?'':'s')+(t.phase==='coffee'?'':' · Tap Still waiting to send more')
+ const summary=sum.toLocaleString('en-US')+' prayer'+(sum===1?'':'s')+(t.phase==='coffee'?'':' · Tap to pray')
  const show=i=>{
   const v=Math.max(0,Math.min(n-1,i))
   track.setAttribute('aria-valuenow',v)
@@ -693,7 +702,7 @@ function renderHeat(box,t){
   caption.textContent=summary
  }
  const row=(series,high,kind)=>series.map((v,i)=>{
-  const state=v?'hot'+Math.ceil(v*4/high):start+(i+1)*step<=first?'before':i>last?'future':'zero'
+  const state=kind==='received'&&early[i]?(v?'mixed':'early'+Math.ceil(early[i]*4/Math.max(...early))):v?'hot'+Math.ceil(v*4/high):start+(i+1)*step<=first?'before':i>last?'future':'zero'
   return '<i class="'+kind+' '+state+(i===last&&t.phase!=='coffee'?' current':'')+'" data-cell="'+i+'" title="'+esc(detail(i))+'"></i>'
  }).join('')
  track.innerHTML=row(values,peak,'received')+row(taps,most,'prayer')
