@@ -1328,6 +1328,7 @@ function setupRegularClock(){
  const key='tibo-time.windows.v1'
  const load=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
  let config=load(),mode=config.mode==='weekly'?'weekly':'fiveHour'
+ const linked=typeof setupResetSync==='function'?setupResetSync(()=>{signature='';draw()}):null
  let snapshot,offset=0,signature='',digits='',refreshed=0,updating=false
  function save(){
   config.mode=mode
@@ -1355,6 +1356,8 @@ function setupRegularClock(){
   }catch{}finally{refreshed=Date.now();updating=false}
  }
  function details(){
+  const automatic=linked?.read(mode)
+  if(automatic)return {...automatic,personal:true}
   const time=now(),span=spans[mode],mine=config[mode]
   if(valid(mine)&&mine>time)return {target:mine,personal:true}
   const base=snapshot?.anchor||Date.parse(data.observations[0]?.at)
@@ -1365,17 +1368,18 @@ function setupRegularClock(){
  }
  function draw(){
   if(room.hidden)return
-  const {target,personal}=details()
-  if(config[mode]&&config[mode]<=now()){
+  const {target,personal,active,status}=details()
+  if(!active&&config[mode]&&config[mode]<=now()){
    delete config[mode];save()
    toast('Your timer ended. Check Usage for your next reset.')
   }
-  const sig=[mode,target,personal].join('/')
+  const sig=[mode,target,personal,active,status].join('/')
   if(signature!==sig){
    digits='';signature=sig
    for(const b of choices)b.setAttribute('aria-pressed',String(b.dataset.window===mode))
    const label=$('regularLabel')
-   label.textContent=target?(personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):'Waiting for a reset sample'
+   label.textContent=target?(active?'Codex reset':personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):active?(status==='Synced'?'No reset time for this window':status):'Waiting for a reset sample'
+   $('myWindow').hidden=!!active
    label.title=target?stamp(target):''
    $('myWindow').textContent=personal?'Edit my time':'Set my time'
   }
@@ -1383,7 +1387,7 @@ function setupRegularClock(){
    if(digits!=='empty'){
     digits='empty';face.textContent='— — : — — : — —';face.setAttribute('aria-label','No estimate available')
    }
-   if(!busy&&!document.hidden)sync()
+   if(!active&&!busy&&!document.hidden)sync()
    return
   }
   const remaining=Math.max(0,Math.ceil((target-now())/1000))
@@ -1395,6 +1399,7 @@ function setupRegularClock(){
   }
  }
  function settings(){
+  if(linked?.read(mode))return $('syncUsage').onclick()
   const {base,personal,target}=details()
   const sample=base||snapshot?.anchor
   const name=mode==='weekly'?'weekly':'5-hour'
@@ -1433,3 +1438,134 @@ function setupRegularClock(){
  setInterval(()=>{if(!document.hidden)draw()},1000)
  return {receive,draw}
 }
+
+// A read-only handle to the helper's small timestamp file. Do not accept
+// credentials, CLI logs, session files, arbitrary JSON or directory handles.
+function setupResetSync(redraw){
+ const button=$('syncUsage')
+ if(!button)return null
+ let handle=null,latest=null,blocked=false,issue='',epoch=0,loading=false
+ const supported=typeof window.showOpenFilePicker==='function'
+ const database='tibo-time-reset-handles'
+ const channel=typeof BroadcastChannel==='function'?new BroadcastChannel(database):null
+ function storage(action,file){
+  return new Promise((resolve,reject)=>{
+   const open=indexedDB.open(database,1)
+   open.onupgradeneeded=()=>open.result.createObjectStore('settings')
+   open.onerror=()=>reject(open.error)
+   open.onsuccess=()=>{
+    const db=open.result
+    try{
+     const t=db.transaction('settings',action==='get'?'readonly':'readwrite')
+     const store=t.objectStore('settings')
+     const op=action==='put'?store.put(file,'clock'):store[action]('clock')
+     t.oncomplete=()=>{db.close();resolve(op.result)}
+     t.onabort=()=>{db.close();reject(t.error)}
+    }catch(e){db.close();reject(e)}
+   }
+  })
+ }
+ const fresh=()=>latest&&Date.now()-latest.updatedAt<=300000&&latest.updatedAt<=Date.now()+60000
+ const label=()=>!handle?'Auto-sync':blocked?'Resume sync':issue?'Check sync':!fresh()?'Sync paused':'Synced'
+ function paint(){
+  button.textContent=label()
+  button.toggleAttribute('data-ok',!!handle&&!blocked&&!issue&&!!fresh())
+  redraw()
+ }
+ function read(mode){
+  if(!handle)return null
+  const ok=!blocked&&!issue&&fresh()
+  return {active:true,status:label(),target:ok&&latest.windows[mode]>Date.now()?latest.windows[mode]:null}
+ }
+ async function parse(fileHandle){
+  if(fileHandle.name!=='tibo-reset.json')throw Error()
+  const file=await fileHandle.getFile()
+  if(file.size>1024||file.size<40)throw Error()
+  const raw=JSON.parse(await file.text())
+  const keys=x=>Object.keys(x).sort().join(',')
+  if(raw?.format!=='tibo-reset-v1'||keys(raw)!=='format,updatedAt,windows'||!Number.isSafeInteger(raw.updatedAt)||
+     raw.updatedAt<=0||raw.updatedAt>Date.now()+60000||keys(raw.windows)!=='fiveHour,weekly')throw Error()
+  for(const t of Object.values(raw.windows))if(t!==null&&(!Number.isSafeInteger(t)||t<=0||t>raw.updatedAt+32*86400000))throw Error()
+  return raw
+ }
+ async function refresh(){
+  if(!handle||loading||document.hidden||blocked)return
+  const version=epoch,src=handle
+  loading=true
+  try{
+   const grant=await src.queryPermission({mode:'read'})
+   if(version!==epoch)return
+   if(grant!=='granted'){blocked=true;latest=null;return}
+   const item=await parse(src)
+   if(version!==epoch)return
+   latest=item;issue=''
+  }catch{if(version===epoch){issue='Check the selected file.';latest=null}}
+  finally{loading=false;if(version===epoch)paint()}
+ }
+ async function restore(){
+  const version=++epoch
+  try{
+   const file=await storage('get')
+   if(version!==epoch)return
+   handle=file||null;blocked=false;issue='';latest=null
+   if(handle)await refresh()
+   else paint()
+  }catch{}
+ }
+ async function clear(){
+  ++epoch;handle=null;blocked=false;latest=null;issue=''
+  paint()
+  try{await storage('delete');channel?.postMessage('reload')}catch{}
+ }
+ function open(){
+  const note=handle?(blocked?'Allow read access again to resume.':issue||(!fresh()?'Sync paused. Restart the helper in the same folder.':'Synced locally. Last check · '+stamp(latest.updatedAt))):''
+  dialog('Sync from Codex',supported?
+   '<p>Use your own 5-hour and weekly reset times. Requires desktop Chrome or Edge, Node.js 20+ and the '+ext('https://developers.openai.com/codex/cli/','Codex CLI')+' signed in with ChatGPT.</p>'+
+   '<ol class="syncSteps"><li><button id="getHelper" type="button">Download helper</button> · '+ext('https://github.com/Sidiment/Tibo-Clock/blob/main/tibo-sync.mjs','Review source')+'</li>'+
+   '<li>In a private folder with the helper, run <code>node tibo-sync.mjs</code> and leave it running.</li>'+
+   '<li>Choose only the generated <code>tibo-reset.json</code> below.</li></ol>'+
+   '<small>Codex checks every 2 minutes. Only reset times and a sync timestamp are read locally. No credentials or personal usage are sent to Tibo Time. Press Ctrl+C in the terminal to stop the helper.</small>'+
+   '<p role="status" id="syncNote">'+esc(note)+'</p><div class="timer-actions"><button type="submit" id="pickReset">'+(blocked?'Resume sync':handle?'Choose another file':'Choose tibo-reset.json')+'</button>'+
+   (handle?'<button id="unlinkReset" type="button">Disconnect</button>':'')+'</div>':
+   '<p>Automatic sync needs desktop Chrome or Edge and a signed-in Codex CLI. You can still set your time from '+ext('https://chatgpt.com/codex/settings/usage','Usage')+'.</p>')
+  if(!supported)return
+  $('getHelper').onclick=()=>{
+   const url=URL.createObjectURL(new Blob([syncHelperSource()],{type:'text/javascript;charset=utf-8'}))
+   const link=document.createElement('a');link.href=url;link.download='tibo-sync.mjs';link.click()
+   setTimeout(()=>URL.revokeObjectURL(url),30000)
+  }
+  if(handle)$('unlinkReset').onclick=async()=>{await clear();$('dialog').close();toast('Sync disconnected. Stop the helper with Ctrl+C.')}
+  $('pickReset').onclick=async()=>{
+   const status=$('syncNote')
+   try{
+    let file
+    if(blocked&&handle){
+     if(await handle.requestPermission({mode:'read'})!=='granted'){status.textContent='Read access was not granted.';return}
+     file=handle
+    }else{
+     ;[file]=await window.showOpenFilePicker({multiple:false,excludeAcceptAllOption:true,types:[{description:'Tibo reset times',accept:{'application/json':['.json']}}]})
+    }
+    const value=await parse(file)
+    if(!$('dialog').open||$('syncNote')!==status)return
+    ++epoch;handle=file;latest=value;issue='';blocked=false
+    if(!latest.windows.fiveHour&&latest.windows.weekly)$('windowOptions').querySelector('[data-window="weekly"]')?.click()
+    paint()
+    let remember=true
+    try{await storage('put',file);channel?.postMessage('reload')}catch{remember=false}
+    $('dialog').close()
+    toast(!fresh()?'Sync paused. Start the local helper.':remember?'Auto-sync connected.':'Sync connected for this tab.')
+   }catch(e){if(e.name!=='AbortError')status.textContent='Choose tibo-reset.json created by the Tibo Time helper.'}
+  }
+ }
+ button.onclick=open
+ if(supported){
+  if(channel)channel.onmessage=()=>restore()
+  document.addEventListener('visibilitychange',refresh)
+  setInterval(refresh,20000)
+  restore()
+ }
+ return {read,clear}
+}
+
+// Match the downloadable script to this release, including when offline.
+function syncHelperSource(){return "#!/usr/bin/env node\n// Tibo Time \u2022 optional local Codex reset clock. Node 20+, no dependencies.\n// Run in a private, non-synced folder: node tibo-sync.mjs\n// Uses the signed-in Codex CLI over stdio. No browser credentials, network\n// listener, model turns, or reset redemptions. Codex contacts its own service.\n// https://developers.openai.com/codex/app-server/\nimport {\n  constants as F, closeSync, existsSync, fchmodSync, fstatSync, ftruncateSync,\n  lstatSync, openSync, readSync, writeSync\n} from 'node:fs'\nimport {spawn, spawnSync} from 'node:child_process'\nimport {delimiter, join} from 'node:path'\nimport {createInterface} from 'node:readline'\n\nconst file = 'tibo-reset.json'\nconst format = 'tibo-reset-v1'\nconst windowsOS = process.platform === 'win32'\nconst usage = `Tibo Time \u2022 local reset sync (Node 20+)\n1. Install Codex CLI and sign in with ChatGPT using codex login.\n2. In a private, non-synced folder run: node tibo-sync.mjs\n3. Choose tibo-reset.json in Tibo Time. Leave this terminal running.\nCodex checks your limits every two minutes and on changes. The file contains\nonly reset timestamps, update time and a format marker. No uploads by this helper.\nPress Ctrl+C to stop. Delete tibo-reset.json when you no longer need it.`\nif (process.argv.length > 2 || Number(process.versions.node.split('.')[0]) < 20) {\n  console.log(usage)\n  process.exit(['--help','-h'].includes(process.argv[2]) ? 0 : 1)\n}\n\nfunction cli() {\n  if (!windowsOS) return ['codex']\n  // Avoid cmd.exe, command interpolation, and shell search of the working folder.\n  for (const dir of process.env.PATH.split(delimiter)) {\n    if (!dir) continue\n    const exe = join(dir, 'codex.exe')\n    if (existsSync(exe)) return [exe]\n    const js = join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')\n    if (existsSync(js)) return [process.execPath, js]\n  }\n  throw Error()\n}\n\n// On Windows chmod(0600) does not install an owner-only ACL.\nfunction restrictWindowsFile() {\n  const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')\n  const result = spawnSync(shell, ['-NoLogo','-NoProfile','-NonInteractive','-Command',`\n    $ErrorActionPreference = 'Stop'\n    $f = Get-Item -Force -LiteralPath '.\\\\tibo-reset.json'\n    if ($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 1 }\n    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User\n    $acl = Get-Acl -LiteralPath $f.FullName\n    if (-not $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($sid)) { exit 1 }\n    $acl.SetAccessRuleProtection($true, $false)\n    foreach ($r in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($r) }\n    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))\n    Set-Acl -LiteralPath $f.FullName -AclObject $acl\n  `], {stdio:'ignore', windowsHide:true, timeout:10000})\n  if (result.status !== 0) throw Error()\n}\n\nconst timestamp = n => Number.isSafeInteger(n) && n > 0 && n <= 8640000000000000\nfunction ownSnapshot(text) {\n  const item = JSON.parse(text)\n  const keys = obj => Object.keys(obj).sort().join(',')\n  return keys(item) === 'format,updatedAt,windows' && item.format === format &&\n    timestamp(item.updatedAt) && keys(item.windows) === 'fiveHour,weekly' &&\n    Object.values(item.windows).every(t => t === null || timestamp(t))\n}\nlet fd, previous\nfunction checkedFile() {\n  const disk = lstatSync(file, {bigint:true})\n  const open = fstatSync(fd, {bigint:true})\n  if (!disk.isFile() || disk.dev !== open.dev || disk.ino !== open.ino ||\n      open.nlink !== 1n || open.size > 1024n ||\n      (!windowsOS && open.uid !== BigInt(process.getuid()))) throw Error()\n  const buf = Buffer.alloc(Number(open.size))\n  if (readSync(fd, buf, 0, buf.length, 0) !== buf.length) throw Error()\n  return buf.toString()\n}\nfunction publish(windows) {\n  if (fd === undefined) {\n    const flags = F.O_RDWR | (F.O_NOFOLLOW || 0) | (F.O_NONBLOCK || 0)\n    let created = false\n    try {\n      fd = openSync(file, flags | F.O_CREAT | F.O_EXCL, 0o600)\n      created = true\n    } catch (e) {\n      if (e.code !== 'EEXIST' || !lstatSync(file).isFile()) throw e\n      fd = openSync(file, flags)\n    }\n    previous = checkedFile()\n    if (created ? previous !== '' : !ownSnapshot(previous)) throw Error()\n    if (windowsOS) restrictWindowsFile()\n    else fchmodSync(fd, 0o600)\n  }\n  if (checkedFile() !== previous) throw Error()\n  // Preserve the selected browser file handle. Fixed-width JSON keeps every\n  // subsequent update to one small write, even when a window disappears.\n  const text = JSON.stringify({format, updatedAt:Date.now(), windows}).padEnd(160) + '\\n'\n  if (writeSync(fd, text, 0, 'utf8') !== text.length) throw Error()\n  if (previous.length > text.length) ftruncateSync(fd, text.length)\n  previous = text\n}\n\nfunction limits(result) {\n  const item = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits\n  if (!item || typeof item !== 'object' || (item.limitId && item.limitId !== 'codex') ||\n      !('primary' in item || 'secondary' in item)) return null\n  const windows = {fiveHour:null, weekly:null}\n  for (const w of [item.primary, item.secondary]) {\n    if (!timestamp(w?.resetsAt) || !timestamp(w.resetsAt * 1000)) continue\n    const ms = w.resetsAt * 1000\n    if (ms <= Date.now()) continue\n    if (w.windowDurationMins === 300) windows.fiveHour = ms\n    if (w.windowDurationMins === 10080) windows.weekly = ms\n  }\n  return windows\n}\n\nlet child, interval, timeout, pending = 1, seq = 1, stopped = false, status = ''\nfunction notice(message) {\n  if (message !== status) console.log(message)\n  status = message\n}\nfunction stop(error) {\n  if (stopped) return\n  stopped = true\n  clearInterval(interval)\n  clearTimeout(timeout)\n  if (fd !== undefined) closeSync(fd)\n  if (error) { console.error(error); process.exitCode = 1 }\n  else console.log('Sync stopped. The last local snapshot remains in tibo-reset.json if created.')\n  if (child) {\n    child.stdin.end()\n    setTimeout(() => child.kill(), 2000).unref()\n  }\n}\nconst unavailable = 'Codex unavailable. Check that Codex CLI is installed and signed in, then restart.'\nconst retry = 'Limits unavailable. Check codex login. Retrying in two minutes.'\nfunction send(message) {\n  child.stdin.write(JSON.stringify(message) + '\\n')\n}\nfunction request() {\n  if (stopped || pending) return\n  pending = ++seq\n  send({method:'account/rateLimits/read', id:pending})\n  timeout = setTimeout(() => { pending = 0; notice(retry) }, 30000)\n}\nfunction receive(line) {\n  if (stopped) return\n  let m\n  try { m = JSON.parse(line) } catch { return }\n  if (!m || typeof m !== 'object') return\n  const update = m.method === 'account/rateLimits/updated'\n  if (!update) {\n    if (!pending || m.id !== pending || m.method) return\n    clearTimeout(timeout)\n    pending = 0\n    if (m.id === 1) {\n      if (!m.result || m.error) return stop(unavailable)\n      send({method:'initialized'})\n      request()\n      interval = setInterval(request, 120000)\n      return\n    }\n  } else if (seq === 1) return\n  const windows = limits(update ? m.params : m.result)\n  if (!windows) { if (!update) notice(retry); return }\n  try { publish(windows) }\n  catch { return stop('Cannot safely update tibo-reset.json. Use a private writable folder with no conflicting file, then restart.') }\n  notice(windows.fiveHour || windows.weekly\n    ? 'Sync active. Select tibo-reset.json in Tibo Time. Press Ctrl+C to stop.'\n    : 'Sync active. No upcoming 5-hour or weekly reset is available yet.')\n}\n\nconsole.log(usage)\ntry {\n  const [command, ...args] = cli()\n  child = spawn(command, [...args, 'app-server', '--listen', 'stdio://'], {\n    stdio:['pipe','pipe','ignore'], windowsHide:true\n  })\n  child.on('error', () => stop(unavailable))\n  child.on('exit', () => stop(unavailable))\n  child.stdin.on('error', () => stop(unavailable))\n  child.stdout.on('error', () => stop(unavailable))\n  for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig, () => stop())\n  createInterface({input:child.stdout, crlfDelay:Infinity}).on('line', receive)\n  timeout = setTimeout(() => stop(unavailable), 30000)\n  send({method:'initialize', id:1, params:{\n    clientInfo:{name:'tibo_time', title:'Tibo Time', version:'1.0.0'}\n  }})\n} catch { stop(unavailable) }\n"}
