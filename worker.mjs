@@ -787,7 +787,8 @@ export default {
   async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
-    if(path==='/insights'||path==='/insights/setup')return ownerReport(request,env.DB,path)
+    if(path==='/feedback')return receiveFeedback(request,env.DB)
+    if(path==='/insights'||path==='/insights/setup'||path==='/insights/feedback')return ownerReport(request,env.DB,path)
     if(path==='/usage')return usage(request,env.DB)
     if(path==='/chat')return teaChat.fetch(request,env.DB)
     if(path==='/presence')return presence(request,env.DB)
@@ -1198,7 +1199,7 @@ return {fetch:chat,sweep:sweepChat,sample}
 // Analytics is write-only over HTTP. The private D1 report returns aggregates.
 // A 12-bit Pacific-day tally bucket collides by design. No account, chat,
 // presence or voting identifiers are used. -1 denotes an unavailable bucket.
-const usageKeys=new Set('ambient_on ambient_off ambient_s cat_pet chat_idea output_pick timer_next timer_dismiss link_open link_play link_return link_min link_expand link_stop link_out listen_start listen_copy listen_join listen_leave listen_hide link_s listen_s pick_sunset pick_midnight pick_terrace pick_porch pick_drift pick_lantern listen_help listen_guide_open log_open invite_copy share_x card_save card_share work_done try_chime from_newtab newtab_start from_invite invite_start from_card card_start from_morning morning_start from_evening evening_start active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
+const usageKeys=new Set('feedback_open feedback_send feedback_s ambient_on ambient_off ambient_s cat_pet chat_idea output_pick timer_next timer_dismiss link_open link_play link_return link_min link_expand link_stop link_out listen_start listen_copy listen_join listen_leave listen_hide link_s listen_s pick_sunset pick_midnight pick_terrace pick_porch pick_drift pick_lantern listen_help listen_guide_open log_open invite_copy share_x card_save card_share work_done try_chime from_newtab newtab_start from_invite invite_start from_card card_start from_morning morning_start from_evening evening_start active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
 const usageHour=3600000, usageLimit=16384
 const pacificDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'})
 const usageTable=`CREATE TABLE IF NOT EXISTS tibo_usage_hour (
@@ -1302,7 +1303,7 @@ async function ownerReport(request,db,path){
  const send=(status,body,extra={})=>new Response(body,{status,headers:{...h,...extra}})
  const shell=body=>'<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tibo Time · Private</title><style>body{background:#fcf8f3;color:#301e30;font:16px/1.55 system-ui;max-width:610px;margin:14vh auto;padding:20px}code{display:block;padding:20px;background:#233d36;color:#fff;border-radius:14px;word-break:break-all;user-select:all}a{color:#22654f}</style><strong>Tibo Time</strong>'+body+'</html>'
  const denied=()=>send(403,shell('<h1>Private report</h1><p>Open this link in the browser registered by the owner.</p>'))
- if(request.method!=='GET')return send(405,'',{Allow:'GET'})
+ if(request.method!=='GET'&&path!=='/insights/feedback')return send(405,'',{Allow:'GET'})
  if(!db||new URL(request.url).protocol!=='https:')return denied()
  const key='__Host-teatimeOwnerV1'
  const hex=data=>Array.from(new Uint8Array(data),n=>n.toString(16).padStart(2,'0')).join('')
@@ -1319,6 +1320,8 @@ async function ownerReport(request,db,path){
    return send(200,shell('<h1>Browser registration</h1><p>This fingerprint does not provide report access. Only the Cloudflare account owner can register a browser in D1.</p><code>'+await hash(token)+'</code><p><a href="/insights">Check access</a></p>'),digest?{}:{'Set-Cookie':key+'='+token+'; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax; Path=/'})
   }
   if(!digest||registered!==digest)return denied()
+  if(path==='/insights/feedback')return await ownerFeedback(request,db)
+  h['Content-Security-Policy']=h['Content-Security-Policy'].replace("connect-src 'none'","connect-src 'self'")
   const template=await read(db,'insights:template:v1')
   const mark='const seed=[];const capturedAt=0'
   if(!template?.includes(mark))return send(503,shell('<h1>Preparing the report</h1><p>Reload in a moment.</p>'))
@@ -1326,8 +1329,8 @@ async function ownerReport(request,db,path){
   const {results}=await db.prepare(q).all()
   const rows=JSON.stringify(results).replaceAll('<','\\u003c')
   const prepared=template.replace('const metricLabels={','const metricLabels={'+"\"log_open\": \"Focus log opens\", \"invite_copy\": \"Copy invite taps\", \"share_x\": \"X drafts opened\", \"card_save\": \"PNG taps\", \"card_share\": \"Share sheet taps\", \"work_done\": \"Work timers completed\", \"try_chime\": \"Chime previews\", \"from_newtab\": \"New tab visits\", \"newtab_start\": \"New tab work starts\", \"from_invite\": \"Invite visits\", \"invite_start\": \"Invite work starts\", \"from_card\": \"Shared card visits\", \"card_start\": \"Shared card work starts\", \"from_morning\": \"Morning X visits\", \"morning_start\": \"Morning X work starts\", \"from_evening\": \"Evening X visits\", \"evening_start\": \"Evening X work starts\",")
-  const report=await teaBriefReport(prepared.replace('const metricLabels={','const metricLabels={'+"\"ambient_on\": \"Classroom sound on\", \"ambient_off\": \"Classroom sound off\", \"ambient_s\": \"Classroom sound time\", \"cat_pet\": \"Cat pets\", \"chat_idea\": \"Open chat for feedback\", \"output_pick\": \"Audio output taps\", \"timer_next\": \"Start next session\", \"timer_dismiss\": \"Dismiss timer alert\","+"\"link_open\": \"Open link player\", \"link_play\": \"Open player taps\", \"link_return\": \"Return to radio\", \"link_min\": \"Minimize player\", \"link_expand\": \"Expand player\", \"link_stop\": \"Stop external player\", \"link_out\": \"Open original\", \"listen_start\": \"Share listening taps\", \"listen_copy\": \"Copy listening invite\", \"listen_join\": \"Join listening taps\", \"listen_leave\": \"Leave listening\", \"listen_hide\": \"Dismiss listening invite\", \"link_s\": \"External player open time\", \"listen_s\": \"Listening session time\", \"pick_sunset\": \"Sunset selections\", \"pick_midnight\": \"Midnight selections\", \"pick_terrace\": \"Terrace selections\", \"pick_porch\": \"Porch selections\", \"pick_drift\": \"Drift selections\", \"pick_lantern\": \"Lantern selections\", \"listen_help\": \"Listening guide taps\", \"listen_guide_open\": \"Open player from guide\","),db,results)
-  return send(200,report.replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
+  const report=await teaBriefReport(prepared.replace('const metricLabels={','const metricLabels={'+"\"feedback_open\": \"Feedback opens\", \"feedback_send\": \"Feedback sent\", \"feedback_s\": \"Feedback open time\","+"\"ambient_on\": \"Classroom sound on\", \"ambient_off\": \"Classroom sound off\", \"ambient_s\": \"Classroom sound time\", \"cat_pet\": \"Cat pets\", \"chat_idea\": \"Open chat for feedback\", \"output_pick\": \"Audio output taps\", \"timer_next\": \"Start next session\", \"timer_dismiss\": \"Dismiss timer alert\","+"\"link_open\": \"Open link player\", \"link_play\": \"Open player taps\", \"link_return\": \"Return to radio\", \"link_min\": \"Minimize player\", \"link_expand\": \"Expand player\", \"link_stop\": \"Stop external player\", \"link_out\": \"Open original\", \"listen_start\": \"Share listening taps\", \"listen_copy\": \"Copy listening invite\", \"listen_join\": \"Join listening taps\", \"listen_leave\": \"Leave listening\", \"listen_hide\": \"Dismiss listening invite\", \"link_s\": \"External player open time\", \"listen_s\": \"Listening session time\", \"pick_sunset\": \"Sunset selections\", \"pick_midnight\": \"Midnight selections\", \"pick_terrace\": \"Terrace selections\", \"pick_porch\": \"Porch selections\", \"pick_drift\": \"Drift selections\", \"pick_lantern\": \"Lantern selections\", \"listen_help\": \"Listening guide taps\", \"listen_guide_open\": \"Open player from guide\","),db,results)
+  return send(200,teaInbox(report).replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
  }catch{return send(503,shell('<h1>Report unavailable</h1><p>Reload in a moment.</p>'))}
 }
 
@@ -1631,4 +1634,299 @@ function teaBiliCode(value){
  const m=/(?:^|[\s】：])https:\/\/b23\.tv\/([a-zA-Z0-9]{4,24})\/?(?:\?[A-Za-z0-9._%&=+-]+)?$/i.exec(s)
  if(!m||s.slice(0,m.index).includes('://')||/[<>\\"]/.test(s))return ''
  return m[1]
+}
+
+// Private feedback is kept separately from public chat, room speech and metrics.
+// There is no public read route. A one-time nonce only deduplicates retries.
+const feedbackTable=`CREATE TABLE IF NOT EXISTS tibo_feedback (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, text TEXT NOT NULL,
+ nonce TEXT NOT NULL UNIQUE, opened INTEGER NOT NULL DEFAULT 0,
+ handled INTEGER NOT NULL DEFAULT 0
+)`
+async function withInbox(db,fn){
+ try{return await fn()}catch(e){
+  if(!String(e).includes('no such table: tibo_feedback'))throw e
+  await db.batch([db.prepare(feedbackTable),
+   db.prepare('CREATE INDEX IF NOT EXISTS feedback_new ON tibo_feedback(id) WHERE opened=0'),
+   db.prepare('CREATE INDEX IF NOT EXISTS feedback_arrival ON tibo_feedback(at)')])
+  return fn()
+ }
+}
+async function feedbackJSON(request,max){
+ if(!request.body||Number(request.headers.get('Content-Length'))>max)return null
+ const reader=request.body.getReader(),bytes=new Uint8Array(max)
+ let n=0
+ try{
+  for(;;){
+   const {value,done}=await reader.read()
+   if(done)break
+   if(n+value.length>max){await reader.cancel();return null}
+   bytes.set(value,n);n+=value.length
+  }
+  const body=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes.subarray(0,n)))
+  return body&&typeof body==='object'&&!Array.isArray(body)&&Object.keys(body).length===2?body:null
+ }catch{return null}finally{reader.releaseLock()}
+}
+function feedbackIsJSON(req){
+ return req.headers.get('content-type')?.split(';')[0].trim().toLowerCase()==='application/json'
+}
+async function receiveFeedback(request,db){
+ const origin=request.headers.get('origin'),url=new URL(request.url)
+ const h={'Cache-Control':'no-store','Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff','Vary':'Origin',
+  'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}
+ const reply=(status,body={ok:false})=>new Response(status===204?null:JSON.stringify(body),{status,headers:h})
+ if(url.protocol!=='https:'||origin!==host)return reply(403)
+ h['Access-Control-Allow-Origin']=host
+ if(request.method==='OPTIONS')return reply(204)
+ if(request.method!=='POST')return reply(405)
+ if(url.search)return reply(400)
+ if(!feedbackIsJSON(request))return reply(415)
+ const data=await feedbackJSON(request,12544)
+ if(!data||typeof data.text!=='string'||typeof data.nonce!=='string'||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(data.nonce))return reply(400)
+ const text=data.text.replace(/\r\n?/g,'\n').trim().normalize('NFC')
+ if(!text||[...text].length>1000||!(/[^\s\p{Cf}\p{M}]/u.test(text))||
+   /[\p{Cc}\p{Cf}\p{Cs}]/u.test(text.replace(/[\n\t\u200c\u200d]/g,'')))return reply(400)
+ const nonce=data.nonce.toLowerCase(),at=Date.now()
+ try{
+  // Check room-wide capacity and insert in one transaction. Don't store an
+  // address, fingerprint, chat token, seat, or username to enforce a limit.
+  const result=await withInbox(db,()=>db.batch([
+   db.prepare(`INSERT INTO tibo_feedback(at,text,nonce)
+    SELECT ?,?,? WHERE (SELECT count(*) FROM tibo_feedback WHERE at>?)<20
+    AND (SELECT count(*) FROM tibo_feedback WHERE at>?)<2000
+    ON CONFLICT(nonce) DO NOTHING`).bind(at,text,nonce,at-60000,at-86400000),
+   db.prepare('SELECT 1 AS saved FROM tibo_feedback WHERE nonce=?').bind(nonce)
+  ]))
+  if(!result[1].results.length)return reply(429,{ok:false,retryAfterMs:60000})
+  return reply(200,{ok:true})
+ }catch{return reply(503)}
+}
+// Called only after ownerReport verifies the existing registered browser.
+async function ownerFeedback(request,db){
+ const url=new URL(request.url),origin=request.headers.get('origin'),site=request.headers.get('sec-fetch-site')
+ const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store, max-age=0','Vary':'Cookie, Origin',
+  'X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex, nofollow, noarchive','Cross-Origin-Resource-Policy':'same-origin',
+  'Content-Security-Policy':"default-src 'none'; frame-ancestors 'none'"}
+ const reply=(status,body=undefined)=>new Response(JSON.stringify(body??{ok:false}),{status,headers:h})
+ if((origin&&origin!==url.origin)||(site&&site!=='same-origin'&&site!=='none'))return reply(403)
+ const count=()=>db.prepare('SELECT count(*) AS unread FROM tibo_feedback WHERE opened=0')
+ try{
+  if(request.method==='GET'){
+   if(url.search==='?count=1')return reply(200,{unread:(await withInbox(db,()=>count().first())).unread})
+   if(url.search&&!/^\?before=[1-9]\d{0,15}$/.test(url.search))return reply(400)
+   const before=Number(url.searchParams.get('before')||Number.MAX_SAFE_INTEGER)
+   if(!Number.isSafeInteger(before)||before<1)return reply(400)
+   const [counts,rows]=await withInbox(db,()=>db.batch([count(),
+    db.prepare('SELECT id,at,text,opened,handled FROM tibo_feedback WHERE id<? ORDER BY id DESC LIMIT 31').bind(before)]))
+   const items=rows.results.slice(0,30).map(({id,at,text,opened,handled})=>({id,at,text,read:!!opened,handled:!!handled}))
+   return reply(200,{unread:counts.results[0].unread,items,more:rows.results.length>30})
+  }
+  if(request.method!=='POST')return reply(405)
+  if(origin!==url.origin)return reply(403)
+  if(url.search)return reply(400)
+  if(!feedbackIsJSON(request))return reply(415)
+  const op=await feedbackJSON(request,256)
+  if(!op||!Number.isSafeInteger(op.id)||op.id<1||typeof op.action!=='string')return reply(400)
+  const commands=new Map([
+   ['read','UPDATE tibo_feedback SET opened=1 WHERE id=?'],
+   ['handle','UPDATE tibo_feedback SET opened=1,handled=1 WHERE id=?'],
+   ['reopen','UPDATE tibo_feedback SET opened=1,handled=0 WHERE id=?'],
+   ['delete','DELETE FROM tibo_feedback WHERE id=?']
+  ])
+  if(!commands.has(op.action))return reply(400)
+  const [changed,counts]=await withInbox(db,()=>db.batch([db.prepare(commands.get(op.action)+' RETURNING id').bind(op.id),count()]))
+  if(!changed.results.length)return reply(404)
+  return reply(200,{ok:true,unread:counts.results[0].unread})
+ }catch{return reply(503)}
+}
+
+// Only mounted in the authenticated report. Closed views fetch counts only.
+function teaInbox(report){
+ if(!report.includes('</nav>')||!report.includes('</body>'))return report
+ const css=`<style>
+#fbOpen{margin-left:auto;padding-inline:8px;display:flex;align-items:center;gap:7px;color:var(--ink);font-size:14px}
+#fbCount{color:#a53724;font-weight:700;font-size:13px}
+#fbCount:before{content:"";display:inline-block;width:8px;height:8px;background:#e44037;margin-right:5px;border-radius:50%;vertical-align:1px}
+#fbBox{width:min(590px,94vw);padding:0;max-height:88vh;max-height:88dvh;overscroll-behavior:contain}
+#fbBox .fbBar{position:sticky;top:0;z-index:1;background:var(--card);border-bottom:1px solid var(--line);padding:18px 22px 12px}
+#fbBox h2{font-size:21px}
+#fbBox p{margin:4px 0 0}
+#fbBox .spread{flex-wrap:wrap}
+#fbBox button{min-height:34px}
+#fbClose{font-size:23px;line-height:1;width:35px;border-radius:50%;background:var(--soft)}
+#fbBox article{padding:15px 22px 11px;border-bottom:1px solid var(--line)}
+#fbBox article[data-new]{background:#fff5ec}
+#fbBox .fbText{white-space:pre-wrap;overflow-wrap:anywhere;font:15px/1.5 system-ui;padding:7px 0 4px}
+#fbBox small{color:var(--faint);font-size:12px}
+#fbBox strong{color:var(--mint)}
+#fbBox [data-new] strong{color:#a53724}
+#fbBox .fbActions{display:flex;gap:15px;flex-wrap:wrap;font-size:13px;color:var(--mint);font-weight:600}
+#fbBox .fbActions button:hover{text-decoration:underline}
+#fbBox .fbActions button:last-child{color:var(--coral);margin-left:auto}
+#fbBox .fbNav{padding:12px 22px}
+@media(max-width:460px){nav[aria-label="Report"] button{padding-inline:6px;font-size:13px}#fbBox .fbBar,#fbBox article,#fbBox .fbNav{padding-inline:15px}}
+@media print{#fbBox,#fbOpen,#fbBox::backdrop{display:none!important}}
+</style>`
+ const trigger=`<button id="fbOpen" type="button" title="Feedback inbox" aria-haspopup="dialog" aria-controls="fbBox">Feedback <span id="fbCount" aria-live="polite" hidden></span></button>`
+ const box=`<dialog id="fbBox" aria-labelledby="fbHeading">
+ <div class="fbBar">
+  <div class="spread"><h2 id="fbHeading">Feedback inbox</h2><button id="fbClose" aria-label="Close feedback" autofocus>×</button></div>
+  <p>Only you can see these anonymous notes.</p>
+  <p role="status" id="fbStatus"></p>
+ </div>
+ <div id="fbList"></div>
+ <div class="spread fbNav"><button class="outline" id="fbReload">Refresh</button><button id="fbNext" class="outline" hidden>Load older</button></div>
+</dialog>
+<script>
+(()=>{
+ const by=id=>document.getElementById('fb'+id)
+ const open=by('Open'),box=by('Box'),badge=by('Count'),status=by('Status'),list=by('List'),next=by('Next')
+ let ticket=0,loading=false,writing=false,count=0,older=false,cursor=0,signature=''
+ const stamp=new Intl.DateTimeFormat('en-US',{dateStyle:'medium',timeStyle:'short'})
+ function tally(n){
+  count=n
+  badge.textContent=n?String(n):''
+  badge.hidden=!n
+  open.setAttribute('aria-label','Feedback inbox · '+n+' unread')
+ }
+ function detail(){status.textContent=list.childElementCount?count+' unread · Local time':'No feedback yet.'}
+ function fail(){
+  if(box.open)status.textContent='Could not update feedback. Refresh to try again.'
+  else open.title='Feedback unavailable. Open to retry.'
+ }
+ async function request(path,data){
+  const opts={mode:'same-origin',cache:'no-store',referrerPolicy:'same-origin',redirect:'error',signal:AbortSignal.timeout(12000)}
+  if(data)Object.assign(opts,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+  const r=await fetch('/insights/feedback'+path,opts)
+  if(!r.ok)throw Error()
+  return r.json()
+ }
+ function clear(){
+  ticket++
+  loading=false
+  list.replaceChildren()
+  signature=''
+  cursor=0
+  older=false
+  next.hidden=true
+ }
+ function row(m){
+  const el=document.createElement('article')
+  function add(parent,tag,text,cl){
+   const node=document.createElement(tag)
+   node.textContent=text
+   if(cl)node.className=cl
+   parent.append(node)
+   return node
+  }
+  const meta=add(el,'div','','spread')
+  const label=add(meta,'strong','')
+  add(meta,'small',stamp.format(m.at))
+  const text=add(el,'div',m.text,'fbText')
+  text.dir='auto'
+  const bar=add(el,'div','','fbActions')
+  function action(title,verb){
+   const button=add(bar,'button',title)
+   button.onclick=async()=>{
+    if(writing)return
+    if(verb==='delete'&&!confirm('Delete this note permanently?'))return
+    loading=false
+    writing=true
+    const id=++ticket
+    button.disabled=true
+    try{
+     const reply=await request('',{id:m.id,action:verb})
+     if(!reply.ok)throw Error()
+     if(id!==ticket)return
+     tally(reply.unread)
+     signature='changed'
+     if(verb==='delete'){
+      el.remove()
+      if(!list.childElementCount)older=false
+      by('Reload').focus({preventScroll:true})
+     }else{
+      m.read=true
+      if(verb!=='read')m.handled=verb==='handle'
+      paint()
+      bar.querySelector('button').focus({preventScroll:true})
+     }
+     detail()
+    }catch{if(id===ticket)fail()}
+    finally{
+     writing=false
+     button.disabled=false
+     if(ticket!==id||!list.childElementCount)load()
+    }
+   }
+  }
+  function paint(){
+   el.toggleAttribute('data-new',!m.read)
+   label.textContent=m.handled?'Handled':m.read?'Read':'Unread'
+   bar.replaceChildren()
+   if(!m.read)action('Mark read','read')
+   action(m.handled?'Reopen':'Mark handled',m.handled?'reopen':'handle')
+   action('Delete','delete')
+  }
+  paint()
+  return el
+ }
+ async function load(append=false){
+  if(document.hidden||writing)return
+  loading=true
+  const id=++ticket,counts=!box.open
+  try{
+   const data=await request(counts?'?count=1':append?'?before='+cursor:'')
+   if(id!==ticket)return
+   tally(data.unread)
+   open.title='Feedback inbox'
+   if(counts)return
+   const sig=data.items.map(m=>m.id+'-'+m.read+'-'+m.handled).join()
+   if(!append&&sig===signature&&!older){detail();return}
+   if(!append)list.replaceChildren()
+   signature=sig
+   older=append
+   for(const m of data.items){list.append(row(m));cursor=m.id}
+   next.hidden=!data.more
+   detail()
+  }catch{if(id===ticket)fail()}
+  finally{if(id===ticket)loading=false}
+ }
+ function show(){
+  if(box.open)return
+  status.textContent='Loading feedback…'
+  box.showModal()
+  box.scrollTop=0
+  load()
+ }
+ open.onclick=show
+ by('Close').onclick=()=>box.close()
+ box.onclose=()=>{
+  clear()
+  if(location.hash==='#feedback')history.replaceState(null,'',location.pathname+location.search)
+ }
+ next.onclick=()=>load(true)
+ by('Reload').onclick=()=>{box.scrollTop=0;load()}
+ function tick(){
+  if(document.hidden||writing||loading)return
+  if(!box.open||!older&&!box.scrollTop&&!list.contains(document.activeElement)){load();return}
+  const id=++ticket
+  request('?count=1').then(data=>{
+   if(ticket===id){
+    if(data.unread>count)status.textContent='New feedback. Refresh for the latest notes.'
+    tally(data.unread)
+   }
+  }).catch(()=>{if(ticket===id)fail()})
+ }
+ setInterval(tick,30000)
+ document.addEventListener('visibilitychange',tick)
+ window.addEventListener('pagehide',clear)
+ window.addEventListener('pageshow',e=>{if(e.persisted)load()})
+ window.addEventListener('hashchange',()=>{if(location.hash==='#feedback')show()})
+ if(location.hash==='#feedback')show()
+ else tick()
+})()
+</script>`
+ return report.replace("connect-src 'none'","connect-src 'self'")
+  .replace('</head>',()=>css+'</head>').replace('</nav>',()=>trigger+'</nav>').replace('</body>',()=>box+'</body>')
 }

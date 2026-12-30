@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=30">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=31">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -50,7 +50,7 @@
 <button id="inviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
-<button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat · Share an idea">
+<button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Room chat and private feedback">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
@@ -63,7 +63,7 @@
  <button id="focusInviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
-<button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat · Share an idea">
+<button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Room chat and private feedback">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
@@ -72,12 +72,18 @@
 </header>
 <aside id="chat" aria-label="Tea chat" hidden>
  <div class="chatHead">
-  <strong>Tea chat</strong><span>Anonymous</span>
+  <div class="chatModes" role="group" aria-label="Message destination">
+   <button type="button" id="chatTab" aria-controls="chatRoom" aria-pressed="true">Chat</button>
+   <button type="button" id="feedbackTab" aria-controls="feedbackForm" aria-pressed="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>Feedback
+   </button>
+  </div><span>Anonymous</span>
   <button id="closeChat" type="button" title="Close chat" aria-label="Close chat">
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg>
   </button>
  </div>
- <p id="chatNote">Tibo Time is a demo. Tell me what you’d change, or just say hi.</p>
+ <div id="chatRoom">
+ <p id="chatNote">Chat is public. Choose Feedback to write privately to Toby.</p>
  <div id="chatBody">
   <div id="emptyChat">
    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13h20v5c0 5-3 8-8 8h-4c-5 0-8-3-8-8zm20 1h2a4 4 0 0 1 0 8h-3M2 29h24M9 9c2-3-3-3-1-6m7 6c2-3-3-3-1-6m7 6c2-3-3-3-1-6"/></svg>
@@ -88,10 +94,18 @@
  </div>
  <div class="chatAlias"><span id="myName">Anonymous guest</span><button type="button" id="unmuteGuests" hidden>Unmute all</button></div>
  <form id="post" autocomplete="off">
-  <input type="text" id="note" autocomplete="off" placeholder="Say hi or suggest a change…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
+  <input type="text" id="note" autocomplete="off" placeholder="Say hi to the room…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
   <button id="send" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 8-8 8 8m-8-8v16"/></svg></button>
  </form>
  <div id="hint"><span id="chatStatus">Public in room · up to 30 min</span><span id="remaining">0/180</span></div>
+ </div>
+ <form id="feedbackForm" autocomplete="off" aria-label="Private feedback" hidden>
+  <label for="feedbackText">Only Toby can read this.</label>
+  <p id="feedbackPrivacy">Anonymous and private. Saved until Toby deletes it. Nothing appears in the room.</p>
+  <textarea id="feedbackText" aria-label="Feedback for Toby" aria-describedby="feedbackPrivacy feedbackCount" rows="5" placeholder="What would make Tibo Time better?" autocomplete="off" spellcheck="false" autocorrect="off" autocapitalize="sentences" dir="auto" maxlength="2000"></textarea>
+  <div class="feedbackMeter"><span id="feedbackStatus" role="status" aria-atomic="true"></span><span id="feedbackCount">0/1000</span></div>
+  <button type="submit" id="feedbackSend" disabled>Send feedback</button>
+ </form>
 </aside>
 
 <main class="wrap">
@@ -307,5 +321,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=31"></script>
+<script type="module" src="app.mjs?v=32"></script>
 </body></html>

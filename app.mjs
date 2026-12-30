@@ -3902,7 +3902,7 @@ function setupUsage(){
  }
  let converted=false
  let enabled=false,away=false,opened=false,section='',seen=false,playing=false,focusing=false,chat=false
- let linkVisible=false,pairedListening=false,ambient=false
+ let linkVisible=false,pairedListening=false,ambient=false,feedback=false
  let mark=Date.now(),idle=mark+90000,cycle=0,period=0,timerUntil=0,session=''
  const visible=()=>!away&&!document.hidden&&!document.prerendering
  const cafe=()=>document.body.classList.contains('in-cafe')
@@ -3926,6 +3926,7 @@ function setupUsage(){
     if(active>0){
      add('active_s',active/1000,section,hour)
      if(focusing)add('focus_s',active/1000,section,hour)
+     if(feedback)add('feedback_s',active/1000,section,hour)
      if(chat)add('chat_s',active/1000,section,hour)
     }
     if(linkVisible&&seen)add('link_s',(until-t)/1000,section,hour)
@@ -3944,7 +3945,8 @@ function setupUsage(){
   ambient=$('station')?.hasAttribute?.('data-ambient')
   pairedListening=$('station')?.hasAttribute?.('data-listening')
   focusing=document.body.classList.contains('focus')
-  chat=!$('chat').hidden
+  feedback=!$('chat').hidden&&$('chat').hasAttribute('data-feedback')
+  chat=!$('chat').hidden&&!feedback
   if(section||cafe()||!$('poll').hidden)section=view()
  }
  function clear(){
@@ -4021,7 +4023,7 @@ function setupUsage(){
   const b=e.target.closest?.('button,a,summary')
   if(!b||b.disabled)return
   const id=b.id,k=actions.get(id)
-  if(k){add(k);if(id==='pomoNext')add('timer_start');if(id==='demoChat'&&!chat)add('chat_open')}
+  if(k){add(k);if(id==='pomoNext')add('timer_start');if(id==='demoChat'&&!feedback)add('feedback_open')}
   else if(id==='linkBack')add($('station').hasAttribute('data-screen')?'link_min':'link_return')
   else if(id==='listenTogether')add($('station').hasAttribute('data-listening')?'listen_leave':'listen_start')
   else if(id==='feedButton')add($('stream').hidden?'posts':'posts_close')
@@ -4030,7 +4032,9 @@ function setupUsage(){
   else if(id==='roomSound')add(ambient?'ambient_off':'ambient_on')
   else if(id==='cafePlay')add(playing?'music_pause':'music_play')
   else if(id==='musicToggle'){add('player_open');if(!playing)add('music_play')}
-  else if(id==='bubble'||id==='focusBubble')add(chat?'chat_close':'chat_open')
+  else if(id==='feedbackTab'&&!feedback)add('feedback_open')
+  else if(id==='chatTab'&&feedback)add('chat_open')
+  else if(id==='bubble'||id==='focusBubble')add((chat||feedback)?'chat_close':'chat_open')
   else if(b.matches('a.creator'))add('follow')
   else if(b.matches('#messages .byline button'))add('chat_mute')
   else if(b.matches('#list button.item'))add('post_detail')
@@ -4060,7 +4064,7 @@ function setupUsage(){
  const observer=new MutationObserver(checkReady)
  if($('station'))observer.observe($('station'),{attributes:true,attributeFilter:['data-screen','data-listening','data-ambient']})
  for(const [target,field] of [[document.body,'class'],[$('cafe'),'data-playing'],[$('chat'),'hidden'],[$('poll'),'hidden']])
-  observer.observe(target,{attributes:true,attributeFilter:[field]})
+  observer.observe(target,{attributes:true,attributeFilter:target===$('chat')?[field,'data-feedback']:[field]})
  window.addEventListener('focus',()=>sample(true))
  window.addEventListener('blur',()=>sample())
  function resume(){configure();sample(visible());checkReady()}
@@ -4081,6 +4085,11 @@ function setupUsage(){
     add(teaSource.via+'_start',1,'tea');converted=true
    }
    sample();timerUntil=deadline||0;session=mode==='work'?'timer_s':'break_s'
+  },
+  feedbackSubmission(){
+   if(!enabled||!visible())return
+   const ticket=cycle,where=view()
+   return ()=>{if(enabled&&cycle===ticket)add('feedback_send',1,where)}
   },
   submission(){
    if(!enabled||!visible())return
@@ -4423,14 +4432,95 @@ function setupTeaChat(){
  const speechBus=typeof roomSpeech==='undefined'?null:roomSpeech
  const panel=$('chat'),bubbles=[$('bubble'),$('focusBubble')]
  if(!panel||!bubbles.every(Boolean))return
- const chatSeen=typeof teaNewFeature==='function'?teaNewFeature('study-suggestions-v1',...bubbles):null
+ const chatSeen=typeof teaNewFeature==='function'?teaNewFeature('chat-feedback-v1',...bubbles):null
+ // Private feedback uses its own draft, endpoint and retry key. It never calls
+ // the chat writer or carries an alias, seat, pairing code or activity token.
+ const roomTab=$('chatTab'),privateTab=$('feedbackTab'),form=$('feedbackForm')
+ const feedback=$('feedbackText'),submit=$('feedbackSend'),notice=$('feedbackStatus')
+ const feedbackSeen=typeof teaNewFeature==='function'?teaNewFeature('private-feedback-v1',privateTab):null
+ let privateMode=false,pending=false,nonce='',previous='',message='',outcome='',availableAt=0,countdown
+ const privateActive=()=>privateMode&&!panel.hidden&&!document.hidden
+ function writeState(){
+  clearTimeout(countdown)
+  if(!privateActive())return
+  const text=feedback.value.trim(),size=[...text].length,wait=Math.ceil((availableAt-Date.now())/1000)
+  const invalid=size>1000?'Use up to 1,000 characters.':
+   text&&(!/[^\s\p{Cf}\p{M}]/u.test(text)||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Cs}]/u.test(text))?'Use plain text.':''
+  feedback.readOnly=pending
+  feedback.setAttribute('aria-invalid',String(!!invalid))
+  $('feedbackCount').textContent=size+'/1000'
+  submit.disabled=pending||!size||!!invalid||wait>0
+  submit.textContent=pending?'Sending…':'Send feedback'
+  notice.textContent=invalid||(pending?'':wait>0?'Try again in '+wait+'s.':message)
+  notice.toggleAttribute('data-error',!!invalid||outcome==='error')
+  notice.toggleAttribute('data-sent',outcome==='sent'&&!invalid)
+  if(wait>0)countdown=setTimeout(writeState,Math.min(1000,Math.max(1,availableAt-Date.now()+5)))
+ }
+ feedback.oninput=()=>{message=outcome='';writeState()}
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  if(!privateActive()||pending)return
+  writeState()
+  if(submit.disabled)return
+  const text=feedback.value.trim()
+  if(!nonce||text!==previous){
+   nonce=globalThis.crypto?.randomUUID?.()||''
+   previous=text
+  }
+  if(!nonce){message='Open Tibo Time in a secure browser.';outcome='error';writeState();return}
+  const confirmFeedback=e.isTrusted&&typeof siteUsage!=='undefined'?siteUsage?.feedbackSubmission?.():null
+  const task=new AbortController(),timeout=setTimeout(()=>task.abort(),12000)
+  pending=true;message=outcome='';writeState()
+  try{
+   const res=await fetch(new URL('/feedback',cloudFeed),{
+    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,nonce}),
+    credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:task.signal
+   })
+   const result=await res.json()
+   if((res.status===200||res.status===201)&&result?.ok===true){
+    nonce=previous=''
+    if(feedback.value.trim()===text)feedback.value=''
+    message='Sent privately to Toby. Thank you!';outcome='sent'
+    try{confirmFeedback?.()}catch{}
+   }else if(res.status===429){
+    availableAt=Date.now()+Math.max(1000,Math.min(3600000,Number(result?.retryAfterMs)||30000))
+    outcome='error'
+   }else if(res.status===400||res.status===413){
+    message='Use up to 1,000 characters of plain text.';outcome='error'
+   }else throw Error('Not confirmed')
+  }catch{
+   message='Delivery unconfirmed. Try again.';outcome='error'
+  }finally{
+   clearTimeout(timeout);pending=false;writeState()
+  }
+ }
+ function selectMode(next){
+  if(privateMode!==next){
+   stop()
+   clearTimeout(countdown)
+   privateMode=next
+  }
+  panel.toggleAttribute('data-feedback',next)
+  roomTab.setAttribute('aria-pressed',String(!next))
+  privateTab.setAttribute('aria-pressed',String(next))
+  $('chatRoom').hidden=next;form.hidden=!next
+  if(next)feedbackSeen?.()
+  else token||=globalThis.crypto?.randomUUID?.()||''
+  resume()
+ }
+ function switchTo(next){
+  selectMode(next)
+  if(matchMedia('(pointer: fine)').matches)(next?feedback:input).focus({preventScroll:true})
+ }
+ roomTab.onclick=()=>switchTo(false)
+ privateTab.onclick=()=>switchTo(true)
  const demo=$('demoChat')
- if(demo)demo.onclick=()=>{toggle(true);input.focus({preventScroll:true})}
+ if(demo)demo.onclick=()=>{if(panel.hidden)toggle(true,true,true);else switchTo(true)}
  const input=$('note'),list=$('messages'),body=$('chatBody'),send=$('send')
  const muted=new Set(),ttl=30*60*1000
  let token='',name='',records=[],signature='',offset=0,ready=0
  let poll=0,expiry=0,alarm=0,reading=null,sending=false,connected=false,failed=0,error=''
- const active=()=>!panel.hidden&&!document.hidden
+ const active=()=>!privateMode&&!panel.hidden&&!document.hidden
  function state(){
   clearTimeout(alarm)
   if(!active())return
@@ -4455,8 +4545,8 @@ function setupTeaChat(){
   $('unmuteGuests').hidden=!muted.size
   $('myName').textContent=name?'You · '+name:'Anonymous guest'
   $('emptyChat').hidden=!!rows.length
-  $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'What would you change?'
-  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':records.length?'Unmute guests to see their messages.':'Tibo Time is a demo. Tell me what would make studying here better, or just say hi.'
+  $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'Say hi to the room'
+  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':records.length?'Unmute guests to see their messages.':'Chat is public. Choose Feedback to send Toby a private suggestion.'
   const next=name+'|'+rows.map(m=>m.id).join(',')
   if(!force&&signature===next)return
   const toEnd=force||!list.children.length||body.scrollHeight-body.scrollTop-body.clientHeight<44
@@ -4545,18 +4635,19 @@ function setupTeaChat(){
   }
  }
  function fit(){
-  if(!active())return
+  if(panel.hidden||document.hidden)return
   const viewport=window.visualViewport,h=viewport?.height||window.innerHeight
   panel.style.setProperty('--chatH',h+'px')
   panel.style.setProperty('--chatY',(viewport?.offsetTop||0)+'px')
   panel.classList.toggle('short',h<420)
  }
  function resume(){
+  if(privateMode){fit();writeState();return}
   if(!active()){stop();return}
   fit();draw();state()
   if(!reading&&!sending)sync()
  }
- function toggle(on,restore=true){
+ function toggle(on,restore=true,toPrivate=false){
   if(on===!panel.hidden)return
   panel.hidden=!on
   if(on)chatSeen?.()
@@ -4570,12 +4661,11 @@ function setupTeaChat(){
   window[handle]('pagehide',stop)
   window[handle]('pageshow',resume)
   if(on){
-   token||=globalThis.crypto?.randomUUID?.()||''
    failed=0
-   resume()
-   if(matchMedia('(pointer: fine)').matches)input.focus({preventScroll:true})
-   else $('closeChat').focus({preventScroll:true})
+   switchTo(toPrivate)
+   if(!matchMedia('(pointer: fine)').matches)$('closeChat').focus({preventScroll:true})
   }else{
+   clearTimeout(countdown)
    stop()
    if(restore)bubbles[document.body.classList.contains('focus')?1:0].focus({preventScroll:true})
   }

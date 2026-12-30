@@ -1238,3 +1238,30 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 }
 @media(max-width:320px){#station #roomSound{gap:4px;font-size:11px}#station #cafeVolume{max-width:44px}}
 @media(prefers-reduced-motion:reduce){#roomSound i,#roomSound i::before{transition:none}}
+
+/* The room and the owner's inbox use separate forms, even while switching. */
+#chatRoom{display:contents}
+#chat .chatHead{padding-left:11px}
+#chat .chatModes{background:var(--pill);border-radius:12px;display:flex;gap:2px;padding:3px;align-items:center}
+#chat .chatModes button{position:relative;min-height:32px;gap:5px;line-height:1;font-size:13px;letter-spacing:-.1px;font-weight:600;color:var(--low);padding-inline:11px;border-radius:9px}
+#chat .chatModes button[aria-pressed=true]{background:var(--tint);color:var(--fg);box-shadow:0 1px 4px #261e2217}
+#feedbackTab svg{height:13px;width:13px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+#chat #feedbackTab[data-new]::after{position:absolute;content:"";top:2px;right:1px;width:7px;height:7px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px var(--tint);pointer-events:none}
+#feedbackForm{padding:18px;overflow:auto;overscroll-behavior:contain}
+#feedbackForm label{font:650 17px/1.35 var(--ui);letter-spacing:-.45px}
+#feedbackPrivacy{font:400 13px/1.45 var(--ui);color:var(--low);margin:5px 0 14px}
+#feedbackText{display:block;width:100%;height:146px;resize:vertical;max-height:240px;min-height:64px;border:1px solid var(--line);border-radius:13px;padding:12px;background:var(--pill);font:400 15px/1.45 var(--ui);color:var(--fg)}
+#feedbackText:focus{outline:2px solid var(--accent2);outline-offset:1px}
+#feedbackText::placeholder{color:var(--low);opacity:.85}
+.feedbackMeter{display:flex;justify-content:space-between;align-items:baseline;gap:8px;margin:9px 1px 12px;min-height:17px;color:var(--low);font:500 12px/1.4 var(--ui)}
+#feedbackCount{font:11px/1.4 var(--mono);white-space:nowrap}
+#feedbackStatus[data-error],#feedbackText[aria-invalid=true]+.feedbackMeter{color:var(--accent2)}
+#feedbackStatus[data-sent]{color:var(--mint)}
+#feedbackSend{width:100%;font:650 14px/1 var(--ui);min-height:40px;background:var(--accent2);color:var(--contrast);border-radius:13px}
+#feedbackSend:disabled{opacity:.5;cursor:default}
+@media(max-width:650px){#feedbackText{font-size:16px}}
+@media(max-width:368px){#chat .chatHead span{display:none}}
+#chat.short #feedbackForm{padding:10px 12px}
+#chat.short #feedbackPrivacy{margin:3px 0 8px;font-size:12px}
+#chat.short #feedbackText{height:clamp(68px,calc(var(--chatH) - 228px),128px)}
+#chat.short .feedbackMeter{margin:5px 1px}
