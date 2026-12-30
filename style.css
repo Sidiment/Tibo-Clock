@@ -437,7 +437,7 @@ footer span a{color:var(--ink);font-weight:650}
 .timer-actions button[type=submit]{color:#fff;background:var(--ink);padding:10px 15px;border-radius:10px}
 .in-cafe{padding-bottom:calc(137px + env(safe-area-inset-bottom))}
 #station{display:none;position:fixed;z-index:5;right:clamp(14px,2.2vw,32px);bottom:calc(22px + env(safe-area-inset-bottom));padding:9px 12px 11px;width:min(285px,calc(100vw - 28px));background:#fffaf2f5;border:1px solid #eadbd2;border-radius:22px;box-shadow:0 10px 40px #63333215,0 2px 4px #3710230c;backdrop-filter:blur(12px);color:#371f30}
-.in-cafe #station{display:block}
+#station[data-open]{display:block}
 .station-top{display:flex;gap:6px;align-items:center;padding:0 4px 5px}
 #cafeCount{font-size:13px;min-height:30px;margin:0;gap:7px;white-space:nowrap;letter-spacing:-.2px}
 #cafeCount i{width:7px;height:7px}
@@ -484,3 +484,14 @@ footer span a{color:var(--ink);font-weight:650}
  #cafeTitle{font-size:21px}
  #station .cafe-modes button{padding:0 8px}
 }
+
+#musicToggle{position:fixed;z-index:5;right:clamp(14px,2.2vw,32px);bottom:calc(18px + env(safe-area-inset-bottom));font-weight:660;font-size:13px;gap:8px;min-height:41px;padding:7px 15px;background:#342134;color:#fff7e5;border:1px solid #fff4e780;border-radius:24px;box-shadow:0 5px 22px #411a3025}
+#musicToggle svg{width:17px;height:17px;color:#ffcd90}
+#musicToggle[data-playing]:before{content:'';width:7px;height:7px;border-radius:50%;background:#81efb5}
+#musicToggle:hover{background:#603547}
+#musicMin{width:27px;height:30px;border-radius:8px}
+#musicMin:hover{background:#693b4610}
+body:not(.in-cafe){padding-bottom:65px}
+body:has(#station[data-open]){padding-bottom:calc(137px + env(safe-area-inset-bottom))}
+body:has(#station[data-open]) #toast{bottom:calc(137px + env(safe-area-inset-bottom));z-index:7}
+@media(max-width:650px){#musicToggle{right:12px;bottom:calc(11px + env(safe-area-inset-bottom));min-height:36px;padding:5px 12px}}

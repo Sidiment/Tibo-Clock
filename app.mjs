@@ -774,6 +774,7 @@ function setupStudyRoom(){
  const cafe=setupCafe(), presence=setupPresence(cafe)
  const toggle=$('roomLink'), stream=$('stream'),showFeed=$('feedButton')
  let phase=null,open=false,preview=location.hash==='#tea',showPosts=false
+ cafe.watch?.(using=>presence.setActive(open||using))
  function switchView(){
   const active=phase==='coffee'||preview
   if(open!==active){
@@ -782,7 +783,7 @@ function setupStudyRoom(){
    $('hero').hidden=active
    document.title=active?'Tea Time · Tibo Time':'Tibo Time · Codex reset tracker'
    cafe.setActive(active)
-   presence.setActive(active)
+   presence.setActive(active||!!cafe.inUse?.())
    document.body.classList.toggle('in-cafe',active)
    if(!active&&!paused)requestAnimationFrame(play)
    if(preview||location.hash==='#reset')window.scrollTo({top:0,behavior:'instant'})
@@ -993,7 +994,18 @@ function setupCafe(){
  const key='tibo-time.radio.'
  function read(k){try{return localStorage.getItem(key+k)}catch{return null}}
  function save(k,v){try{localStorage.setItem(key+k,String(v))}catch{}}
- let active=false,paused=read('paused')==='true',playing=false,last=30,mode=read('mode')==='noise'?'noise':'lofi'
+ const toggle=$('musicToggle'),station=$('station'),hide=$('musicMin')
+ let inRoom=false,expanded=false,watch
+ const active=true
+ const inUse=()=>expanded||playing
+ function expand(next){
+  expanded=next
+  toggle.hidden=next
+  toggle.setAttribute('aria-expanded',String(next))
+  station.toggleAttribute('data-open',next)
+  watch?.(inUse())
+ }
+ let paused=read('paused')==='true',playing=false,last=30,mode=read('mode')==='noise'?'noise':'lofi'
  let ctx,master,bank,channel,filter,sources=[],timer,next=0,generation=0
  function ramp(node,value,sec=.06){
   node.gain.cancelScheduledValues(ctx.currentTime)
@@ -1010,6 +1022,10 @@ function setupCafe(){
  function paint(value,msg){
   playing=value
   const what=mode==='lofi'?'Lo-fi':'White noise'
+  toggle.querySelector('span').textContent=what
+  toggle.setAttribute('aria-label',(value?'Open player · ':'Play ')+what)
+  toggle.toggleAttribute('data-playing',value)
+  watch?.(inUse())
   box.toggleAttribute('data-playing',value)
   $('station')?.toggleAttribute?.('data-playing',value)
   for(const [m,b] of Object.entries(modes))b.setAttribute('aria-pressed',String(mode===m))
@@ -1108,14 +1124,23 @@ function setupCafe(){
  count.onclick=()=>hint(count.getAttribute('aria-expanded')!=='true')
  count.onblur=()=>hint(false)
  count.onkeydown=e=>{if(e.key==='Escape')hint(false)}
+ toggle.onclick=()=>{
+  expand(true)
+  if(!playing){paused=false;save('paused',false);play()}
+  btn.focus({preventScroll:true})
+ }
+ hide.onclick=()=>{hint(false);expand(false);toggle.focus({preventScroll:true})}
+ station.onkeydown=e=>{if(e.key==='Escape')hide.onclick()}
  return {
+  watch(fn){watch=fn},inUse,
   setActive(on){
    box.hidden=!on
    if(on)regular?.draw()
-   if(active===!!on)return
-   active=!!on
-   if(!active){stop();hint(false)}
-   else if(!paused)play()
+   if(inRoom===!!on)return
+   inRoom=!!on
+   if(!on)hint(false)
+   expand(!!on)
+   if(on&&!paused&&!playing)play()
   },
   setOnline(n){
    const known=Number.isSafeInteger(n)&&n>=0
@@ -1347,7 +1372,7 @@ function setupRegularClock(){
   }
   const sig=[mode,target,personal].join('/')
   if(signature!==sig){
-   signature=sig
+   digits='';signature=sig
    for(const b of choices)b.setAttribute('aria-pressed',String(b.dataset.window===mode))
    const label=$('regularLabel')
    label.textContent=target?(personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):'Waiting for a reset sample'
