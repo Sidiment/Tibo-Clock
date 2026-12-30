@@ -291,7 +291,7 @@ function showSources(){
  }).join('')
  dialog('Feed status','<p>'+check+'</p><div class="explain">'+(scan?'Latest upstream scan · '+stamp(scan):'Source timestamp unavailable')+'</div>'+
  (workerCheck?'<small>Cloudflare last checked · '+stamp(workerCheck)+'</small>':'')+
- '<p>Refresh checks public indexes of '+ext('https://x.com/thsottiaux/with_replies','Tibo’s posts and replies')+'. These can lag behind X or miss posts.</p>'+providers+
+ '<p>Tibo Time checks public indexes of '+ext('https://x.com/thsottiaux/with_replies','Tibo’s posts and replies')+'. These can lag behind X or miss posts.</p>'+providers+
  '<p>'+ext('https://codex-reset.com/api/feed','Codex Reset')+' · '+ext('https://github.com/PengZoneLab/thsottiaux-Tibo-x-monitor','PengZoneLab')+' · '+ext('https://docs.fxembed.com/','FxEmbed')+'</p>'+
  (isLocal?'<p>Local server · '+esc(data.model?.name||'Rules')+'</p>':'<p>Cloudflare checks every two minutes. This page checks every two minutes while visible or when alerts are on. Browsers may pause background checks. GitHub Actions is scheduled every ten minutes to score posts with MobileBERT. Runs may be delayed.</p>')+
  '<small>'+(data.updatedAt?'Saved feed · '+stamp(data.updatedAt)+'<br>':'')+data.posts.filter(p=>p.scores).length+' of '+data.posts.length+' posts have model scores. Text rules and reviewed posts determine precise timing.</small>'+
@@ -436,7 +436,7 @@ const roomSpeech=(()=>{
 // Tibo Time • device-bound guest record, optional Google sign-in.
 // This closure sends only a random guest or app session key to our Worker.
 // Neither value goes into a shared link, a chat message, or an analytics event.
-const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
+const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMakeKey,ttPrepareGoogle}=(()=>{
  if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID)return {ttGoogle:()=>false,ttLocalOnly:()=>true,ttSigned:()=>false}
  const audience=''
  const idKey='tibo-time.identity.v1',deviceKey='tibo-time.anonymous.v1'
@@ -462,9 +462,10 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   window.dispatchEvent(new Event('ttchange'))
  }
  async function request(data,keepalive=false,timeoutMs=12000){
-  if(!signed()&&localOnly()&&!['board','challenge','google'].includes(data.op))return {ok:false,error:'local'}
+  if(!signed()&&localOnly()&&!['board','challenge','google','tibo'].includes(data.op))return {ok:false,error:'local'}
+  if(!signed()&&['beat','profile','edit'].includes(data.op))data={...data,keep:true}
   const revision=identity,priv=signed()
-  const key=priv?'Bearer '+auth:'Guest '+(localOnly()&&data.op==='board'?random():guest)
+  const key=priv?'Bearer '+auth:'Guest '+(localOnly()&&['board','tibo'].includes(data.op)?random():guest)
   const res=await fetch(new URL('/study',cloudFeed),{
    method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',
    headers:{'Content-Type':'application/json','Authorization':key},
@@ -541,6 +542,24 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
    throw Error('Sign-in could not be verified. Please try again.')
   }
  }
+ // Only a signed-in session persists, never the reusable sign-in key.
+ function makeKey(){return 'tt-'+random().slice(0,40).match(/.{5}/g).join('-')}
+ async function keyLogin(action,input,claim){
+  const key=String(input).trim().toLowerCase().replace(/^tt-/,'').replace(/[-\s]/g,'')
+  if(!/^[a-f0-9]{40}$/.test(key))throw Error('Paste the entire Tibo key, including all eight groups.')
+  if(signed()||!['create','login'].includes(action))throw Error('Already signed in.')
+  const original=identity,keep=!!claim&&!localOnly()
+  try{
+   await globalThis.TiboLog?.leave?.()
+   if(identity!==original)throw Error()
+   const result=await request({op:'tibo',action,key,claim:keep})
+   if(!result.ok||!valid(result.session)||original!==identity)throw Error(result.error||'retry')
+   changed(result.session,keep&&result.claimed===true)
+  }catch(e){
+   if(original===identity)globalThis.TiboLog?.reset()
+   throw Error(e?.message==='key'?'Unknown Tibo key. Check your saved key.':'Couldn’t connect. Keep your key and try again.')
+  }
+ }
  async function logout(){
   const rev=identity
   if(!signed())return
@@ -564,8 +583,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
    window.dispatchEvent(new Event('ttchange'))
   }else if(e.key===deviceKey&&valid(e.newValue))guest=e.newValue
  })
- document.getElementById('ttProfile')?.addEventListener('click',()=>{if(!signed())void prepare()})
- return {ttSigned:signed,ttLocalOnly:localOnly,ttRequest:request,ttLogin:login,ttLogout:logout,ttGoogle:available}
+ return {ttSigned:signed,ttLocalOnly:localOnly,ttRequest:request,ttLogin:login,ttLogout:logout,ttGoogle:available,ttKeyLogin:keyLogin,ttMakeKey:makeKey,ttPrepareGoogle:prepare}
 })()
 
 // Tea Time • Pacific study days. The private guest journal is independent of
@@ -588,13 +606,11 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
  const valid=n=>Number.isSafeInteger(n)&&n>=0&&n<8640000000000000
  const uuid=()=>root.crypto?.randomUUID?.()||Date.now()+'-'+Math.random().toString(36).slice(2)
  const prefix='tibo-time.study.v2.', legacy='tibo-time.focus.v1.', nick=prefix+'guest'
+ const book=prefix+'year.', firstSync=prefix+'enrolled'
  const own=k=>k?.startsWith(prefix)||k?.startsWith(legacy)
  const validName=n=>typeof n==='string'&&/^[a-zA-Z0-9_]{3,20}$/.test(n)
- const alias=()=>{
-  const pick=s=>{const a=s.split(' ');return a[Math.floor(Math.random()*a.length)]}
-  return pick('sleepy matcha soft tiny quiet sunny cozy shy tired coding lazy misty mellow lucky happy fuzzy wise bold busy calm')+
-   pick('cat fox duck panda otter frog cub owl hare seal pup finch koala bunny mouse bird bear')+'_'+String(Math.floor(Math.random()*10000)).padStart(4,'0')
- }
+ const alias=()=>'tibo'+String(1+Math.floor(Math.random()*999)).padStart(3,'0')
+ const iso=s=>typeof s==='string'&&/^\d{4}-\d\d-\d\d$/.test(s)&&Number.isFinite(Date.parse(s))&&shift(s,0)===s
  let db
  try{db=root.localStorage;void db.length}catch{db=null}
  function save(k,v){if(db)try{if(v==null)db.removeItem(k);else db.setItem(k,v)}catch{db=null}}
@@ -608,7 +624,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
  function name(){
   if(!nickName){
    nickName=load(nick)
-   if(!validName(nickName)){nickName=alias();save(nick,nickName)}
+   if(!/^tibo\d{3,16}$/.test(nickName)){nickName=alias();save(nick,nickName)}
   }
   return nickName
  }
@@ -620,30 +636,84 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
  let work=null, arrival=Date.now(), last=arrival, persisted=arrival, stay=uuid(), here=connected()
  let serial=0, latest=0, lastProfile=0
  let records=new Map(), previous='', dirty=true, generation=0, queue=Promise.resolve(), fence=0, ack=0, lastBeat=0
- // One entry per leg. Independent keys ensure two open tabs cannot erase each
- // other's elapsed time. Dates are derived from the original UTC endpoints,
- // including those from the previous local-zone journal.
+ // Guest-only yearly volumes contain daily sums, never exact times. Keep the
+ // original legacy portion of a mixed day so an account claim can leave it
+ // on this device. A year is roughly 12 KiB even with daily visits.
+ let archive=new Map(),reloadBooks=true,archiveDate='',past=emptyTotals()
+ function emptyTotals(){return {ms:0,spent:0,sessions:0}}
+ function volume(k){
+  const rows={}
+  try{
+   for(const [date,row] of Object.entries(JSON.parse(load(k))||{})){
+    if(k!==book+date.slice(0,4)||!iso(date)||!Array.isArray(row)||![3,6].includes(row.length))continue
+    if(row.every(valid)&&row.every(n=>n<=25*3600000))rows[date]=row
+   }
+  }catch{}
+  return rows
+ }
+ const pack=d=>[d.ms,d.spent,d.sessions]
+ const unpack=([ms,spent,sessions])=>({ms,spent,sessions})
+ function compact(today){
+  let edge=midnight(shift(today,-14))
+  const raw=[...records].filter(([,v])=>typeof v[0]==='number').sort((a,b)=>b[1][1]-a[1][1])
+  // Never split overlapping timer completions into separate transactions.
+  for(const [,[a,b]] of raw)if(a<edge&&b>edge)edge=midnight(dateOf(a))
+  const old=raw.filter(([,v])=>v[1]<=edge)
+  if(!old.length)return
+  const sums=daily(old.map(([,v])=>v),0,edge)
+  const localDays=daily(old.filter(([k])=>k.startsWith(legacy)).map(([,v])=>v),0,edge)
+  const updates=new Map()
+  for(const [date,row] of sums){
+   const k=book+date.slice(0,4)
+   if(!updates.has(k))updates.set(k,volume(k))
+   const rows=updates.get(k)
+   if(!rows[date])rows[date]=[...pack(row),...(localDays.has(date)?pack(localDays.get(date)):[])]
+   archive.set(date,unpack(rows[date]))
+  }
+  archiveDate=''
+  // Commit every affected volume before retiring any leg. A reload after
+  // interrupted compaction reuses an existing daily row instead of adding it.
+  if(db&&revision===load(prefix+'revision')){
+   for(const [k,rows] of updates)save(k,JSON.stringify(rows))
+   if(db&&revision===load(prefix+'revision'))for(const [k,v] of old){
+    if(load(k)===JSON.stringify(v))save(k,null)
+   }
+  }
+  for(const [k] of old)records.delete(k)
+ }
+ // Each live leg has an independent key so two tabs can update safely.
  function sync(date){
   if(!guest||(!dirty&&previous===date))return
-  const floor=midnight(shift(date,-91))
   if(db){
-   const fresh=new Map()
+   const fresh=new Map(),stored=new Map()
    for(const k of keys()){
-    if(k===nick)continue
+    if(k===nick||k===firstSync||k===prefix+'revision')continue
+    if(k.startsWith(book)){
+     if(reloadBooks)for(const [date,row] of Object.entries(volume(k)))stored.set(date,unpack(row))
+     continue
+    }
     let v
     try{v=JSON.parse(load(k))}catch{continue}
     if(!Array.isArray(v))continue
     if(k===legacy+'streak'||k===prefix+'streak'){
-     if(/^\d{4}-\d\d-\d\d$/.test(v[0])&&valid(v[1]))fresh.set(k,v)
+     if(iso(v[0])&&valid(v[1]))fresh.set(k,v)
      continue
     }
     const [a,b,c]=v
-    if(!valid(a)||!valid(b)||a>=b||(c!==false&&b-a>limit)||
+    if(!valid(a)||!valid(b)||a>=b||b-a>(c===false?366*day:limit)||
        c!==null&&c!==false&&(!valid(c)||c>a||b-c>limit))continue
-    if(b<=floor){save(k,null);continue}
     fresh.set(k,v)
    }
-   if(db)records=fresh
+   if(db){
+    records=fresh
+    if(reloadBooks){archive=stored;reloadBooks=false;archiveDate=''}
+   }
+  }
+  compact(date)
+  if(archiveDate!==date){
+   past=emptyTotals()
+   for(const [d,row] of archive)if(d<=date)addTotals(past,row)
+   archiveDate=date
   }
   dirty=false;previous=date
  }
@@ -661,7 +731,14 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   }
   last=now
   if(!force&&now-persisted<15000)return
-  if(here)put(stay,arrival,now,false)
+  if(here){
+   // Bound uninterrupted stays to individual PT dates for compaction.
+   if(dateOf(arrival)!==dateOf(now)){
+    const border=midnight(dateOf(now))
+    put(stay,arrival,border,false);arrival=border;stay=uuid()
+   }
+   put(stay,arrival,now,false)
+  }
   if(work)put(work.id,work.start,Math.min(work.end,now),now>=work.end?work.start:null)
   persisted=now
  }
@@ -672,14 +749,11 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   }
   return sum
  }
- const empty=()=>({ms:0,spent:0,sessions:0})
  const rank=n=>Number.isSafeInteger(n)&&n>0?n:null
- function read(now=Date.now()){
-  if(guest===signed())reset()
-  if(!valid(now))now=Date.now()
-  const today=dateOf(now)
-  sync(today)
-  const earliest=shift(today,-91), start=Math.max(midnight(earliest),guest?0:fence)
+ function addTotals(t,row){
+  t.ms+=row.ms;t.spent+=row.spent;t.sessions+=row.sessions
+ }
+ function daily(intervals,start,now){
   const map=new Map(), completed=[]
   function add(a,b,finished){
    a=Math.max(a,start);b=Math.min(now,b)
@@ -694,37 +768,54 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
     a=to
    }
   }
-  const anchors=new Map()
-  for(const [k,v] of records){
-   if(k===legacy+'streak'||k===prefix+'streak'){anchors.set(v[0],v[1]);continue}
-   if((!here||k!==prefix+stay)&&(!active||k!==prefix+work?.id))add(...v)
-  }
-  if(here)add(arrival,now-last>grace?last:now,false)
-  if(active&&work)add(work.start,Math.min(work.end,now),now>=work.end?work.start:null)
+  for(const v of intervals)add(...v)
   let tail=0
   for(const [a,b] of completed.sort((x,y)=>x[1]-y[1])){
    if(a<tail)continue
    map.get(dateOf(b-1)).sessions++
    tail=b
   }
+  for(const [date,d] of map)map.set(date,{ms:span(d.focus),spent:span(d.all),sessions:d.sessions})
+  return map
+ }
+ function read(now=Date.now(),yearRows=null){
+  if(guest===signed())reset()
+  if(!valid(now))now=Date.now()
+  const today=dateOf(now)
+  sync(today)
+  const anchors=new Map(),intervals=[]
+  for(const [k,v] of records){
+   if(k===legacy+'streak'||k===prefix+'streak'){anchors.set(v[0],v[1]);continue}
+   if((!here||k!==prefix+stay)&&(!active||k!==prefix+work?.id))intervals.push(v)
+  }
+  if(here)intervals.push([arrival,now-last>grace?last:now,false])
+  if(active&&work)intervals.push([work.start,Math.min(work.end,now),now>=work.end?work.start:null])
+  const map=daily(intervals,guest?0:fence,now)
   const remote=new Map((!guest&&profile?.days||[]).map(d=>[d.date,d]))
-  const days=[], total=!guest&&profile?.total?{...profile.total}:empty()
-  let streak=anchors.get(shift(earliest,-1))||0,yesterdayStreak=0
-  for(let i=-91;i<=0;i++){
-   const date=shift(today,i), sums=map.get(date), server=remote.get(date)||empty()
-   const ms=sums?span(sums.focus):0,spent=sums?span(sums.all):0,sessions=sums?.sessions||0
-   const item={date,ms:server.ms+ms,spent:server.spent+spent,sessions:server.sessions+sessions}
+  const days=[],total=guest?{...past}:profile?.total?{...profile.total}:emptyTotals()
+  for(const [date,row] of map)if(!guest||!archive.has(date))addTotals(total,row)
+  function rowFor(date){
+   const current=map.get(date)
+   if(guest)return archive.get(date)||current
+   const row=remote.get(date)
+   if(!row||!current)return row||current
+   const sum={...current};addTotals(sum,row);return sum
+  }
+  if(yearRows){
+   for(const date of (guest?archive:remote).keys())if(date<=today)yearRows.set(date,rowFor(date))
+   for(const date of map.keys())yearRows.set(date,rowFor(date))
+  }
+  let streak=0,yesterdayStreak=0
+  for(let d=shift(today,-91);;d=shift(d,-1)){
+   if(anchors.has(d)){streak+=anchors.get(d);break}
+   if(!(rowFor(d)?.ms>=minute))break
+   streak++
+  }
+  for(let i=-90;i<=0;i++){
+   const date=shift(today,i),item={date,...(rowFor(date)||emptyTotals())}
    if(anchors.has(date))streak=Math.max(streak,anchors.get(date))
    else if(item.ms>=minute)streak++
    else if(i!==0)streak=0
-   if(i===-91){
-    if(guest&&streak&&anchors.get(date)!==streak){
-     records.set(prefix+'streak',[date,streak])
-     save(prefix+'streak',JSON.stringify([date,streak]))
-    }
-    continue
-   }
-   total.ms+=ms;total.spent+=spent;total.sessions+=sessions
    if(i===-1)yesterdayStreak=streak
    days.push(item)
   }
@@ -737,8 +828,20 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   const localOnly=local()
   return {todayMs:t.ms,sessions:t.sessions,streak,yesterdayStreak,saved:guest?!!db:success,days,total,
    guest,name:guest?name():meta.name||'Member',listed:!localOnly&&(meta.listed??guest),localOnly,online:success&&connected()&&!localOnly,
-   rank:!localOnly&&meta.date===today?rank(meta.rank):null,overall:!guest?rank(meta.overall):null,
+   rank:!localOnly&&meta.date===today?rank(meta.rank):null,overall:!localOnly&&meta.listed!==false?rank(meta.overall):null,
    yesterdayRank:localOnly?null:rank(meta.date===today?meta.yesterdayRank:meta.date===shift(today,-1)?meta.rank:null)}
+ }
+ // The chart stays at 13 weeks. Only the yearly recap asks for older rows.
+ // Account rows are memory-only. Older account dates come from the private API.
+ function year(year){
+  const y=String(year)
+  if(!/^\d{4}$/.test(y))return []
+  const rows=new Map()
+  read(Date.now(),rows)
+  return [...rows.keys()].filter(d=>d.startsWith(y+'-')).sort().map(date=>{
+   const {ms,spent,sessions}=rows.get(date)
+   return {date,ms,spent,sessions}
+  })
  }
  // Serialise transitions for this tab. Only the server can grant leaderboard
  // time: send a remaining duration, never self-reported elapsed/total values.
@@ -762,6 +865,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
     }
     if(fresh&&typeof result.listed==='boolean')meta.listed=result.listed
     const date=dateOf(at)
+    if(guest&&!load(firstSync))save(firstSync,date)
     if(fresh&&date!==meta.date){meta.yesterdayRank=meta.date===shift(date,-1)?meta.rank:null;meta.rank=null;meta.date=date}
     if(fresh&&'rank' in result)meta.rank=result.rank
     if(isProfile){
@@ -834,13 +938,23 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   const now=Date.now(),end=work?.end
   if(guest&&claimed!==true)observe(now,true)
   if(claimed===true){
-   // Only the server-verified seven Pacific dates move to the account.
-   // Keep older browser history and pre-scoreboard logs local. Invalidate
-   // writes from old tabs before removing transferred guest intervals.
-   const cutoff=midnight(shift(dateOf(now),-6))
+   // Only guest records within the claim window are transferred. Preserve
+   // local-only pre-upgrade days and the original, device-only v1 journal.
+   const first=load(firstSync),week=shift(dateOf(now),-6)
+   const since=iso(first)&&first<week?first:week,cutoff=midnight(since)
    save(prefix+'revision',uuid())
+   save(firstSync,null)
    for(const k of keys()){
     if(k===nick){save(k,null);continue}
+    if(k.startsWith(book)){
+     const rows=volume(k)
+     for(const [d,v] of Object.entries(rows))if(d>=since){
+      if(v.length===6)rows[d]=v.slice(3)
+      else delete rows[d]
+     }
+     save(k,Object.keys(rows).length?JSON.stringify(rows):null)
+     continue
+    }
     if(!k.startsWith(prefix)||k===prefix+'revision'||k===prefix+'streak')continue
     try{
      const [a,b,c]=JSON.parse(load(k))
@@ -852,6 +966,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   }
   revision=load(prefix+'revision')
   guest=!signed();generation++;queue=Promise.resolve();profile=null;meta={};success=false
+  archive.clear();past=emptyTotals();archiveDate='';reloadBooks=true
   tab=uuid();dirty=true;records.clear();previous='';ack=fence=lastBeat=0
   arrival=last=persisted=now;stay=uuid();here=active&&connected()
   work=active&&end>now?{start:now,end,id:uuid()}:null
@@ -862,6 +977,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
  root.addEventListener?.('storage',e=>{
   if(!e.key||e.key===nick)nickName=null
   if(!e.key||own(e.key))dirty=true
+  if(!e.key||e.key.startsWith(book))reloadBooks=true
  })
  root.addEventListener?.('offline',()=>{
   observe(Date.now(),true);here=false;success=false;signal()
@@ -883,7 +999,8 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle}=(()=>{
   work=work?.end>now?{start:now,end:work.end,id:uuid()}:null
   pulse(true)
  })
- root.TiboLog=Object.freeze({step:transition,read,refresh,reset,leave,name})
+ root.ttLocalYear=year
+ root.TiboLog=Object.freeze({step:transition,read,refresh,reset,leave,name,year})
  root.setInterval?.(()=>pulse(),60000)
  pulse(true)
 })()
@@ -1125,8 +1242,8 @@ function mountDaily(){
  const button=by('dailyEntry'),canvas=by('dailyArt'),hint=by('inviteNote'),fallback=by('inviteFallback')
  const entry='https://sidiment.github.io/Tibo-Clock/', short=teaShortTime
  const seen=typeof teaNewFeature==='function'?teaNewFeature('study-ranks-v1',button):null
- const panels={ttDay:'ttCard',ttHistory:'ttLog',ttRanks:'ttBoard',ttProfile:'ttAccount'}
- const periods={today:'ttPeriodToday',yesterday:'ttPeriodYesterday',week:'ttPeriodWeek',all:'ttPeriodAll'}
+ const panels={ttDay:'ttCard',ttHistory:'ttLog',ttRanks:'ttBoard',ttProfile:'ttAccount',ttYear:'ttReview'}
+ const periods={today:'ttPeriodToday',yesterday:'ttPeriodYesterday',champions:'ttPeriodChampions',all:'ttPeriodAll'}
  const handle=by('ttHandle'),listed=by('ttListed'),claim=by('ttClaim')
  const status=by('ttStatus'),nameNote=by('ttNameNote'),rankNote=by('ttBoardNote')
  const simpleName='Use 3–20 letters, numbers or underscores.'
@@ -1149,23 +1266,34 @@ function mountDaily(){
   const elapsed=short(baseTime+(running?Math.max(0,now-lastRead):0))
   const name=record.name||'',place=rank(record.rank)
   const title=(name?name+' · ':'')+elapsed+' focused today'+(place?' · '+place+' today':'')+
-   (record.overall?' · '+rank(record.overall)+' all time':'')+' · Share & rankings'
+   (record.overall?' · '+rank(record.overall)+' all time':'')+' · My stats'
   if(button.title!==title){button.title=title;button.setAttribute('aria-label',title)}
   set('ttAlias',name)
+  const userLabel=record.guest?'Sign in':'Account'
+  set('ttUserLabel',userLabel)
+  by('ttUser').setAttribute('aria-label',userLabel)
+  by('ttUser').title=userLabel
   set('dailyLabel',finished&&!name?'Share card':name?elapsed:'Today · '+elapsed)
   set('ttPlace',place)
   button.classList.toggle('ready',finished)
  }
  function identity(){
   const guest=record.guest!==false,local=record.localOnly
-  set('dailyHeading',record.name||'My desk')
-  set('ttProfile',guest&&canLogin()?'Sign in':'Profile')
-  by('ttProfile').hidden=guest&&!canLogin()
-  by('ttGuest').hidden=!guest||!canLogin()
+  set('dailyHeading',view==='ttRanks'?'Leaderboard':record.name||'My desk')
+  by('ttPersonal').hidden=view==='ttRanks'
+  by('ttPolicy').hidden=view!=='ttHistory'&&(view!=='ttProfile'||guest)
+  by('ttDetails').hidden=view==='ttRanks'||view==='ttYear'
+  set('ttProfile',guest?'Sign in':'Account')
+  by('ttProfile').hidden=view==='ttProfile'
+  by('ttGuest').hidden=!guest
+  by('ttLogin').hidden=true
+  by('ttRegister').disabled=busy||!by('ttSaved').checked
+  by('ttEnter').disabled=busy
+  by('ttStay').hidden=!guest
   by('ttCarry').hidden=!!local
   by('ttRename').hidden=guest
   by('ttLogout').hidden=guest
-  if(guest)handle.value=''
+  if(guest){handle.value='';say(nameNote)}
   else if(!settings&&record.online!==false){handle.value=record.name;say(nameNote,simpleName)}
   const editable=record.online!==false||guest
   handle.disabled=busy||!editable;by('ttCommit').disabled=busy||!editable
@@ -1173,10 +1301,10 @@ function mountDaily(){
   by('ttOpt').hidden=!!local
   listed.disabled=busy||!editable
   if(!busy)listed.checked=!!record.listed
-  set('ttListing',guest?'Show my guest name and focus time on the daily board':'Show my name and focus time on the leaderboards')
-  set('ttPrivacy',local?'Private on this device. Rankings are off.':record.online===false?
+  set('ttListing','Show my nickname and focus time on public leaderboards')
+  set('ttPrivacy',local?'Your time stays on this device. You can still read the public boards.':record.online===false?
    (guest?'Offline. This browser keeps your time.':'Waiting to sync your records…'):
-   guest?'Guests keep 13 weeks on this device. Guest scores expire after a week.':'Only you can see your full history.')
+   guest?'Guest history is tied to this browser. Verified totals are saved for rankings and your year in review.':'Only you can see your full history.')
   set('dailyStorage','How we count time · Midnight PT')
  }
  function draw(){
@@ -1266,13 +1394,13 @@ function mountDaily(){
   }
  }
  function historyView(){
-  const today=record.days.at(-1),total=record.total||today,guest=record.guest!==false
-  set('ttTotalTitle',guest?'13 weeks':'All time')
+  const today=record.days.at(-1),total=record.total||today
+  set('ttTotalTitle','All time')
   const table=by('ttTotals')
   table.replaceChildren()
   for(const [field,t,a] of [['In room',short(today.spent||0),short(total.spent||0)],
    ['Focused',short(today.ms),short(total.ms)],['Sessions',today.sessions,total.sessions],
-   ['Rank',rank(record.rank)||'—',guest?'—':rank(record.overall)||'—']]){
+   ['Rank',rank(record.rank)||'—',rank(record.overall)||'—']]){
    const tr=el('tr',''),th=el('th',field)
    th.scope='row';tr.append(th,el('td',String(t)),el('td',String(a)));table.append(tr)
   }
@@ -1306,50 +1434,107 @@ function mountDaily(){
   })
   choose(days.findIndex(d=>d.date===selected),focused)
  }
- async function board(clear=true){
+ let cursor=null,hallDate='',hallSeen=0,hallSerial=0,yearIndex=0
+ const hallBadge=typeof teaNewFeature==='function'?teaNewFeature('room-winners-v2',by('ttRanks')):null
+ const journalDate=()=>record.days.at(-1).date
+ function feature(rows){
+  const deck=by('ttFeatured'),prev=record.days.at(-2).date
+  const items=rows.filter(x=>x.date&&x.name).slice(0,3).map(x=>{
+   const title=x.date===prev?'Yesterday':pretty(x.date,true)
+   const cell=el('span','')
+   cell.append(el('span',title),el('b',x.name),el('span',short(x.ms)))
+   return cell
+  })
+  deck.replaceChildren(...items)
+  by('ttHall').toggleAttribute('data-scores',!!items.length)
+ }
+ async function featured(force=false){
+  if(typeof ttRequest!=='function'||!record?.days?.length)return
+  const day=journalDate(),now=Date.now()
+  if(!force&&day===hallDate&&now-hallSeen<900000)return
+  if(day!==hallDate)feature([])
+  hallDate=day;hallSeen=now
+  const serial=++hallSerial
+  try{
+   const data=await ttRequest({op:'board',period:'champions',limit:3})
+   if(serial!==hallSerial)return
+   if(!data.ok)throw Error()
+   feature(data.rows)
+   if(!data.rows.length)hallSeen=now-600000
+  }catch{if(serial===hallSerial)hallSeen=now-840000}
+ }
+ async function yearView(year){
+  const today=journalDate(),current=Number(today.slice(0,4)),ticket=++generation
+  yearIndex=year||Math.max(2026,current-(today.slice(5)<='01-07'?1:0))
+  const box=by('ttYearBook'),note=by('ttYearStatus'),opts={year:yearIndex,today,name:record.name,onChange:yearView}
+  const local=typeof ttLocalYear==='function'?ttLocalYear(yearIndex):record.days
+  const drawYear=days=>ttRenderYear(box,{...opts,days})
+  box.replaceChildren()
+  if(record.guest||record.localOnly){say(note,'');drawYear(local);return}
+  say(note,'Loading your year…')
+  try{
+   const reply=await ttRequest({op:'year',year:yearIndex})
+   if(ticket!==generation||view!=='ttYear')return
+   if(!reply.ok||!Array.isArray(reply.days))throw Error()
+   say(note,'');drawYear([...local,...reply.days])
+  }catch{
+   if(ticket!==generation)return
+   say(note,'Your full year couldn’t load. Reopen this tab to retry.',true)
+  }
+ }
+ async function board(clear=true,earlier=false){
   const ticket=++generation,rowsEl=by('ttRows'),mine=by('ttMine'),retry=by('ttRetry'),list=by('ttLeaders')
-  const daily=period==='today'||period==='yesterday'
+  const hall=period==='champions',older=by('ttOlder')
   for(const [key,id] of Object.entries(periods))press(id,key===period)
+  list.toggleAttribute('data-hall',hall)
+  set('ttCol',hall?'Date':'Rank');set('ttWho',hall?'Winner':'Name')
   if(clear){
    rowsEl.replaceChildren();mine.replaceChildren();mine.hidden=true;list.scrollTop=0;list.hidden=true
+   cursor=null;older.hidden=true
    say(rankNote,'Checking rankings…')
   }
-  retry.hidden=true
-  if(record.localOnly||typeof ttRequest!=='function'){
-   say(rankNote,'Rankings are off while your activity stays on this device.');return
-  }
+  older.disabled=true;retry.hidden=true
   try{
-   const result=await ttRequest({op:'board',period})
+   const result=await ttRequest({op:'board',period,...(earlier&&cursor?{before:cursor}:{})})
    if(ticket!==generation||!dialog.open||view!=='ttRanks')return
    if(!result?.ok||!Array.isArray(result.rows))throw Error('No scores')
    const {rows,me}=result
    const lines=rows.map(row=>{
-    const tr=el('tr',''),place=el('td',''),badge=el('b',String(row.rank))
-    badge.dataset.rank=String(row.rank);place.append(badge)
+    const tr=el('tr',''),place=el('td','')
+    if(hall)place.textContent=pretty(row.date)
+    else{
+     const badge=el('b',String(row.rank))
+     badge.dataset.rank=String(row.rank);place.append(badge)
+    }
     tr.toggleAttribute('data-me',row.name===me?.name)
     tr.append(place,el('td',row.name),el('td',short(row.ms)))
     return tr
    })
-   rowsEl.replaceChildren(...lines)
-   list.hidden=!rows.length
+   if(earlier){rowsEl.append(...lines);lines[0]?.scrollIntoView?.({block:'nearest'})}
+   else rowsEl.replaceChildren(...lines)
+   if(hall&&!earlier){hallSerial++;feature(rows)}
+   cursor=hall?result.nextBefore:null;older.hidden=!cursor;older.disabled=false
+   list.hidden=!rowsEl.children.length
    mine.hidden=!me
    if(me)mine.replaceChildren(el('b',rank(me.rank)),el('span',me.name+' · You'),el('b',short(me.ms)))
-   let note=rows.length?'Ranked by focus time. Days reset at midnight PT.':'No focus times yet.'
-   if(record.guest&&!daily)note+=' Only members can rank here.'
-   else if(!record.listed)note+=' Your name is hidden.'
+   let note=rows.length?'Only verified focus time counts. Days reset at midnight PT.':'No focus times yet.'
+   if(hall)note=rows.length?'First place for each completed day with public scores. Midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
+   else if(record.localOnly||!record.listed)note+=' Your score is private.'
    else if(!me&&period==='today')note+=' Start a work timer to join.'
    else if(me&&period!=='yesterday'){
     const above=rows.filter(row=>row.ms>me.ms).at(-1)
     if(above&&above.rank===me.rank-1)note=Math.ceil((above.ms-me.ms+1)/60000)+' min to pass #'+above.rank+' at their current time.'
    }
+   if(!hall&&me&&period==='today'&&Math.abs(record.todayMs-me.ms)>60000)note+=' Your private log also includes unsynced time.'
    say(rankNote,note)
   }catch{
    if(ticket!==generation)return
-   say(rankNote,'Couldn’t refresh the leaderboard.',true);retry.hidden=false
+   older.disabled=false;say(rankNote,'Couldn’t load the leaderboard.',true);retry.hidden=false
   }
  }
  function display(now=Date.now()){
   label(now,true)
+  if(hallDate&&hallDate!==journalDate()){announceYear();featured()}
   if(!dialog.open)return
   const key=[record.guest,record.name,record.days.at(-1).date].join('/')
   const changed=info!==key
@@ -1358,16 +1543,21 @@ function mountDaily(){
   if(view==='ttDay')draw()
   if(view==='ttHistory')historyView()
   if(view==='ttRanks'&&changed)board()
+  if(view==='ttYear'&&changed)yearView()
+  if(changed&&!record.guest)clearKey()
  }
  function show(next){
+  if(next!=='ttProfile')clearKey()
   view=next;generation++;stamp='';checking++;settings=false;clearTimeout(wait)
-  for(const [id,pane] of Object.entries(panels)){press(id,id===view);by(pane).hidden=id!==view}
+  for(const [id,pane] of Object.entries(panels)){if(id!=='ttRanks')press(id,id===view);by(pane).hidden=id!==view}
   say(status);resetHint();label(Date.now(),true)
   info=[record.guest,record.name,record.days.at(-1).date].join('/')
   identity()
   if(view==='ttDay'){draw();week()}
   if(view==='ttHistory')historyView()
   if(view==='ttRanks')board()
+  if(view==='ttYear'){annualDot?.();yearView()}
+  if(view==='ttProfile'&&record.guest&&canLogin()&&typeof ttPrepareGoogle==='function')void ttPrepareGoogle()
   dialog.scrollTop=0
  }
  for(const id of Object.keys(panels))by(id).onclick=()=>show(id===view&&id==='ttProfile'?'ttDay':id)
@@ -1375,15 +1565,26 @@ function mountDaily(){
  by('ttRetry').onclick=()=>board()
  by('ttToday').onclick=()=>{previous=false;resetHint();display()}
  by('ttYesterday').onclick=()=>{previous=true;resetHint();display()}
- button.onclick=()=>{
-  previous=false;period='today';selected='';claim.checked=false
-  seen?.();show('ttDay');dialog.showModal();dialog.scrollTop=0
-  refresh()
+ function openPanel(which,tab='today'){
+  previous=false;period=tab;selected='';claim.checked=false
+  if(which==='ttRanks')hallBadge?.()
+  else seen?.()
+  if(!dialog.open)dialog.showModal()
+  show(which);dialog.scrollTop=0
+  if(which!=='ttRanks')refresh()
  }
+ button.onclick=()=>openPanel('ttHistory')
+ by('ttUser').onclick=()=>openPanel('ttProfile')
+ by('ttRanks').onclick=()=>openPanel('ttRanks')
+ by('ttHall').onclick=()=>openPanel('ttRanks','champions')
+ by('ttMyStats').onclick=()=>show('ttHistory')
+ by('ttOlder').onclick=()=>board(false,true)
+
  dialog.onkeydown=e=>{if(e.key==='Escape')e.stopPropagation()}
  by('dailyClose').onclick=()=>dialog.close()
  dialog.addEventListener('close',()=>{
   generation++;checking++;clearTimeout(wait);settings=false
+  clearKey();by('ttYearBook').replaceChildren()
   dialog.querySelector('details').open=false
   resetHint();label(Date.now(),true)
  })
@@ -1423,12 +1624,51 @@ function mountDaily(){
     throw Error('Save failed')
    }
    if(rename)settings=false
-   await refresh()
+   await refresh();featured(true)
    say(status,rename?'Name saved.':chosen?'Your name and focus time can appear in rankings.':'You’re off the leaderboard.')
   })
  }
  by('ttRename').onsubmit=e=>{e.preventDefault();return edit(true)}
  listed.onchange=()=>edit(false)
+ function clearKey(){
+  by('ttKeyValue').value='';by('ttKeyOut').value='';by('ttKeyOut').type='password'
+  by('ttKeyWelcome').hidden=false;by('ttNewKey').hidden=true
+  by('ttSaved').checked=false;by('ttRegister').disabled=true;set('ttReveal','Show')
+ }
+ by('ttCreate').onclick=()=>{
+  if(busy)return
+  clearKey()
+  if(typeof ttMakeKey!=='function'){say(status,'Sign-in needs a secure browser.',true);return}
+  say(status)
+  by('ttNewKey').hidden=false;by('ttKeyWelcome').hidden=true
+  by('ttKeyOut').value=ttMakeKey()
+ }
+ by('ttSaved').onchange=()=>{by('ttRegister').disabled=busy||!by('ttSaved').checked}
+ by('ttCancelKey').onclick=()=>{if(!busy){clearKey();say(status)}}
+ by('ttSaveKey').onclick=async()=>{
+  try{
+   await navigator.clipboard.writeText(by('ttKeyOut').value)
+   if(view==='ttProfile')say(status,'Copied. Save your key privately.')
+  }catch{say(status,'Use Show to copy the key manually.')}
+ }
+ by('ttReveal').onclick=()=>{
+  const box=by('ttKeyOut'),hide=box.type==='text'
+  box.type=hide?'password':'text';set('ttReveal',hide?'Show':'Hide')
+  if(!hide)box.select()
+ }
+ const useKey=action=>change(async()=>{
+  if(action==='create'&&!by('ttSaved').checked)return
+  try{
+   await ttKeyLogin(action,by(action==='login'?'ttKeyValue':'ttKeyOut').value,!!claim.checked&&!record.localOnly)
+  }catch(e){say(status,e?.message||'Sign-in interrupted. Try again.',true);return}
+  clearKey();await refresh();featured(true)
+  if(!dialog.open)return
+  if(action==='create'){show('ttProfile');say(status,'Signed in. Choose your name and whether to join the leaderboard.')}
+  else show('ttHistory')
+ })
+ by('ttKeyForm').onsubmit=e=>{e.preventDefault();if(!by('ttKeyWelcome').hidden)return useKey('login')}
+ by('ttRegister').onclick=()=>useKey('create')
+ by('ttStay').onclick=()=>{clearKey();show('ttHistory')}
  by('ttLogin').onclick=()=>change(async()=>{
   try{await ttLogin(!!claim.checked&&!record.localOnly)}
   catch(e){say(status,e?.message||'Sign-in interrupted. Try again.',true);return}
@@ -1439,12 +1679,13 @@ function mountDaily(){
  })
  by('ttLogout').onclick=()=>change(async()=>{
   await ttLogout()
-  if(dialog.open){show('ttDay');say(status,'Signed out. You’re back at your guest desk.')}
+  if(dialog.open){show('ttHistory');say(status,'Signed out. You’re back at your guest desk.')}
  })
  const renew=()=>{
   if(document.hidden)return
   display()
-  if(dialog.open)refresh()
+  featured()
+  if(dialog.open&&view!=='ttRanks')refresh()
  }
  document.addEventListener('visibilitychange',renew)
  window.addEventListener('ttchange',()=>{if(!document.hidden)display()})
@@ -1460,9 +1701,21 @@ function mountDaily(){
   setTimeout(()=>{renew();midnight()},Math.max(150,at-now+60))
  }
  midnight();label()
+ let annualDot
+ function announceYear(){
+  const today=record.days.at(-1).date,monthDay=today.slice(5)
+  const season=monthDay>='12-25'||monthDay<='01-07'
+  if(season&&typeof teaNewFeature==='function'){
+   const year=Number(today.slice(0,4))-(monthDay<='01-07'?1:0)
+   annualDot=teaNewFeature('year-in-review-'+year,by('ttYear'))
+  }else by('ttYear').toggleAttribute('data-new',false)
+ }
+ announceYear()
+ if(globalThis.location?.hostname)featured()
  setInterval(()=>{
   if(document.hidden)return
-  if(dialog.open&&view==='ttRanks')board(false)
+  if(hallDate&&Date.now()-hallSeen>=900000)featured()
+  if(dialog.open&&view==='ttRanks'&&period!=='champions')board(false)
   else if(dialog.open&&view!=='ttProfile')display()
   else if(!running)label(Date.now(),true)
  },60000)
@@ -1489,7 +1742,7 @@ const ballotUI=setupBallot()
 const alerts=setupAlerts()
 async function refresh(manual=false){
  if(busy)return
- busy=true;$('sync').disabled=true;$('sync').querySelector('span').textContent='Checking…'
+ busy=true
  const ids=new Set(data.posts.map(p=>p.id))
  const prior=latestScan()
  let success=false,backup=null
@@ -1527,11 +1780,11 @@ async function refresh(manual=false){
   }
  }catch(e){console.warn('Live check failed',e)}
  finally{
-  online=success;checked=Date.now();busy=false;$('sync').disabled=false;$('sync').querySelector('span').textContent='Refresh';freshness()
+  online=success;checked=Date.now();busy=false;freshness()
   ballotUI?.missing()
   if(success)alerts.check(data,pred)
   regular?.draw()
-  if(!data.posts.length){$('timer').textContent='Unavailable';$('evidence').textContent='Could not reach any sources. Try Refresh.'}
+  if(!data.posts.length){$('timer').textContent='Unavailable';$('evidence').textContent='Could not reach any sources. Retrying automatically.'}
   if(manual){
    const count=data.posts.filter(p=>!ids.has(p.id)).length
    const newer=latestScan()>prior
@@ -1539,7 +1792,7 @@ async function refresh(manual=false){
   }
  }
 }
-$('sync').onclick=()=>{refresh(true);visitorCount();studyRoom?.update()}
+
 setInterval(tick,1000);setInterval(freshness,5000)
 // Distribute reads across the seconds following each even-minute cron tick.
 const period=120000
@@ -5929,3 +6182,137 @@ function setupTeaLinks({station,expand,pauseLocal}){
 }
 
 if(typeof ttInbound!=='undefined'&&ttInbound)ttShowShared(ttInbound)
+
+// Personal yearbook. Dates arrive as Pacific calendar days. No account or
+// room data is loaded by this view, and the postcard never leaves the device.
+function ttYearSummary(year,days,today){
+ const months=Array(12).fill(0), dates=new Map()
+ const value=n=>Number.isSafeInteger(n)&&n>0?n:0
+ for(const row of days||[]){
+  const d=row?.date
+  if(typeof d!=='string'||!/^\d{4}-\d\d-\d\d$/.test(d)||!d.startsWith(year+'-')||d>today)continue
+  const t=Date.parse(d+'T00:00Z')
+  if(!Number.isFinite(t)||new Date(t).toISOString().slice(0,10)!==d)continue
+  // Overlapping local and synced daily snapshots must not count twice.
+  const prev=dates.get(d)||{}
+  const max=k=>Math.max(value(row[k]),value(prev[k]))
+  dates.set(d,{date:d,t,ms:max('ms'),spent:max('spent'),sessions:max('sessions')})
+ }
+ let ms=0,spent=0,sessions=0,active=0,best=null,streak=0,longest=0,last
+ for(const d of [...dates.values()].sort((a,b)=>a.t-b.t)){
+  ms+=d.ms;spent+=d.spent;sessions+=d.sessions
+  if(!d.ms)continue
+  active++;months[Number(d.date.slice(5,7))-1]+=d.ms
+  if(!best||d.ms>best.ms)best=d
+  if(d.ms>=60000){
+   streak=d.t-last===86400000?streak+1:1
+   longest=Math.max(longest,streak)
+   last=d.t
+  }
+ }
+ const festive=today>=year+'-12-25'&&today<=(Number(year)+1)+'-01-07'
+ return {year,ms,spent,sessions,months,active,best,longest,festive}
+}
+
+function ttRenderYear(container,{year,days,name,today,onChange}){
+ const current=Number(today.slice(0,4))
+ year=Number(year)
+ const data=ttYearSummary(year,days,today),who=String(name||'Guest').slice(0,20)
+ const make=(tag,txt='')=>{const el=document.createElement(tag);el.textContent=txt;return el}
+ const time=n=>n>0&&n<1000?'<1s':teaShortTime(n)
+ const best=data.best?new Date(data.best.t).toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}):''
+ const detail=best?'Best day · '+best+' · '+time(data.best.ms):
+  current===year?'Start a work timer to record your first focus day.':'No focus time recorded for '+year+'.'
+ const streak=data.longest?'Longest streak · '+data.longest+(data.longest===1?' day':' days'):''
+ const row=make('div'),switcher=make('div'),save=make('button','Save PNG'),caption=make('div')
+ row.className='ttRecapTools';switcher.setAttribute('role','group');switcher.setAttribute('aria-label','Review year')
+ // The study room launched in 2026. Keep all later editions within reach.
+ for(let y=current;y>=2026;y--){
+  const b=make('button',String(y));b.type='button'
+  b.setAttribute('aria-pressed',String(y===year))
+  b.onclick=()=>{if(y!==year)onChange(y)}
+  switcher.append(b)
+ }
+ save.type='button';save.setAttribute('aria-label','Save '+year+' recap as PNG')
+ const asOf=new Date(today+'T00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})
+ row.append(current>2026?switcher:make('strong','Through '+asOf),save)
+ const byMonth=data.months.map((ms,i)=>ms?('Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ')[i]+' '+time(ms)):'').filter(Boolean).join(', ')
+ const card=make('canvas'),label=[who,year+' in focus',time(data.ms)+' focused',data.active+(data.active===1?' focus day':' focus days'),
+  data.sessions+(data.sessions===1?' completed session':' completed sessions'),time(data.spent)+' in the room',detail,streak,byMonth].filter(Boolean).join(', ')
+ card.width=1080;card.height=810;card.setAttribute('role','img');card.setAttribute('aria-label',label)
+ caption.className='ttRecapHint';caption.setAttribute('role','status')
+ caption.textContent=streak||(best?'One minute of focus starts your streak.':detail)
+ const ctx=card.getContext('2d')
+ if(!ctx){
+  save.hidden=true;caption.textContent=label;container.replaceChildren(row,caption);return
+ }
+ save.onclick=()=>{
+  try{
+   const link=make('a')
+   link.download='Tibo-Time-'+year+'.png';link.href=card.toDataURL('image/png')
+   document.body.append(link);link.click();link.remove()
+  }catch{caption.textContent='Couldn’t save the image. Try a screenshot instead.'}
+ }
+ const cream='#fff5d6',gold='#ffd785',sage='#bddeca',ink='#183a33',paper='#ffefca'
+ const ui='system-ui, -apple-system, "Segoe UI", sans-serif',mono='ui-monospace, Menlo, Consolas, monospace'
+ const box=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
+ const text=(value,x,y,font,color,width,align='left')=>{
+  ctx.font=font;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(String(value),x,y,width)
+ }
+ const star=(x,y,u,c)=>{
+  box(x-3*u,y-u,7*u,u,c);box(x,y-4*u,u,7*u,c);box(x-u,y-2*u,3*u,3*u,c)
+ }
+ // Green slate, a tea cup and a book pile for the classroom cat.
+ const glow=ctx.createRadialGradient(839,236,0,839,236,750)
+ glow.addColorStop(0,data.festive?'#437461':'#37695a');glow.addColorStop(1,ink)
+ box(0,0,1080,383,glow)
+ for(const [x,y,u,c] of [[682,158,4,sage],[988,199,6,gold],[804,115,3,cream],[657,262,2,gold],[935,131,2,sage]])star(x,y,u,c)
+ if(data.festive){
+  for(let i=0;i<21;i++){
+   const x=661+i%7*57+(i*13%33),y=89+Math.floor(i/7)*62+(i*23%53)
+   box(x,y,7,7,[cream,gold,'#ffa68d'][i%3])
+  }
+ }
+ box(56,48,41,22,cream);box(62,70,29,5,cream);box(97,51,11,4,cream);box(104,55,5,9,cream)
+ box(97,64,11,4,cream);box(62,52,29,5,'#ac613d');box(77,57,10,9,gold)
+ for(const x of [67,81]){box(x-4,36,4,7,sage);box(x,29,4,7,sage)}
+ text('Tibo Time',128,72,'bold 41px '+ui,cream,324)
+ text(year+' in focus',1026,72,'bold 40px '+mono,gold,518,'right')
+ text(who,55,170,'bold 49px '+mono,sage,576)
+ text(time(data.ms),47,296,'800 132px '+ui,cream,600)
+ text('of focus time',55,353,'500 40px '+ui,sage,556)
+ function book(x,y,width,color,edge){
+  box(x-6,y-6,width+12,52,'#2d2435');box(x,y,width,40,color)
+  box(x+6,y+7,width-12,5,edge);box(x+19,y,7,40,edge);box(x+width-26,y,7,40,edge)
+  box(x+width/2-38,y+18,76,7,edge)
+ }
+ book(682,338,330,'#b55d40','#ffb96c')
+ book(708,286,290,'#377c79','#a8dbc6')
+ const cat=document.getElementById('roomCat')?.querySelector?.('canvas')
+ if(cat?.width===24&&cat.height===18&&ctx.drawImage){
+  ctx.imageSmoothingEnabled=false;ctx.drawImage(cat,728,122,240,180)
+ }else{
+  // The cat's canvas may not be ready before the room has opened.
+  box(815,136,76,143,ink);box(827,146,52,133,gold)
+  box(842,219,23,60,'#d98257');star(852,184,5,cream)
+ }
+ box(0,383,1080,12,'#d48450');box(0,383,1080,4,'#ffca79')
+ box(0,395,1080,415,paper)
+ const stats=[[data.active,'Focus days'],[data.sessions,'Sessions'],[time(data.spent),'Room time']]
+ stats.forEach(([value,title],i)=>{
+  if(i)box(i*330+45,437,3,105,'#daca9e')
+  text(value,210+330*i,486,'bold 63px '+ui,ink,304,'center')
+  text(title,210+330*i,540,'500 40px '+ui,'#496454',295,'center')
+ })
+ // One book spine per month. Height reflects actual focus time, relative to the busiest month.
+ const top=Math.max(...data.months)
+ data.months.forEach((ms,i)=>{
+  const x=56+82*i,h=ms?Math.max(9,Math.round(ms/top*92)):4
+  box(x,665-h,65,h,!ms?'#d8cba7':ms===top?'#c8623a':'#43816b')
+  if(h>24)box(x,672-h,65,5,ms===top?'#ffba63':'#a1ce95')
+  text('JFMAMJJASOND'[i],x+32,711,'bold 37px '+mono,ink,65,'center')
+ })
+ box(0,739,1080,71,ink)
+ text(best?'Best day  ·  '+best+'  ·  '+time(data.best.ms):'No focus days yet',540,787,'600 37px '+ui,cream,990,'center')
+ container.replaceChildren(row,card,caption)
+}

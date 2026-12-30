@@ -1949,7 +1949,11 @@ const {ttScores,ttExpireScores}=(()=>{
    ms INTEGER NOT NULL, spent INTEGER NOT NULL, sessions INTEGER NOT NULL,
    PRIMARY KEY(uid,day)) WITHOUT ROWID`,
   'CREATE INDEX IF NOT EXISTS tt_days_day ON tt_days(day,ms)',
-  'CREATE TABLE IF NOT EXISTS tt_alias(name TEXT PRIMARY KEY COLLATE NOCASE,uid TEXT NOT NULL)'
+  'CREATE TABLE IF NOT EXISTS tt_alias(name TEXT PRIMARY KEY COLLATE NOCASE,uid TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS tt_serial(id INTEGER PRIMARY KEY, n INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS tt_expiring(uid TEXT PRIMARY KEY REFERENCES tt_member(uid) ON DELETE CASCADE, since TEXT NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS tt_member_public ON tt_member(uid) WHERE guest<>1 AND listed=1',
+  'CREATE INDEX IF NOT EXISTS tt_member_temporary ON tt_member(uid,day) WHERE guest=1'
  ]
  const dayOf=t=>pacificDate.format(t)
  const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10)
@@ -1960,23 +1964,51 @@ const {ttScores,ttExpireScores}=(()=>{
  const sql=(db,q,...args)=>db.prepare(q).bind(...args)
  const guestWords='sleepy matcha soft tiny quiet sunny cozy shy tired coding lazy misty mellow lucky happy fuzzy wise bold busy calm'.split(' ')
  const animal='cat fox duck panda otter frog cub owl hare seal pup finch koala bunny mouse bird bear'.split(' ')
- const random=list=>list[Math.floor(Math.random()*list.length)]
  const guestPattern=new RegExp('^(?:'+guestWords.join('|')+')(?:'+animal.join('|')+')_[0-9]{4}$')
  const alias=s=>typeof s==='string'&&/^[A-Za-z0-9_]{3,20}$/.test(s)
  const fail=(status=400,error='invalid')=>({ok:false,status,error})
  const uuid=s=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s)
- const periods=['today','yesterday','week','all']
+ const periods=['today','yesterday','week','all','champions']
+ // Keep the original schema compatible during a rolling deploy. 0 is a signed
+ // member, 1 is a seven-date guest, 2 is a guest who keeps a device history.
+ const numbered=s=>/^tibo[0-9]+$/i.test(s)
+ const nextLabel="(SELECT printf('tibo%03d',n) FROM tt_serial WHERE id=1)"
+ const allocate=db=>db.prepare('INSERT INTO tt_serial(id,n) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET n=n+1')
  const member=(db,uid)=>sql(db,'SELECT * FROM tt_member WHERE uid=?',uid)
- async function getMember(db,uid,guest,now,name){
+ async function getMember(db,uid,guest,now,name,keep){
   let p=await member(db,uid).first()
-  for(let n=0;!p&&n<5;n++){
-   const handle=n===0&&alias(name)&&guestPattern.test(name)?name:random(guestWords)+random(animal)+'_'+String(Math.floor(Math.random()*10000)).padStart(4,'0')
-   const [,got]=await db.batch([sql(db,`INSERT INTO tt_member(uid,guest,name,listed,rev,day,at)
-    SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tt_alias WHERE name=?) ON CONFLICT DO NOTHING`,
-    uid,+guest,handle,+guest,crypto.randomUUID(),dayOf(now),now,handle),member(db,uid)])
-   p=got.results[0]
+  const today=dayOf(now)
+  for(let n=0;n<6;n++){
+   if(p&&!!p.guest!==guest)break
+   if(p&&!(keep&&p.guest===1))return p
+   const rev=crypto.randomUUID()
+   // An atomic allocator keeps a number unique even for simultaneous arrivals.
+   // Only the server can assign numbers. Legacy clients may retain animal names.
+   const oldName=!keep&&guest&&n===0&&alias(name)&&guestPattern.test(name)
+   const pack=[]
+   if(!oldName)pack.push(allocate(db))
+   if(!p){
+    const label=oldName?'?':nextLabel,params=oldName?[name]:[]
+    pack.push(sql(db,`INSERT INTO tt_member(uid,guest,name,listed,rev,day,at)
+     SELECT ?,?,${label},?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tt_alias WHERE name=${label}) ON CONFLICT DO NOTHING`,
+     uid,guest?(keep?2:1):0,...params,+guest,rev,today,now,...params))
+   }else{
+    // Only today's verified counters carry into all-time totals. Keep older
+    // dates under their original expiry, including a pending midnight split.
+    const prior=p.rev
+    const step=p.day<today?advance(p,{event:'leave',tab:''},now):{}
+    pack.push(sql(db,`UPDATE OR IGNORE tt_member SET guest=2,name=${nextLabel},rev=?,day=?,at=?,live=?,
+     ms=?,spent=?,sessions=?,lifetime=?,hours_ms=?,completed=?
+     WHERE uid=? AND guest=1 AND rev=? AND NOT EXISTS(SELECT 1 FROM tt_alias WHERE name=${nextLabel})`,
+     rev,p.day,p.at,p.live,p.ms,p.spent,p.sessions,p.ms,p.spent,p.sessions,uid,prior))
+    if(step.closed)pack.push(archive(db,{uid,rev},step.closed))
+    pack.push(sql(db,`INSERT OR IGNORE INTO tt_expiring(uid,since)
+     SELECT uid,? FROM tt_member WHERE uid=? AND rev=?`,today,uid,rev))
+   }
+   pack.push(member(db,uid))
+   p=(await db.batch(pack)).at(-1).results[0]
   }
-  if(!p||!!p.guest!==guest)throw Error('Profile unavailable')
+  if(!p||!!p.guest!==guest||keep&&p.guest===1)throw Error('Profile unavailable')
   return p
  }
  async function edit(db,p,name,listed){
@@ -2033,13 +2065,13 @@ const {ttScores,ttExpireScores}=(()=>{
    const ms=Math.max(0,Math.min(to,focus)-from),spent=Math.max(0,Math.min(to,through)-from)
    const count=finish>from&&finish<=to?1:0
    p.ms+=ms;p.spent+=spent;p.sessions+=count
-   if(!p.guest){p.lifetime+=ms;p.hours_ms+=spent;p.completed+=count}
+   if(p.guest!==1){p.lifetime+=ms;p.hours_ms+=spent;p.completed+=count}
   }
   let start=prior,closed=null
   if(today!==p.day){
    const border=midnight(today)
    credit(prior,border)
-   if(p.spent&&(!p.guest||p.day>=shift(today,-6)))closed=dayRow(p)
+   if(p.spent&&(p.guest!==1||p.day>=shift(today,-6)))closed=dayRow(p)
    p.day=today;p.ms=p.spent=p.sessions=0
    start=border
   }
@@ -2054,7 +2086,7 @@ const {ttScores,ttExpireScores}=(()=>{
   if(source)args.push(source.uid,source.rev)
   return sql(db,`UPDATE tt_member SET live=?,rev=?,at=?,ms=?,spent=?,sessions=?,
    lifetime=?,hours_ms=?,completed=?`+(roll?',day=?':'')+' WHERE uid=? AND rev=?'+
-   (source?' AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=? AND guest=1)':'')+' RETURNING rev',...args)
+   (source?' AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=? AND guest<>0)':'')+' RETURNING rev',...args)
  }
  async function beat(db,p,d,now){
   for(let n=0;n<4;n++){
@@ -2078,40 +2110,87 @@ const {ttScores,ttExpireScores}=(()=>{
  // A claim takes records only from the server-verified guest identity. Use the
  // larger daily totals on overlapping dates rather than rewarding double use.
  async function claim(db,p,from,now){
-  const today=dayOf(now),start=shift(today,-6)
+  const today=dayOf(now)
   for(let n=0;n<4;n++){
    const guest=await member(db,from).first()
    if(!guest||!guest.guest)return p
-   const [a,b]=await db.batch([history(db,p,start),history(db,guest,start)])
-   const days=new Map(a.results.map(row=>[row.date,row]))
-   days.set(p.day,dayRow(p))
-   for(const row of [...b.results,dayRow(guest)]){
-    if(row.date<start||row.date>today)continue
-    const prev=days.get(row.date)||{date:row.date,ms:0,spent:0,sessions:0}
-    for(const [key,total] of [['ms','lifetime'],['spent','hours_ms'],['sessions','completed']]){
-     const delta=Math.max(0,row[key]-prev[key]);prev[key]+=delta;p[total]+=delta
-    }
-    days.set(row.date,prev)
-   }
-   const cur=days.get(today)||{ms:0,spent:0,sessions:0}
-   const old=p.rev
-   Object.assign(p,{day:today,ms:cur.ms,spent:cur.spent,sessions:cur.sessions,rev:crypto.randomUUID()})
+   const start=guest.guest===1?shift(today,-6):'0000-01-01'
+   const old=p.rev,prior=dayRow(p)
+   for(const k of ['ms','spent','sessions'])p[k]=Math.max(p.day===today?p[k]:0,guest.day===today?guest[k]:0)
+   p.day=today;p.rev=crypto.randomUUID()
    if(dayOf(p.at)!==today){p.at=now;p.live='{}'}
+   // A single bounded-size transaction works even for multiple years. The
+   // first statement checks both revisions. Every later write depends on it.
    const pack=[store(db,p,old,true,guest)]
-   for(const row of days.values())if(row.date!==today&&row.spent)pack.push(archive(db,p,row))
-   pack.push(sql(db,`DELETE FROM tt_member WHERE uid=? AND guest=1 AND rev=?
+   if(prior.date<today&&prior.spent)pack.push(archive(db,p,prior))
+   pack.push(sql(db,`INSERT INTO tt_days(uid,day,ms,spent,sessions)
+    SELECT ?,day,ms,spent,sessions FROM (
+     SELECT day,ms,spent,sessions FROM tt_days WHERE uid=?
+     UNION ALL SELECT day,ms,spent,sessions FROM tt_member WHERE uid=?
+    ) WHERE day>=? AND day<? AND spent>0 AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=?)
+    ON CONFLICT(uid,day) DO UPDATE SET ms=MAX(ms,excluded.ms),spent=MAX(spent,excluded.spent),
+     sessions=MAX(sessions,excluded.sessions)`,p.uid,from,from,start,today,p.uid,p.rev))
+   pack.push(sql(db,`DELETE FROM tt_member WHERE uid=? AND guest<>0 AND rev=?
     AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=?)`,from,guest.rev,p.uid,p.rev))
-   if((await db.batch(pack))[0].results.length)return p
+   pack.push(sql(db,`UPDATE tt_member SET (lifetime,hours_ms,completed)=(
+    SELECT tt_member.ms+COALESCE(SUM(d.ms),0),tt_member.spent+COALESCE(SUM(d.spent),0),
+     tt_member.sessions+COALESCE(SUM(d.sessions),0) FROM tt_days d WHERE d.uid=tt_member.uid)
+    WHERE uid=? AND rev=? RETURNING *`,p.uid,p.rev))
+   const updated=(await db.batch(pack)).at(-1).results[0]
+   if(updated)return updated
    p=await member(db,p.uid).first()
   }
   return null
+ }
+ function validDay(d){
+  if(typeof d!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(d))return false
+  const ms=Date.parse(d+'T00:00:00Z')
+  return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===d
+ }
+ // Select at most a page of dates from each day index, then rank only those
+ // dates. A returning visitor rolling over, hiding their name or claiming a
+ // guest profile immediately updates the archive. Exact ties use board order.
+ async function champions(db,today,before=today,limit=30){
+  if(!validDay(before)||!Number.isInteger(limit)||limit<1||limit>50)return fail()
+  const cursor=before<today?before:today
+  let rows=[]
+  try{
+   rows=(await sql(db,`WITH
+    hot AS (SELECT DISTINCT day FROM tt_member WHERE day<? AND listed=1 AND ms>0 ORDER BY day DESC LIMIT ?),
+    past AS (SELECT DISTINCT d.day FROM tt_days d JOIN tt_member m ON m.uid=d.uid
+     WHERE d.day<? AND d.ms>0 AND m.listed=1 ORDER BY d.day DESC LIMIT ?),
+    dates AS (SELECT day FROM hot UNION SELECT day FROM past ORDER BY day DESC LIMIT ?),
+    scores AS (
+     SELECT day,name,ms FROM tt_member WHERE day IN dates AND listed=1 AND ms>0
+     UNION ALL SELECT d.day,m.name,d.ms FROM tt_days d JOIN tt_member m ON m.uid=d.uid
+     WHERE d.day IN dates AND m.listed=1 AND d.ms>0),
+    ranked AS (SELECT day,name,ms,ROW_NUMBER() OVER(PARTITION BY day ORDER BY ms DESC,name COLLATE NOCASE) AS rank FROM scores)
+    SELECT day AS date,name,ms,rank FROM ranked WHERE rank=1 ORDER BY day DESC`,
+    cursor,limit+1,cursor,limit+1,limit+1).all()).results
+  }catch(e){if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e}
+  return {ok:true,rows:rows.slice(0,limit),me:null,nextBefore:rows.length>limit?rows[limit-1].date:null}
+ }
+ // A year belongs exclusively to the authenticated subject. Read both the
+ // current row and archived dates in one snapshot, even during a rollover.
+ async function yearLog(db,uid,guest,year,today){
+  if(!Number.isInteger(year)||year<2000||year>Number(today.slice(0,4)))return fail()
+  const begin=year+'-01-01',end=year+'-12-31'
+  let days=[]
+  try{
+   days=(await sql(db,`WITH owner AS (SELECT * FROM tt_member WHERE uid=? AND (guest<>0)=?)
+    SELECT d.day AS date,d.ms,d.spent,d.sessions FROM tt_days d JOIN owner m ON m.uid=d.uid
+     WHERE d.day BETWEEN ? AND ? AND d.day<m.day AND (m.guest<>1 OR d.day>=?)
+    UNION ALL SELECT day,ms,spent,sessions FROM owner WHERE day BETWEEN ? AND ? AND spent>0 AND (guest<>1 OR day>=?)
+    ORDER BY date`,uid,+guest,begin,end,shift(today,-6),begin,end,shift(today,-6)).all()).results
+  }catch(e){if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e}
+  return {ok:true,year,days}
  }
  // Never create a profile on a read-only board request. The standings do
  // not contain account identifiers, personal room time, or timer metadata.
  async function board(db,uid,period,day){
   let scores='SELECT uid,name,ms FROM tt_member WHERE listed=1 AND day=?',params=[day]
   if(period==='all'){
-   scores='SELECT uid,name,lifetime AS ms FROM tt_member WHERE listed=1 AND guest=0'
+   scores='SELECT uid,name,lifetime AS ms FROM tt_member WHERE listed=1 AND guest<>1'
    params=[]
   }else if(period==='yesterday'){
    // A date lives in exactly one place per person. Rollover is atomic.
@@ -2124,7 +2203,7 @@ const {ttScores,ttExpireScores}=(()=>{
    const start=shift(day,-((new Date(day+'T00:00Z').getUTCDay()+6)%7))
    scores=`SELECT m.uid,m.name,m.ms+COALESCE(SUM(d.ms),0) AS ms FROM tt_member m
     LEFT JOIN tt_days d ON d.uid=m.uid AND d.day BETWEEN ? AND ?
-    WHERE m.guest=0 AND m.listed=1 AND m.day BETWEEN ? AND ? GROUP BY m.uid`
+    WHERE m.guest<>1 AND m.listed=1 AND m.day BETWEEN ? AND ? GROUP BY m.uid`
    params=[start,day,start,day]
   }
   let result
@@ -2146,7 +2225,7 @@ const {ttScores,ttExpireScores}=(()=>{
   return {ok:true,rows,me}
  }
  async function profile(db,p,now){
-  const today=dayOf(now),yesterday=shift(today,-1),first=shift(today,p.guest?-6:-90)
+  const today=dayOf(now),yesterday=shift(today,-1),first=shift(today,p.guest===1?-6:-90)
   const days=(await history(db,p,first).all()).results.filter(row=>row.date<p.day)
   if(p.day>=first&&p.spent)days.push(dayRow(p))
   const mine=days.find(r=>r.date===today)?.ms||0,last=days.find(r=>r.date===yesterday)?.ms||0
@@ -2155,14 +2234,14 @@ const {ttScores,ttExpireScores}=(()=>{
   if(p.listed&&last)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM (
    SELECT uid FROM tt_member WHERE listed=1 AND day=? AND ms>?
    UNION ALL SELECT d.uid FROM tt_days d JOIN tt_member m ON m.uid=d.uid WHERE m.listed=1 AND d.day=? AND d.ms>?)`,yesterday,last,yesterday,last))
-  if(p.listed&&p.lifetime)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest=0 AND listed=1 AND lifetime>?',p.lifetime))
+  if(p.listed&&p.lifetime)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest<>1 AND listed=1 AND lifetime>?',p.lifetime))
   const ranks=pack.length?(await db.batch(pack)).map(r=>r.results[0].rank):[]
-  const total=p.guest?days.reduce((t,d)=>({ms:t.ms+d.ms,spent:t.spent+d.spent,sessions:t.sessions+d.sessions}),{ms:0,spent:0,sessions:0}):
+  const total=p.guest===1?days.reduce((t,d)=>({ms:t.ms+d.ms,spent:t.spent+d.spent,sessions:t.sessions+d.sessions}),{ms:0,spent:0,sessions:0}):
    {ms:p.lifetime,spent:p.hours_ms,sessions:p.completed}
   const active=new Set(days.filter(r=>r.ms>=60000).map(r=>r.date))
   let streak=0,cursor=active.has(today)?today:yesterday
   while(active.has(cursor)){streak++;cursor=shift(cursor,-1)}
-  if(!p.guest&&cursor<first){
+  if(p.guest!==1&&cursor<first){
    const older=await sql(db,'SELECT day FROM tt_days WHERE uid=? AND day<? AND ms>=60000 ORDER BY day DESC',p.uid,first).all()
    for(const r of older.results){if(r.day!==cursor)break;streak++;cursor=shift(cursor,-1)}
   }
@@ -2172,20 +2251,25 @@ const {ttScores,ttExpireScores}=(()=>{
  async function ttScores(db,uid,guest,data,now=Date.now()){
   if(!uid||typeof guest!=='boolean'||!data||typeof data!=='object')return fail()
   const {op,name,listed,period}=data
-  if(!['beat','profile','edit','check','board','claim'].includes(op)||
+  if(!['beat','profile','edit','check','board','claim','year'].includes(op)||
    op==='beat'&&!validBeat(data)||op==='board'&&!periods.includes(period)||
    op==='edit'&&(typeof listed!=='boolean'||!guest&&!alias(name))||
    op==='check'&&!alias(name)||op==='claim'&&(!data.from||data.from===uid))return fail()
   if(guest&&(op==='check'||op==='claim'))return fail(403,'guest')
+  if(op==='year')return yearLog(db,uid,guest,data.year,dayOf(now))
+  if(op==='board'&&period==='champions')return champions(db,dayOf(now),data.before,data.limit)
   if(op==='board')return board(db,uid,period,dayOf(now))
+  const keep=guest&&data.keep===true
   let p
-  try{p=await getMember(db,uid,guest,now,name)}
+  try{p=await getMember(db,uid,guest,now,name,keep)}
   catch(e){
-   if(!String(e).includes('no such table: tt_member'))throw e
+   if(!/no such table: tt_(?:member|serial|expiring)/.test(String(e)))throw e
    await db.batch(schema.map(s=>db.prepare(s)))
-   p=await getMember(db,uid,guest,now,name)
+   p=await getMember(db,uid,guest,now,name,keep)
   }
   if(op==='beat')return beat(db,p,data,now)
+  if((op==='edit'||op==='check')&&!guest&&numbered(name)&&p.name!==name)
+   return op==='edit'?fail(409,'taken'):{ok:true,available:false}
   if(op==='check'){
    const taken=await sql(db,`SELECT 1 FROM tt_member WHERE name=? AND uid<>? UNION ALL SELECT 1 FROM tt_alias WHERE name=? AND uid<>? LIMIT 1`,name,uid,name,uid).first()
    return {ok:true,available:!taken}
@@ -2208,6 +2292,13 @@ const {ttScores,ttExpireScores}=(()=>{
    await db.batch([
     sql(db,'DELETE FROM tt_days WHERE day<? AND uid IN (SELECT uid FROM tt_member WHERE guest=1)',before),
     sql(db,'DELETE FROM tt_member WHERE guest=1 AND day<?',before)
+   ])
+   // This table exists only after the first upgrade. Keep old clients'
+   // cleanup independent, so an uninitialized table can't block it.
+   await db.batch([
+    sql(db,`DELETE FROM tt_days WHERE (uid,day) IN (
+     SELECT d.uid,d.day FROM tt_expiring x JOIN tt_days d ON d.uid=x.uid WHERE d.day<x.since AND d.day<?)`,before),
+    sql(db,'DELETE FROM tt_expiring WHERE since<=?',before)
    ])
   }catch(e){if(!String(e).includes('no such table'))console.warn('Study ledger cleanup delayed')}
  }
@@ -2281,6 +2372,22 @@ const ttAuth=(()=>{
    await made(db,()=>db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(key,guest,now+10*minute).run())
    return {ok:true,nonce}
   }
+  // A Tibo key is a randomly generated 160-bit sign-in secret. Only its
+  // domain-separated digest identifies the account. It never becomes a session.
+  if(d.op==='tibo'&&!logged){
+   if(!['create','login'].includes(d.action)||typeof d.key!=='string'||
+      !/^[0-9a-f]{40}$/.test(d.key)||typeof d.claim!=='boolean'||'uid' in d||'from' in d)return invalid()
+   const uid='u'+await digest('tt-tibo-key-v1:'+d.key)
+   if(d.action==='login'){
+    let exists
+    try{exists=await db.prepare('SELECT 1 FROM tt_member WHERE uid=? AND guest=0').bind(uid).first()}
+    catch(e){if(!String(e).includes('no such table: tt_member'))throw e}
+    if(!exists)return invalid(401,'key')
+   }
+   const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
+   if(!account.ok)return account
+   return startSession(db,uid,d.claim,now)
+  }
   if(d.op==='google'&&!logged&&ttAudience){
    if(typeof d.claim!=='boolean'||!valid(d.nonce))return invalid()
    const key=await digest('tt-challenge:'+d.nonce)
@@ -2290,19 +2397,22 @@ const ttAuth=(()=>{
    if(!proof)return invalid(401,'expired')
    const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
    if(!account.ok)return account
-   const session=random(),saved=await digest('tt-login:'+session)
-   await db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(saved,uid,now+ttl).run()
-   return {ok:true,session,claimed:d.claim}
+   return startSession(db,uid,d.claim,now)
   }
   if(logged&&d.op==='logout'){
    await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=?').bind(hash).run())
    return {ok:true}
   }
-  if(!['profile','beat','board','check','edit'].includes(d.op)||'from' in d||'uid' in d)return invalid()
+  if(!['profile','beat','board','year','check','edit'].includes(d.op)||'from' in d||'uid' in d)return invalid()
   if(!logged)return ttScores(db,guest,true,d,now)
   const row=await made(db,()=>db.prepare('SELECT subject FROM tt_login WHERE hash=? AND until>?').bind(hash,now).first())
   if(!row||!/^u[a-f0-9]{64}$/.test(row.subject))return invalid(401,'session')
   return ttScores(db,row.subject,false,d,now)
+ }
+ async function startSession(db,uid,claimed,now){
+  const session=random(),saved=await digest('tt-login:'+session)
+  await made(db,()=>db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(saved,uid,now+ttl).run())
+  return {ok:true,session,claimed}
  }
  async function api(request,db){
   const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','Vary':'Origin, Authorization',
@@ -2335,7 +2445,7 @@ const ttAuth=(()=>{
  }
  async function expire(db,now=Date.now()){
   if(new Date(now).getUTCMinutes()>=4)return
-  if(ttAudience)await made(db,()=>db.prepare('DELETE FROM tt_login WHERE until<?').bind(now).run())
+  await made(db,()=>db.prepare('DELETE FROM tt_login WHERE until<?').bind(now).run())
  }
  return {api,expire}
 })()
