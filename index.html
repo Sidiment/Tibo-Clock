@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=31">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=33-study">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -180,7 +180,7 @@
 </div>
 <button type="button" id="dailyEntry" aria-label="Daily focus and invitations" aria-haspopup="dialog" aria-controls="dailyDialog" title="Daily focus and invitations">
  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16V9m5 7V4m5 12v-5m5 5V6" stroke-width="2.6"/></svg>
- <span id="dailyLabel">Today · 0m</span>
+ <span id="ttAlias"></span><span id="dailyLabel">Today · 0m</span><span id="ttPlace"></span>
 </button>
 <button type="button" id="startFocus" aria-pressed="false" title="Focus mode" aria-controls="focusBoard">
  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
@@ -286,22 +286,94 @@
 </main>
 <footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks, referral counts and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
 <dialog id="dailyDialog" aria-labelledby="dailyHeading">
- <div class="dailyHead"><h2 id="dailyHeading">Today’s focus</h2><button id="dailyClose" aria-label="Close focus log" type="button" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg></button></div>
- <canvas id="dailyArt" width="1200" height="675" role="img" aria-label="Tea Time invitation"></canvas>
- <div class="dailyTotal"><strong>Last 7 days</strong><span id="dailySum"></span></div>
- <div id="dailyWeek" role="list" aria-label="Focus time by day"></div>
- <div class="dailyShare">
-  <button id="dailyCopy" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 14a5 5 0 0 0 0-7l-.5-.5m-3 3A5 5 0 0 0 10 17l.5.5M7 11l-3 3a5 5 0 0 0 7 7l4-4m2-4 3-3a5 5 0 0 0-7-7L9 7"/></svg>Copy invite</button>
-  <a id="dailyPost" rel="noopener noreferrer" target="_blank" referrerpolicy="no-referrer">Post on X ↗</a>
-  <button id="dailySave" type="button" aria-label="Save card as PNG" title="Save card as PNG"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Save PNG</button>
-  <button id="dailyNative" type="button" hidden aria-label="Share card" title="Share card"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V2m-5 5 5-5 5 5M6 10H4v11h16V10h-2"/></svg></button>
+ <div class="dailyHead">
+  <h2 id="dailyHeading">My desk</h2>
+  <button id="ttProfile" class="ttPill" type="button" aria-pressed="false" aria-controls="ttAccount">Profile</button>
+  <button id="dailyClose" aria-label="Close focus log" type="button" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg></button>
  </div>
- <p id="inviteNote" role="status"></p>
- <input id="inviteFallback" type="text" readonly hidden aria-label="Invitation link">
- <details><summary id="dailyStorage">On this browser only</summary>
-  <p>Only the running work timer counts. Pauses and breaks are excluded. Finish a work timer to earn a session. One minute each local day keeps your streak going. Overlapping time counts once.</p>
-  <p>Your last seven days and streak stay in this browser. Clearing site data removes them. Copy invite creates a link with a temporary pairing code and timer length. Share that link privately.</p>
-  <p>Post on X and Share card include a public room link and your focus total, without your pairing code or chat. The card shows the total when opened.</p>
+ <div class="ttNav" role="group" aria-label="My desk">
+  <button id="ttDay" type="button" aria-pressed="true" aria-controls="ttCard">My day</button>
+  <button id="ttHistory" type="button" aria-pressed="false" aria-controls="ttLog">History</button>
+  <button id="ttRanks" type="button" aria-pressed="false" aria-controls="ttBoard">Leaderboard</button>
+ </div>
+ <div id="ttCard">
+  <div class="ttLine">
+   <div class="ttSwitch" role="group" aria-label="Day to share">
+    <button id="ttYesterday" type="button" aria-pressed="false">Yesterday</button>
+    <button id="ttToday" type="button" aria-pressed="true">Today</button>
+   </div>
+   <span id="ttDate"></span>
+  </div>
+  <canvas id="dailyArt" width="1200" height="675" role="img" aria-label="Focus card"></canvas>
+  <div class="dailyShare">
+   <a id="dailyPost" rel="noopener noreferrer" target="_blank" referrerpolicy="no-referrer">Post on X ↗</a>
+   <button id="dailySave" type="button" aria-label="Save card as PNG" title="Save card as PNG"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Save PNG</button>
+   <button id="ttCopyCard" type="button">Copy link</button>
+   <button id="dailyNative" type="button" hidden aria-label="Share card" title="Share card"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V2m-5 5 5-5 5 5M6 10H4v11h16V10h-2"/></svg></button>
+  </div>
+  <p id="inviteNote" role="status"></p>
+  <input id="inviteFallback" type="text" readonly hidden aria-label="Link to copy">
+  <div class="ttLine ttFriend">
+   <span>Sit with a friend &amp; listen together</span>
+   <button id="dailyCopy" type="button" class="ttPill">Copy invite</button>
+  </div>
+ </div>
+ <div id="ttLog" hidden>
+  <table class="ttStats">
+   <thead><tr><th scope="col">Your time</th><th scope="col">Today</th><th id="ttTotalTitle" scope="col">All time</th></tr></thead>
+   <tbody id="ttTotals"></tbody>
+  </table>
+  <div class="dailyTotal"><strong>Last 7 days</strong><span id="dailySum"></span></div>
+  <div id="dailyWeek" role="list" aria-label="Focus time by day"></div>
+  <div id="ttMapPanel">
+   <div class="dailyTotal"><strong>Last 13 weeks</strong><span id="ttStreak"></span></div>
+   <div id="ttMap" role="group" aria-label="Daily focus, oldest days on the left. Use the arrow keys to explore."></div>
+   <div class="ttLine"><span id="ttMapNote" role="status"></span><span id="ttGuide">Less<i></i><i></i><i></i><i></i><i></i>More</span></div>
+  </div>
+ </div>
+ <div id="ttBoard" hidden>
+  <div class="ttSwitch" role="group" aria-label="Ranking period">
+   <button id="ttPeriodToday" type="button" aria-pressed="true">Today</button>
+   <button id="ttPeriodYesterday" type="button" aria-pressed="false">Yesterday</button>
+   <button id="ttPeriodWeek" hidden type="button" aria-pressed="false">This week</button>
+   <button id="ttPeriodAll" hidden type="button" aria-pressed="false">All time</button>
+  </div>
+  <div id="ttLeaders" tabindex="0" role="region" aria-label="Focus rankings">
+   <table class="ttRanksTable">
+    <thead><tr><th scope="col">Rank</th><th scope="col">Name</th><th scope="col">Focus</th></tr></thead>
+    <tbody id="ttRows"></tbody>
+   </table>
+  </div>
+  <div id="ttMine" hidden></div>
+  <p id="ttBoardNote" role="status"></p>
+  <button id="ttRetry" class="ttLink" type="button" hidden>Try again</button>
+ </div>
+ <div id="ttAccount" hidden>
+  <div id="ttGuest" hidden>
+   <h3>Keep your progress</h3>
+   <p>Choose a unique name and see your focus history across devices. Your Google name and email stay off the leaderboard.</p>
+   <label id="ttCarry"><input type="checkbox" id="ttClaim"><span>Keep my last 7 days of verified guest time<small>Overlapping dates use the higher daily totals.</small></span></label>
+   <button type="button" id="ttLogin">Continue with Google</button>
+  </div>
+  <form id="ttRename" hidden>
+   <label for="ttHandle">Your name</label>
+   <div class="ttLine">
+    <input id="ttHandle" name="handle" type="text" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" minlength="3" maxlength="20" pattern="[a-zA-Z0-9_]{3,20}" aria-describedby="ttNameNote" required>
+    <button type="submit" id="ttCommit">Save</button>
+   </div>
+   <small id="ttNameNote" role="status"></small>
+  </form>
+  <button type="button" id="ttLogout" class="ttLink" hidden>Sign out</button>
+ </div>
+ <p id="ttStatus" role="status"></p>
+ <div id="ttPolicy">
+  <label id="ttOpt"><input type="checkbox" id="ttListed"><span id="ttListing">Show my name and focus time on the leaderboard</span></label>
+  <small id="ttPrivacy"></small>
+ </div>
+ <details><summary id="dailyStorage">How it works</summary>
+  <p>Days roll over at midnight Pacific time. Room time counts your connected time. Only the work timer earns focus time. Pauses and breaks earn none. One minute of focus keeps your streak going. Overlapping time counts once.</p>
+  <p>Guests can join daily rankings with their assigned nickname. Guest scores are temporary. Chat and feedback stay anonymous.</p>
+  <p>Post on X opens a draft with your focus time and a public room link. Save the PNG to attach your card. Copy link shares a snapshot including your nickname, date, focus and room time, sessions, streak and daily rank. Only Copy invite creates a private seat link for one friend.</p>
  </details>
 </dialog>
 <aside id="timerNotice" aria-label="Timer complete" hidden>
@@ -321,5 +393,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=32"></script>
+<script type="module" src="app.mjs?v=33-study"></script>
 </body></html>

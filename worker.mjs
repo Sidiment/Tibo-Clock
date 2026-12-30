@@ -784,9 +784,10 @@ async function ballot(request) {
   return item
 }
 export default {
-  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),ttExpireScores(env.DB).catch(()=>{}),ttAuth.expire(env.DB).catch(()=>{}),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
+    if(path==='/study')return ttAuth.api(request,env.DB)
     if(path==='/feedback')return receiveFeedback(request,env.DB)
     if(path==='/insights'||path==='/insights/setup'||path==='/insights/feedback')return ownerReport(request,env.DB,path)
     if(path==='/usage')return usage(request,env.DB)
@@ -1930,3 +1931,411 @@ function teaInbox(report){
  return report.replace("connect-src 'none'","connect-src 'self'")
   .replace('</head>',()=>css+'</head>').replace('</nav>',()=>trigger+'</nav>').replace('</body>',()=>box+'</body>')
 }
+
+// Tibo Time study ledger. Only the authenticated router supplies uid and guest.
+// Update one hot row per heartbeat. Archive a date once, when the next day starts.
+const {ttScores,ttExpireScores}=(()=>{
+ const schema=[
+  `CREATE TABLE IF NOT EXISTS tt_member(
+   uid TEXT PRIMARY KEY, guest INTEGER NOT NULL, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+   listed INTEGER NOT NULL, rev TEXT NOT NULL, day TEXT NOT NULL, at INTEGER NOT NULL,
+   live TEXT NOT NULL DEFAULT '{}', ms INTEGER NOT NULL DEFAULT 0,
+   spent INTEGER NOT NULL DEFAULT 0, sessions INTEGER NOT NULL DEFAULT 0,
+   lifetime INTEGER NOT NULL DEFAULT 0, hours_ms INTEGER NOT NULL DEFAULT 0, completed INTEGER NOT NULL DEFAULT 0)`,
+  'CREATE INDEX IF NOT EXISTS tt_member_day ON tt_member(day,listed)',
+  'CREATE INDEX IF NOT EXISTS tt_member_accounts ON tt_member(uid) WHERE guest=0 AND listed=1',
+  `CREATE TABLE IF NOT EXISTS tt_days(
+   uid TEXT NOT NULL REFERENCES tt_member(uid) ON DELETE CASCADE, day TEXT NOT NULL,
+   ms INTEGER NOT NULL, spent INTEGER NOT NULL, sessions INTEGER NOT NULL,
+   PRIMARY KEY(uid,day)) WITHOUT ROWID`,
+  'CREATE INDEX IF NOT EXISTS tt_days_day ON tt_days(day,ms)',
+  'CREATE TABLE IF NOT EXISTS tt_alias(name TEXT PRIMARY KEY COLLATE NOCASE,uid TEXT NOT NULL)'
+ ]
+ const dayOf=t=>pacificDate.format(t)
+ const shift=(day,n)=>new Date(Date.parse(day+'T00:00:00Z')+n*86400000).toISOString().slice(0,10)
+ function midnight(day){
+  const at=Date.parse(day+'T07:00:00Z')
+  return dayOf(at)===day?at:at+3600000
+ }
+ const sql=(db,q,...args)=>db.prepare(q).bind(...args)
+ const guestWords='sleepy matcha soft tiny quiet sunny cozy shy tired coding lazy misty mellow lucky happy fuzzy wise bold busy calm'.split(' ')
+ const animal='cat fox duck panda otter frog cub owl hare seal pup finch koala bunny mouse bird bear'.split(' ')
+ const random=list=>list[Math.floor(Math.random()*list.length)]
+ const guestPattern=new RegExp('^(?:'+guestWords.join('|')+')(?:'+animal.join('|')+')_[0-9]{4}$')
+ const alias=s=>typeof s==='string'&&/^[A-Za-z0-9_]{3,20}$/.test(s)
+ const fail=(status=400,error='invalid')=>({ok:false,status,error})
+ const uuid=s=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s)
+ const periods=['today','yesterday','week','all']
+ const member=(db,uid)=>sql(db,'SELECT * FROM tt_member WHERE uid=?',uid)
+ async function getMember(db,uid,guest,now,name){
+  let p=await member(db,uid).first()
+  for(let n=0;!p&&n<5;n++){
+   const handle=n===0&&alias(name)&&guestPattern.test(name)?name:random(guestWords)+random(animal)+'_'+String(Math.floor(Math.random()*10000)).padStart(4,'0')
+   const [,got]=await db.batch([sql(db,`INSERT INTO tt_member(uid,guest,name,listed,rev,day,at)
+    SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM tt_alias WHERE name=?) ON CONFLICT DO NOTHING`,
+    uid,+guest,handle,+guest,crypto.randomUUID(),dayOf(now),now,handle),member(db,uid)])
+   p=got.results[0]
+  }
+  if(!p||!!p.guest!==guest)throw Error('Profile unavailable')
+  return p
+ }
+ async function edit(db,p,name,listed){
+  const rev=crypto.randomUUID()
+  const update=sql(db,`UPDATE tt_member SET name=?,listed=?,rev=? WHERE uid=?
+   AND NOT EXISTS(SELECT 1 FROM tt_alias WHERE name=? AND uid<>?)
+   AND NOT EXISTS(SELECT 1 FROM tt_member WHERE name=? AND uid<>?) RETURNING *`,
+   name,+listed,rev,p.uid,name,p.uid,name,p.uid)
+  const pack=[update]
+  if(!p.guest)pack.push(sql(db,`INSERT OR IGNORE INTO tt_alias(name,uid) SELECT name,uid FROM tt_member WHERE uid=? AND rev=?`,p.uid,rev))
+  return (await db.batch(pack))[0].results[0]
+ }
+ const grace=130000
+ function validBeat(d){
+  return uuid(d.tab)&&['tick','start','pause','finish','leave'].includes(d.event)&&
+   (d.work===''||uuid(d.work))&&Number.isSafeInteger(d.left)&&d.left>=0&&d.left<=10800000&&
+   (!d.left||d.work!=='')&&(d.event!=='start'||d.left>0)
+ }
+ const dayRow=p=>({date:p.day,ms:p.ms,spent:p.spent,sessions:p.sessions})
+ const archive=(db,p,row)=>sql(db,`INSERT INTO tt_days(uid,day,ms,spent,sessions)
+  SELECT uid,?,?,?,? FROM tt_member WHERE uid=? AND rev=?
+  ON CONFLICT(uid,day) DO UPDATE SET ms=excluded.ms,spent=excluded.spent,sessions=excluded.sessions`,
+  row.date,row.ms,row.spent,row.sessions,p.uid,p.rev)
+ // The server owns time. Clients may start a bounded timer but cannot submit
+ // elapsed totals. Union concurrent tab leases and stop at the timer deadline.
+ function advance(p,d,now){
+  const live=JSON.parse(p.live),tabs=live.tabs||{},prior=p.at,today=dayOf(now)
+  let through=prior,focus=prior,finish=0
+  for(const [tab,v] of Object.entries(tabs)){
+   if(now-prior<=grace){
+    const end=Math.min(now,v.at+grace)
+    through=Math.max(through,end)
+    if(v.end){
+     focus=Math.max(focus,Math.min(end,v.end))
+     const done=v.end<=end||(tab===d.tab&&d.event==='finish'&&v.id===d.work&&v.end<=end+1500)
+     if(done&&v.end>prior&&v.start>=(live.done||0)&&(!finish||v.end<finish))finish=Math.min(v.end,end)
+    }
+   }
+   if(now-v.at>grace)delete tabs[tab]
+  }
+  if(finish)live.done=finish
+  if(d.event==='leave')delete tabs[d.tab]
+  else{
+   const last=tabs[d.tab]
+   if(!last&&Object.keys(tabs).length>=12)return false
+   const run=d.work&&d.left&&d.event!=='pause'&&d.event!=='finish'
+   tabs[d.tab]=run?(last&&last.id===d.work?{...last,at:now}:
+    {at:now,start:now,end:now+d.left,id:d.work}):{at:now,end:0,id:d.work}
+  }
+  p.live=JSON.stringify({tabs,done:live.done||0})
+  p.at=now
+  p.rev=crypto.randomUUID()
+  function credit(from,to){
+   const ms=Math.max(0,Math.min(to,focus)-from),spent=Math.max(0,Math.min(to,through)-from)
+   const count=finish>from&&finish<=to?1:0
+   p.ms+=ms;p.spent+=spent;p.sessions+=count
+   if(!p.guest){p.lifetime+=ms;p.hours_ms+=spent;p.completed+=count}
+  }
+  let start=prior,closed=null
+  if(today!==p.day){
+   const border=midnight(today)
+   credit(prior,border)
+   if(p.spent&&(!p.guest||p.day>=shift(today,-6)))closed=dayRow(p)
+   p.day=today;p.ms=p.spent=p.sessions=0
+   start=border
+  }
+  credit(start,now)
+  return {closed}
+ }
+ function store(db,p,old,roll,source=null){
+  // Leave every indexed column out of steady-state heartbeat updates.
+  const args=[p.live,p.rev,p.at,p.ms,p.spent,p.sessions,p.lifetime,p.hours_ms,p.completed]
+  if(roll)args.push(p.day)
+  args.push(p.uid,old)
+  if(source)args.push(source.uid,source.rev)
+  return sql(db,`UPDATE tt_member SET live=?,rev=?,at=?,ms=?,spent=?,sessions=?,
+   lifetime=?,hours_ms=?,completed=?`+(roll?',day=?':'')+' WHERE uid=? AND rev=?'+
+   (source?' AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=? AND guest=1)':'')+' RETURNING rev',...args)
+ }
+ async function beat(db,p,d,now){
+  for(let n=0;n<4;n++){
+   if(!p||now<p.at)break
+   const old=p.rev,prev=p.at,before=p.day,hadFocus=p.ms>0,step=advance(p,d,now)
+   if(!step)return fail(429,'busy')
+   const pack=[store(db,p,old,before!==p.day)]
+   if(step.closed)pack.push(archive(db,p,step.closed))
+   // Avoid a room-wide read every minute. Profiles/boards always get a
+   // fresh rank. Both guests and accounts get one on transitions and every five minutes.
+   const updateRank=p.listed&&p.ms&&(before!==p.day||d.event!=='tick'||!hadFocus||Math.floor(prev/300000)!==Math.floor(now/300000))
+   if(updateRank)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM tt_member WHERE day=? AND listed=1 AND ms>?`,p.day,p.ms))
+   const result=await db.batch(pack)
+   if(result[0].results.length)return {ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest,
+    ...(!p.listed||!p.ms?{rank:null}:updateRank?{rank:result.at(-1).results[0].rank}:{})}
+   p=await member(db,p.uid).first()
+  }
+  return p&&now<p.at?{ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest}:fail(409,'busy')
+ }
+ const history=(db,p,start)=>sql(db,'SELECT day AS date,ms,spent,sessions FROM tt_days WHERE uid=? AND day>=? ORDER BY day',p.uid,start)
+ // A claim takes records only from the server-verified guest identity. Use the
+ // larger daily totals on overlapping dates rather than rewarding double use.
+ async function claim(db,p,from,now){
+  const today=dayOf(now),start=shift(today,-6)
+  for(let n=0;n<4;n++){
+   const guest=await member(db,from).first()
+   if(!guest||!guest.guest)return p
+   const [a,b]=await db.batch([history(db,p,start),history(db,guest,start)])
+   const days=new Map(a.results.map(row=>[row.date,row]))
+   days.set(p.day,dayRow(p))
+   for(const row of [...b.results,dayRow(guest)]){
+    if(row.date<start||row.date>today)continue
+    const prev=days.get(row.date)||{date:row.date,ms:0,spent:0,sessions:0}
+    for(const [key,total] of [['ms','lifetime'],['spent','hours_ms'],['sessions','completed']]){
+     const delta=Math.max(0,row[key]-prev[key]);prev[key]+=delta;p[total]+=delta
+    }
+    days.set(row.date,prev)
+   }
+   const cur=days.get(today)||{ms:0,spent:0,sessions:0}
+   const old=p.rev
+   Object.assign(p,{day:today,ms:cur.ms,spent:cur.spent,sessions:cur.sessions,rev:crypto.randomUUID()})
+   if(dayOf(p.at)!==today){p.at=now;p.live='{}'}
+   const pack=[store(db,p,old,true,guest)]
+   for(const row of days.values())if(row.date!==today&&row.spent)pack.push(archive(db,p,row))
+   pack.push(sql(db,`DELETE FROM tt_member WHERE uid=? AND guest=1 AND rev=?
+    AND EXISTS(SELECT 1 FROM tt_member WHERE uid=? AND rev=?)`,from,guest.rev,p.uid,p.rev))
+   if((await db.batch(pack))[0].results.length)return p
+   p=await member(db,p.uid).first()
+  }
+  return null
+ }
+ // Never create a profile on a read-only board request. The standings do
+ // not contain account identifiers, personal room time, or timer metadata.
+ async function board(db,uid,period,day){
+  let scores='SELECT uid,name,ms FROM tt_member WHERE listed=1 AND day=?',params=[day]
+  if(period==='all'){
+   scores='SELECT uid,name,lifetime AS ms FROM tt_member WHERE listed=1 AND guest=0'
+   params=[]
+  }else if(period==='yesterday'){
+   // A date lives in exactly one place per person. Rollover is atomic.
+   scores+=` UNION ALL SELECT d.uid,m.name,d.ms FROM tt_days d JOIN tt_member m
+    ON m.uid=d.uid WHERE m.listed=1 AND d.day=?`
+   const date=shift(day,-1)
+   params=[date,date]
+  }else if(period==='week'){
+   // Start with active listed members, not a scan of all guest archives.
+   const start=shift(day,-((new Date(day+'T00:00Z').getUTCDay()+6)%7))
+   scores=`SELECT m.uid,m.name,m.ms+COALESCE(SUM(d.ms),0) AS ms FROM tt_member m
+    LEFT JOIN tt_days d ON d.uid=m.uid AND d.day BETWEEN ? AND ?
+    WHERE m.guest=0 AND m.listed=1 AND m.day BETWEEN ? AND ? GROUP BY m.uid`
+   params=[start,day,start,day]
+  }
+  let result
+  try{
+   result=await sql(db,`WITH scores AS (${scores}),
+    ranked AS (SELECT uid,name,ms,RANK() OVER(ORDER BY ms DESC) AS rank FROM scores WHERE ms>0),
+    top AS (SELECT name,ms,rank FROM ranked ORDER BY rank,name COLLATE NOCASE LIMIT 50)
+    SELECT *,0 AS mine FROM top UNION ALL SELECT name,ms,rank,1 FROM ranked WHERE uid=?`,...params,uid).all()
+  }catch(e){
+   if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e
+   return {ok:true,rows:[],me:null}
+  }
+  const rows=[]
+  let me=null
+  for(const {name,ms,rank,mine} of result.results){
+   if(mine)me={name,ms,rank}
+   else rows.push({name,ms,rank})
+  }
+  return {ok:true,rows,me}
+ }
+ async function profile(db,p,now){
+  const today=dayOf(now),yesterday=shift(today,-1),first=shift(today,p.guest?-6:-90)
+  const days=(await history(db,p,first).all()).results.filter(row=>row.date<p.day)
+  if(p.day>=first&&p.spent)days.push(dayRow(p))
+  const mine=days.find(r=>r.date===today)?.ms||0,last=days.find(r=>r.date===yesterday)?.ms||0
+  const pack=[]
+  if(p.listed&&mine)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE listed=1 AND day=? AND ms>?',today,mine))
+  if(p.listed&&last)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM (
+   SELECT uid FROM tt_member WHERE listed=1 AND day=? AND ms>?
+   UNION ALL SELECT d.uid FROM tt_days d JOIN tt_member m ON m.uid=d.uid WHERE m.listed=1 AND d.day=? AND d.ms>?)`,yesterday,last,yesterday,last))
+  if(p.listed&&p.lifetime)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest=0 AND listed=1 AND lifetime>?',p.lifetime))
+  const ranks=pack.length?(await db.batch(pack)).map(r=>r.results[0].rank):[]
+  const total=p.guest?days.reduce((t,d)=>({ms:t.ms+d.ms,spent:t.spent+d.spent,sessions:t.sessions+d.sessions}),{ms:0,spent:0,sessions:0}):
+   {ms:p.lifetime,spent:p.hours_ms,sessions:p.completed}
+  const active=new Set(days.filter(r=>r.ms>=60000).map(r=>r.date))
+  let streak=0,cursor=active.has(today)?today:yesterday
+  while(active.has(cursor)){streak++;cursor=shift(cursor,-1)}
+  if(!p.guest&&cursor<first){
+   const older=await sql(db,'SELECT day FROM tt_days WHERE uid=? AND day<? AND ms>=60000 ORDER BY day DESC',p.uid,first).all()
+   for(const r of older.results){if(r.day!==cursor)break;streak++;cursor=shift(cursor,-1)}
+  }
+  return {ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest,days,streak,total,
+   rank:p.listed&&mine?ranks.shift():null,yesterdayRank:p.listed&&last?ranks.shift():null,overall:p.listed&&p.lifetime?ranks.shift():null}
+ }
+ async function ttScores(db,uid,guest,data,now=Date.now()){
+  if(!uid||typeof guest!=='boolean'||!data||typeof data!=='object')return fail()
+  const {op,name,listed,period}=data
+  if(!['beat','profile','edit','check','board','claim'].includes(op)||
+   op==='beat'&&!validBeat(data)||op==='board'&&!periods.includes(period)||
+   op==='edit'&&(typeof listed!=='boolean'||!guest&&!alias(name))||
+   op==='check'&&!alias(name)||op==='claim'&&(!data.from||data.from===uid))return fail()
+  if(guest&&(op==='check'||op==='claim'))return fail(403,'guest')
+  if(op==='board')return board(db,uid,period,dayOf(now))
+  let p
+  try{p=await getMember(db,uid,guest,now,name)}
+  catch(e){
+   if(!String(e).includes('no such table: tt_member'))throw e
+   await db.batch(schema.map(s=>db.prepare(s)))
+   p=await getMember(db,uid,guest,now,name)
+  }
+  if(op==='beat')return beat(db,p,data,now)
+  if(op==='check'){
+   const taken=await sql(db,`SELECT 1 FROM tt_member WHERE name=? AND uid<>? UNION ALL SELECT 1 FROM tt_alias WHERE name=? AND uid<>? LIMIT 1`,name,uid,name,uid).first()
+   return {ok:true,available:!taken}
+  }
+  if(op==='edit'){
+   if(guest&&name!==undefined&&name!==p.name)return fail(403,'guest')
+   p=await edit(db,p,guest?p.name:name,listed)
+   if(!p)return fail(409,'taken')
+  }
+  if(op==='claim'){
+   p=await claim(db,p,data.from,now)
+   if(!p)return fail(409,'busy')
+  }
+  return profile(db,p,now)
+ }
+ async function ttExpireScores(db,now=Date.now()){
+  if(new Date(now).getUTCMinutes()>=4)return
+  try{
+   const before=shift(dayOf(now),-6)
+   await db.batch([
+    sql(db,'DELETE FROM tt_days WHERE day<? AND uid IN (SELECT uid FROM tt_member WHERE guest=1)',before),
+    sql(db,'DELETE FROM tt_member WHERE guest=1 AND day<?',before)
+   ])
+  }catch(e){if(!String(e).includes('no such table'))console.warn('Study ledger cleanup delayed')}
+ }
+ return {ttScores,ttExpireScores}
+})()
+
+// Optional identity. No Google secrets in the site. Only the public OAuth audience is configured.
+// No emails, names, photos, access tokens or raw Google identifiers in the database.
+const ttAudience=''
+const ttAuth=(()=>{
+ const minute=60000,ttl=30*86400000
+ const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')
+ const enc=new TextEncoder()
+ const digest=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)))
+ const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)))
+ const valid=t=>typeof t==='string'&&/^[a-f0-9]{64}$/.test(t)
+ const decode=s=>{
+  if(!/^[a-zA-Z0-9_-]+$/.test(s))throw Error('Malformed token')
+  return Uint8Array.from(atob(s.replace(/-/g,'+').replace(/_/g,'/')),ch=>ch.charCodeAt(0))
+ }
+ const unpack=x=>JSON.parse(new TextDecoder().decode(decode(x)))
+ const table='CREATE TABLE IF NOT EXISTS tt_login(hash TEXT PRIMARY KEY,subject TEXT NOT NULL,until INTEGER NOT NULL)'
+ async function made(db,fn){
+  try{return await fn()}catch(e){
+   if(!String(e).includes('no such table: tt_login'))throw e
+   await db.batch([db.prepare(table),db.prepare('CREATE INDEX IF NOT EXISTS tt_login_expiry ON tt_login(until)')])
+   return fn()
+  }
+ }
+ let fetched=0,keys=[],flight
+ async function keyFor(kid,now){
+  if(now-fetched>3600000||!keys.length||(!keys.some(k=>k.kid===kid)&&now-fetched>60000)){
+   if(!flight)flight=(async()=>{
+    const response=await fetch('https://www.googleapis.com/oauth2/v3/certs',{redirect:'error',signal:AbortSignal.timeout(7000)})
+    if(!response.ok)throw Error('Identity temporarily unavailable')
+    const doc=await response.json()
+    if(!Array.isArray(doc.keys)||!doc.keys.length)throw Error('No signing keys')
+    keys=doc.keys;fetched=now
+   })().finally(()=>{flight=undefined})
+   await flight
+  }
+  const match=keys.find(k=>k.kid===kid&&k.kty==='RSA'&&k.use==='sig'&&k.alg==='RS256')
+  if(!match)return null
+  return crypto.subtle.importKey('jwk',match,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify'])
+ }
+ async function verify(token,nonce,now){
+  if(!ttAudience||!valid(nonce)||typeof token!=='string'||token.length>6500)return null
+  const parts=token.split('.')
+  if(parts.length!==3)return null
+  let h,p,sig
+  try{h=unpack(parts[0]);p=unpack(parts[1]);sig=decode(parts[2])}catch{return null}
+  const sec=Math.floor(now/1000)
+  if(!h||h.alg!=='RS256'||typeof h.kid!=='string'||!h.kid||h.crit||
+     !p||p.nonce!==nonce||p.aud!==ttAudience||(p.azp&&p.azp!==ttAudience)||
+     !['accounts.google.com','https://accounts.google.com'].includes(p.iss)||
+     typeof p.sub!=='string'||!p.sub.length||p.sub.length>255||
+     !Number.isSafeInteger(p.exp)||p.exp<=sec||!Number.isSafeInteger(p.iat)||p.iat>sec+60||p.iat<sec-610||
+     (p.nbf!=null&&(!Number.isSafeInteger(p.nbf)||p.nbf>sec+60)))return null
+  const key=await keyFor(h.kid,now)
+  if(!key||!await crypto.subtle.verify('RSASSA-PKCS1-v1_5',key,sig,enc.encode(parts[0]+'.'+parts[1])))return null
+  return 'u'+await digest('tt-google-v1:'+p.sub)
+ }
+ const invalid=(status=400,error='invalid')=>({ok:false,status,error})
+ async function route(db,d,auth,now){
+  const logged=auth.startsWith('Bearer '),raw=auth.slice(logged?7:6)
+  if(!valid(raw)||(!logged&&!auth.startsWith('Guest ')))return invalid(401,'session')
+  const hash=await digest((logged?'tt-login:':'tt-guest:')+raw)
+  const guest='g'+hash
+  if(d.op==='challenge'&&!logged&&ttAudience){
+   const nonce=random(),key=await digest('tt-challenge:'+nonce)
+   await made(db,()=>db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(key,guest,now+10*minute).run())
+   return {ok:true,nonce}
+  }
+  if(d.op==='google'&&!logged&&ttAudience){
+   if(typeof d.claim!=='boolean'||!valid(d.nonce))return invalid()
+   const key=await digest('tt-challenge:'+d.nonce)
+   const uid=await verify(d.credential,d.nonce,now)
+   if(!uid)return invalid(401,'verification')
+   const proof=await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=? AND subject=? AND until>? RETURNING subject').bind(key,guest,now).first())
+   if(!proof)return invalid(401,'expired')
+   const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
+   if(!account.ok)return account
+   const session=random(),saved=await digest('tt-login:'+session)
+   await db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(saved,uid,now+ttl).run()
+   return {ok:true,session,claimed:d.claim}
+  }
+  if(logged&&d.op==='logout'){
+   await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=?').bind(hash).run())
+   return {ok:true}
+  }
+  if(!['profile','beat','board','check','edit'].includes(d.op)||'from' in d||'uid' in d)return invalid()
+  if(!logged)return ttScores(db,guest,true,d,now)
+  const row=await made(db,()=>db.prepare('SELECT subject FROM tt_login WHERE hash=? AND until>?').bind(hash,now).first())
+  if(!row||!/^u[a-f0-9]{64}$/.test(row.subject))return invalid(401,'session')
+  return ttScores(db,row.subject,false,d,now)
+ }
+ async function api(request,db){
+  const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','Vary':'Origin, Authorization',
+   'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization',
+   'Access-Control-Max-Age':'1200','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex'}
+  const reply=(status,body=undefined)=>new Response(status===204?null:JSON.stringify(body??{ok:false}),{status,headers:h})
+  if(request.headers.get('Origin')!==host||!request.url.startsWith('https://'))return reply(403)
+  h['Access-Control-Allow-Origin']=host
+  if(request.method==='OPTIONS')return reply(204)
+  if(request.method!=='POST')return reply(405)
+  if(!feedbackIsJSON(request)||!request.body||new URL(request.url).search)return reply(400)
+  const len=Number(request.headers.get('Content-Length'))
+  if(len>8192)return reply(413)
+  const reader=request.body.getReader(),bytes=new Uint8Array(8192)
+  let data,n=0
+  try{
+   for(;;){
+    const {value,done}=await reader.read()
+    if(done)break
+    if(n+value.length>bytes.length){await reader.cancel();return reply(413)}
+    bytes.set(value,n);n+=value.length
+   }
+   data=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(bytes.subarray(0,n)))
+  }catch{return reply(400)}finally{reader.releaseLock()}
+  if(!data||typeof data!=='object'||typeof data.op!=='string'||(n>1024&&data.op!=='google'))return reply(400)
+  try{
+   const out=await route(db,data,request.headers.get('Authorization')||'',Date.now())
+   return reply('status' in out?out.status:(out.ok?200:400),out)
+  }catch{return reply(503,{ok:false,error:'unavailable'})}
+ }
+ async function expire(db,now=Date.now()){
+  if(new Date(now).getUTCMinutes()>=4)return
+  if(ttAudience)await made(db,()=>db.prepare('DELETE FROM tt_login WHERE until<?').bind(now).run())
+ }
+ return {api,expire}
+})()
