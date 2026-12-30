@@ -784,7 +784,7 @@ async function ballot(request) {
   return item
 }
 export default {
-  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB)]) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
     if(path==='/insights'||path==='/insights/setup')return ownerReport(request,env.DB,path)
@@ -843,6 +843,8 @@ export default {
 
 // GET /presence reads the room. POST JSON {id:<browser UUIDv4>} renews a
 // 60-second seat. Counts only unless a POST explicitly sets voice:true.
+// Optional party is a 128-bit invitation in lowercase hex. Only a matching
+// participant receives their neighbor's artwork and current public bubble.
 // A voice frame also contains serverNow and up to five 18-second bubbles.
 // POST Accept: application/x-ndjson streams this shape at 0,10,20,30 seconds.
 // POST JSON or text/plain {id,leave:true} releases that seat and returns 204.
@@ -850,12 +852,27 @@ export default {
 // first Base64 digit gives each seat stable artwork, never inferred behavior.
 const presenceTable='CREATE TABLE IF NOT EXISTS tibo_presence (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)'
 const activeWindow=60000
+// One short-lived anonymous membership per seat. The invite itself stays
+// out of storage and responses. Leaving or sweeping a seat drops its link.
+const buddyTable=`CREATE TABLE IF NOT EXISTS tibo_buddy (
+ seat TEXT PRIMARY KEY REFERENCES tibo_presence(id) ON DELETE CASCADE,
+ party TEXT NOT NULL, joined INTEGER NOT NULL, seen INTEGER NOT NULL
+)`
+const buddyIndex='CREATE INDEX IF NOT EXISTS tibo_buddy_group ON tibo_buddy(party,joined)'
+function joinBuddy(db,{seat,group},now){
+ return db.prepare(`INSERT INTO tibo_buddy(seat,party,joined,seen)
+  SELECT id,?,?,seen FROM tibo_presence WHERE id=?
+  ON CONFLICT(seat) DO UPDATE SET party=excluded.party,seen=excluded.seen,
+   joined=CASE WHEN party<>excluded.party OR seen<=? THEN excluded.joined ELSE joined END
+  WHERE joined<=excluded.joined AND (party<>excluded.party OR seen<excluded.seen)`)
+  .bind(group,now,seat,now-activeWindow)
+}
 const seatTotals=`SELECT COUNT(*) AS online,
  COALESCE(SUM(substr(id,1,1) GLOB '[A-Z0-5]'),0) AS readers
  FROM tibo_presence WHERE seen>?`
 // Share a short-lived room total across all open player streams. The count
 // query runs only when the saved sample has aged out.
-async function roomCount(db,viewer){
+async function roomCount(db,viewer,party){
  const now=Date.now()
  return withSchema(db,()=>teaChat.sample(db,viewer,[
   db.prepare(`INSERT INTO tibo_time(k,v)
@@ -865,11 +882,11 @@ async function roomCount(db,viewer){
     ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
     .bind(now,now-activeWindow,now-4000),
   db.prepare("SELECT json_extract(v,'$.online') AS online,json_extract(v,'$.readers') AS readers FROM tibo_time WHERE k='room:count'")
- ]))
+ ],party))
 }
 // Reuse each heartbeat for the next three updates. A disconnected stream never
 // renews the visitor's presence and does not require another client poll.
-function roomStream(db,initial,h,viewer){
+function roomStream(db,initial,h,viewer,party){
  let timer,cancelled=false
  const encoder=new TextEncoder()
  const body=new ReadableStream({
@@ -881,7 +898,7 @@ function roomStream(db,initial,h,viewer){
     if(--left===0){controller.close();return}
     timer=setTimeout(async()=>{
      if(cancelled)return
-     try{send(await roomCount(db,viewer))}
+     try{send(await roomCount(db,viewer,party))}
      catch{if(!cancelled)controller.close()}
     },10000)
    }
@@ -901,7 +918,7 @@ async function presence(request,db){
  if(!db)return send(503,{error:'Unavailable'})
  const now=Date.now(), since=now-activeWindow
  try{
-  let hash=null,viewer=null
+  let hash=null,viewer=null,party=null
   if(post){
    const type=request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
    if(!['application/json','text/plain'].includes(type)||!request.body)return send(400,{error:'Expected browser ID'})
@@ -925,7 +942,10 @@ async function presence(request,db){
    if(body.activity!==undefined&&!['book','laptop'].includes(body.activity))
     return send(400,{error:'Invalid activity'})
    if(body.voice!==undefined&&typeof body.voice!=='boolean')return send(400,{error:'Invalid voice option'})
+   if(body.party!==undefined&&(typeof body.party!=='string'||!/^[0-9a-f]{32}$/.test(body.party)))
+    return send(400,{error:'Invalid invitation'})
    hash=await seatDigest(id)
+   if(body.party)party={group:await seatDigest('party:'+body.party),seat:hash}
    if(body.voice===true)viewer=hash
    if(leave){
     try{await db.prepare('DELETE FROM tibo_presence WHERE id=?').bind(hash).run()}
@@ -938,16 +958,18 @@ async function presence(request,db){
    if(hash)statements.push(db.prepare(`INSERT INTO tibo_presence(id,seen) VALUES(?,?)
     ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?`)
     .bind(hash,now,now-15000))
+   if(party)statements.push(joinBuddy(db,party,now))
    statements.push(db.prepare(seatTotals).bind(since))
-   return teaChat.sample(db,viewer,statements)
+   return teaChat.sample(db,viewer,statements,party)
   }
   let totals
   try{totals=await query()}catch(e){
    if(!String(e).includes('no such table'))throw e
    await db.prepare(presenceTable).run()
+   if(party)await db.batch([db.prepare(buddyTable),db.prepare(buddyIndex)])
    totals=await query()
   }
-  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h,viewer)
+  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h,viewer,party)
   return send(200,{...totals,windowSeconds:activeWindow/1000})
  }catch{return send(503,{error:'Presence temporarily unavailable'})}
 }
@@ -1001,11 +1023,34 @@ async function withVoiceTables(db,attempt){
 }
 // The room reads counts and current voices together on the existing heartbeat.
 // Never place viewer-specific fields or chat text into the shared count cache.
-async function sample(db,viewer,queries){
+// Resolve the first two live arrivals in the same snapshot as the room.
+// A third visitor sees the ordinary room. No lookup can return the caller.
+function neighbor(db,{seat,group},voice,now){
+ const sql=`WITH pair AS (
+   SELECT b.seat FROM tibo_buddy b JOIN tibo_presence p ON p.id=b.seat
+   WHERE b.party=? AND p.seen>? AND p.seen=b.seen
+   ORDER BY b.joined,b.rowid LIMIT 2
+  )
+  SELECT substr(q.seat,1,1) GLOB '[A-Z0-5]' AS book
+   ${voice?',(SELECT speaker FROM tibo_voice WHERE seat=q.seat AND at>?) AS speaker':''}
+  FROM pair q WHERE q.seat<>? AND EXISTS(SELECT 1 FROM pair WHERE seat=?)`
+ const since=now-activeWindow
+ return db.prepare(sql).bind(group,since,...(voice?[now-speakingFor]:[]),seat,seat)
+}
+async function sample(db,viewer,queries,party){
+ function unpack(results,speech){
+  const totals=results[queries.length-1].results[0]
+  if(!party)return totals
+  const peer=results[queries.length].results[0]
+  const buddy=peer&&totals.online>=2?{book:!!peer.book}:null
+  if(buddy&&peer.speaker&&speech?.some(m=>m.speaker===peer.speaker&&!m.mine))buddy.speaker=peer.speaker
+  return {...totals,buddy}
+ }
  if(viewer){
   const serverNow=Date.now()
   try{
    const results=await withVoiceTables(db,()=>db.batch([...queries,
+    ...(party?[neighbor(db,party,true,serverNow)]:[]),
     db.prepare(`SELECT c.id,c.name,c.text,c.at,v.speaker,v.seat=? AS mine
      FROM tibo_voice v JOIN tibo_chat c ON c.id=v.message
      JOIN tibo_presence p ON p.id=v.seat
@@ -1013,13 +1058,13 @@ async function sample(db,viewer,queries){
      .bind(viewer,serverNow-speakingFor,serverNow-activeWindow)
    ]))
    const speech=results.at(-1).results.map(m=>({...m,mine:!!m.mine}))
-   return {...results.at(-2).results[0],serverNow,speech}
+   return {...unpack(results,speech),serverNow,speech}
   }catch{
    // A failed D1 batch rolls back the heartbeat too. Retry counts alone.
-   return {...await sample(db,null,queries),serverNow,speech:[]}
+   return {...await sample(db,null,queries,party),serverNow,speech:[]}
   }
  }
- return (await db.batch(queries)).at(-1).results[0]
+ return unpack(await db.batch(party?[...queries,neighbor(db,party,false,Date.now())]:queries))
 }
 async function announce(db,id,message){
  try{
@@ -1150,7 +1195,7 @@ return {fetch:chat,sweep:sweepChat,sample}
 // Analytics is write-only over HTTP. The private D1 report returns aggregates.
 // A 12-bit Pacific-day tally bucket collides by design. No account, chat,
 // presence or voting identifiers are used. -1 denotes an unavailable bucket.
-const usageKeys=new Set('active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
+const usageKeys=new Set('log_open invite_copy share_x card_save card_share work_done try_chime from_newtab newtab_start from_invite invite_start from_card card_start from_morning morning_start from_evening evening_start active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
 const usageHour=3600000, usageLimit=16384
 const pacificDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'})
 const usageTable=`CREATE TABLE IF NOT EXISTS tibo_usage_hour (
@@ -1277,6 +1322,98 @@ async function ownerReport(request,db,path){
   const q='SELECT day,hour,section,counts,users FROM tibo_usage_report ORDER BY day DESC,hour,section'
   const {results}=await db.prepare(q).all()
   const rows=JSON.stringify(results).replaceAll('<','\\u003c')
-  return send(200,template.replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
+  const prepared=template.replace('const metricLabels={','const metricLabels={'+"\"log_open\": \"Focus log opens\", \"invite_copy\": \"Copy invite taps\", \"share_x\": \"X drafts opened\", \"card_save\": \"PNG taps\", \"card_share\": \"Share sheet taps\", \"work_done\": \"Work timers completed\", \"try_chime\": \"Chime previews\", \"from_newtab\": \"New tab visits\", \"newtab_start\": \"New tab work starts\", \"from_invite\": \"Invite visits\", \"invite_start\": \"Invite work starts\", \"from_card\": \"Shared card visits\", \"card_start\": \"Shared card work starts\", \"from_morning\": \"Morning X visits\", \"morning_start\": \"Morning X work starts\", \"from_evening\": \"Evening X visits\", \"evening_start\": \"Evening X work starts\",")
+  const report=await teaBriefReport(prepared,db,results)
+  return send(200,report.replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
  }catch{return send(503,shell('<h1>Report unavailable</h1><p>Reload in a moment.</p>'))}
 }
+
+// Briefs are visible inside the existing owner report only. No publishing
+// credentials, public endpoint, tracker identifiers or automatic X requests.
+const briefClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hourCycle:'h23',hour:'2-digit',minute:'2-digit'})
+function teaBriefText(day,slot,counts){
+ const pick=options=>options[Math.floor(Date.parse(day+'T12:00:00Z')/86400000)%options.length]
+ const when=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'America/Los_Angeles'}).format(new Date(day+'T12:00:00Z'))
+ const url='https://sidiment.github.io/Tibo-Clock/?via='+slot+'&min=25#tea'
+ if(slot==='morning')return pick([
+  'Good morning, builders ☕ What are you shipping today? Grab a seat for 25 minutes at Tibo Time.',
+  'One small fix before the inbox takes over? Join the morning crew for 25 minutes at Tibo Time.',
+  'Pick a task, pour some tea, press Start. The Tibo Time study room is open for a 25-minute sprint.',
+  'Morning roll call at Tibo Time 🍵 Bring one stubborn bug and sit with us for 25 minutes.',
+  'What would you love to finish before lunch? Take a seat at Tibo Time and give it 25 minutes.',
+  'Headphones on. One tab. One tiny goal. Spend the first 25 minutes of your day with us at Tibo Time.',
+  'A quiet desk and a little lo-fi. Who’s up for a 25-minute focus session at Tibo Time?'
+ ])+'\n\n'+url
+ const n=k=>Number.isSafeInteger(counts?.[k])&&counts[k]>0?counts[k]:0
+ const minutes=Math.floor(n('timer_s')/60),views=n('page_open'),done=n('work_done')
+ const time=(minutes>=60?Math.floor(minutes/60)+'h ':'')+(minutes%60?minutes%60+'m':'')
+ const lines=[]
+ if(views)lines.push(views.toLocaleString('en-US')+' room visit'+(views===1?'':'s'))
+ if(minutes)lines.push(time.trim()+' on focus timers')
+ if(done)lines.push(done.toLocaleString('en-US')+' completed session'+(done===1?'':'s'))
+ if(!lines.length)return ''
+ return 'Tibo Time · '+when+' so far (PT)\n'+lines.join(' · ')+'\n\n'+pick([
+  'What did you ship today?', 'See you at the next desk tomorrow ☕', 'Thanks for sharing the room today.',
+  'One last sprint before calling it a day?', 'What finally clicked for you today?',
+  'Bring a friend for the next session 🍵', 'Time to save your work and stretch.'
+ ])+'\n'+url
+}
+function briefKey(day,slot){return 'tea:brief:v1:'+day+':'+slot}
+async function runTeaDaily(event,env){
+ const at=event?.scheduledTime
+ if(!env?.DB||!Number.isSafeInteger(at))return
+ const clock=briefClock.format(at),slot=clock==='08:00'?'morning':clock==='19:00'?'evening':''
+ if(!slot)return
+ const db=env.DB,day=pacificDate.format(at)
+ let counts={}
+ if(slot==='evening'){
+  // Sum complete local hours collected before the evening cutoff.
+  counts=await db.prepare(`SELECT SUM(json_extract(counts,'$.page_open')) AS page_open,
+   SUM(json_extract(counts,'$.timer_s')) AS timer_s,SUM(json_extract(counts,'$.work_done')) AS work_done
+   FROM tibo_usage_hour WHERE day=? AND section='tea' AND hour<?`).bind(day,Math.floor(at/3600000)).first()
+ }
+ const text=teaBriefText(day,slot,counts)
+ if(!text)return
+ const cutoff=pacificDate.format(at-8*86400000)
+ await db.batch([
+  db.prepare('INSERT OR IGNORE INTO tibo_time(k,v) VALUES(?,?)').bind(briefKey(day,slot),text),
+  db.prepare("DELETE FROM tibo_time WHERE k>=? AND k<?").bind('tea:brief:v1:','tea:brief:v1:'+cutoff)
+ ])
+}
+async function teaBriefReport(template,db,results){
+ if(!template.includes('<div id="tiles">'))return template
+ try{
+  const now=Date.now(),day=pacificDate.format(now)
+  const row=results.find(x=>x.day===day&&x.section==='tea'&&Number(x.hour)===-1)
+  const counts=row?JSON.parse(row.counts):{}
+  const html=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+  const sections=await Promise.all(['morning','evening'].map(async slot=>{
+   const saved=await read(db,briefKey(day,slot))
+   const text=saved||teaBriefText(day,slot,counts),am=slot==='morning'
+   const heading=am?'Morning · 8 AM':'Evening · 7 PM'
+   const label=saved?'Saved draft':am?'Preview':'Live preview'
+   return '<div style="flex:1 1 300px;min-width:0"><h2 style="font-size:16px">'+heading+'</h2>'+
+    (text?'<p style="margin:4px 0 10px">'+label+'</p><textarea aria-label="'+slot+' draft" id="brief-'+slot+'" maxlength="280" style="display:block;resize:vertical;background:var(--paper);width:100%;border:1px solid var(--line);border-radius:10px;padding:12px;font:14px/1.45 system-ui" rows="7">'+html(text)+'</textarea>'+
+    '<div class="line" style="margin-top:10px"><button class="solid" data-brief="'+slot+'">Open in X ↗</button><button class="outline" data-copybrief="'+slot+'">Copy</button></div>':'<p style="margin-top:10px">Waiting for Tea Time activity from today.</p>')+'</div>'
+  }))
+  const block='<details class="card" id="drafts" style="margin-bottom:16px;padding:15px 19px"><summary style="font-weight:650;cursor:pointer">X drafts · '+day+' PT</summary><div style="display:flex;gap:20px;flex-wrap:wrap;margin:15px 0">'+sections.join('')+'</div><p>Private drafts only. Tea Time totals include reporting browsers through the indicated time. Visits count page opens. Overlapping timers may count separately. Edits last until refresh. Review and post in X.</p></details>'
+  const controls=`<script>
+  (()=>{
+   const panel=document.getElementById('drafts')
+   if(location.hash==='#drafts')panel.open=true
+   for(const b of panel.querySelectorAll('[data-brief],[data-copybrief]'))b.onclick=async()=>{
+    const field=document.getElementById('brief-'+(b.dataset.brief||b.dataset.copybrief))
+    const text=field.value.trim()
+    if(!text){field.focus();return}
+    if(b.dataset.brief){window.open('https://x.com/intent/tweet?text='+encodeURIComponent(text),'_blank','noopener,noreferrer');return}
+    try{await navigator.clipboard.writeText(text);b.textContent='Copied';setTimeout(()=>{b.textContent='Copy'},2000)}
+    catch{field.focus();field.select();b.textContent='Select & copy'}
+   }
+  })()
+  </script>`
+  return template.replace('<div id="tiles">',()=>block+'<div id="tiles">')
+   .replace("$('current').hidden=archive","$('drafts').hidden=section!=='tea';$('current').hidden=archive")
+   .replace('</body>',()=>controls+'</body>')
+ }catch{return template}
+}
+

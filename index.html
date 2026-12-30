@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=25">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=27">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -47,6 +47,9 @@
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
+<button id="inviteSeat" type="button" aria-label="Invite a friend to sit next to you" title="Invite a friend · Copy link">
+<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
+</button>
 <button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
@@ -57,7 +60,10 @@
  <span id="occupancy"></span>
  <button id="scenery" type="button" aria-label="Show classroom background" aria-pressed="false" title="Show classroom background"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m3 18 5-5 3 3 5-6 5 6"/></svg><span>Background</span></button>
  <button id="dayNight" aria-label="Light mode" title="Light mode" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg></button>
- <button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
+ <button id="focusInviteSeat" type="button" aria-label="Invite a friend to sit next to you" title="Invite a friend · Copy link">
+<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
+</button>
+<button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
@@ -156,6 +162,10 @@
  </div>
  <button id="focusEstimate" type="button" title="Switch reset window"><span id="focusWindow">5h</span><span id="focusReset"></span></button>
 </div>
+<button type="button" id="dailyEntry" aria-label="Daily focus and invitations" aria-haspopup="dialog" aria-controls="dailyDialog" title="Daily focus and invitations">
+ <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 16V9m5 7V4m5 12v-5m5 5V6" stroke-width="2.6"/></svg>
+ <span id="dailyLabel">Today · 0m</span>
+</button>
 <button type="button" id="startFocus" aria-pressed="false" title="Focus mode" aria-controls="focusBoard">
  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg>
@@ -209,7 +219,7 @@
 </aside>
 <section id="studyZone" role="img" aria-label="Study room · Connecting" hidden>
  <div class="wallWrap"><div><canvas id="studyWall" width="344" height="60" aria-hidden="true"></canvas></div></div><div class="wallGap"></div>
- <div id="studyFloor" aria-hidden="true"><span id="youTag" hidden>YOU</span></div>
+ <div id="studyFloor" aria-hidden="true"><span id="youTag" hidden>YOU</span><span id="friendTag" hidden>FRIEND</span></div>
 </section>
 <section id="poll" aria-labelledby="voteTitle" hidden></section>
 <div class="study-nav"><a href="#tea" id="roomLink">Tea Time</a><button type="button" aria-controls="stream" id="feedButton" hidden>Tibo’s latest posts</button></div>
@@ -219,7 +229,26 @@
 <div id="list" aria-live="polite"></div><button hidden id="more">Show more</button></section>
 <p id="aboutTibo"><strong>Tibo Time</strong> tracks Codex reset announcements from <a href="https://x.com/thsottiaux" target="_blank" rel="noopener noreferrer">Tibo on X</a>. Reset times are estimates and can vary by account. Between resets, join <a href="#tea">Tea Time</a> for a Pomodoro timer, lo-fi music and a shared pixel study room.</p>
 </main>
-<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
+<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks, referral counts and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
+<dialog id="dailyDialog" aria-labelledby="dailyHeading">
+ <div class="dailyHead"><h2 id="dailyHeading">Today’s focus</h2><button id="dailyClose" aria-label="Close focus log" type="button" autofocus><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M5 15 15 5"/></svg></button></div>
+ <canvas id="dailyArt" width="1200" height="675" role="img" aria-label="Tea Time invitation"></canvas>
+ <div class="dailyTotal"><strong>Last 7 days</strong><span id="dailySum"></span></div>
+ <div id="dailyWeek" role="list" aria-label="Focus time by day"></div>
+ <div class="dailyShare">
+  <button id="dailyCopy" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 14a5 5 0 0 0 0-7l-.5-.5m-3 3A5 5 0 0 0 10 17l.5.5M7 11l-3 3a5 5 0 0 0 7 7l4-4m2-4 3-3a5 5 0 0 0-7-7L9 7"/></svg>Copy invite</button>
+  <a id="dailyPost" rel="noopener noreferrer" target="_blank" referrerpolicy="no-referrer">Post on X ↗</a>
+  <button id="dailySave" type="button" aria-label="Save card as PNG" title="Save card as PNG"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg>Save PNG</button>
+  <button id="dailyNative" type="button" hidden aria-label="Share card" title="Share card"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V2m-5 5 5-5 5 5M6 10H4v11h16V10h-2"/></svg></button>
+ </div>
+ <p id="inviteNote" role="status"></p>
+ <input id="inviteFallback" type="text" readonly hidden aria-label="Invitation link">
+ <details><summary id="dailyStorage">On this browser only</summary>
+  <p>Only the running work timer counts. Pauses and breaks are excluded. Finish a work timer to earn a session. One minute each local day keeps your streak going. Overlapping time counts once.</p>
+  <p>Your last seven days and streak stay in this browser. Clearing site data removes them. Copy invite creates a link with a temporary pairing code and timer length. Share that link privately.</p>
+  <p>Post on X and Share card include a public room link and your focus total, without your pairing code or chat. The card shows the total when opened.</p>
+ </details>
+</dialog>
 <dialog id="durationDialog" aria-labelledby="durationTitle">
  <form id="durationForm" method="dialog">
   <h2 id="durationTitle">Work duration</h2>
@@ -232,5 +261,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=26"></script>
+<script type="module" src="app.mjs?v=28"></script>
 </body></html>

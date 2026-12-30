@@ -304,6 +304,59 @@ async function requestFeed(path,opts={}){
  return body
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
+// A private invitation is a random room code, never a browser or chat ID.
+// Keep it in this tab only. Fragments are not sent to the static host.
+let teaInviteMinutes=25,teaParty='',teaPartyChanged
+const teaPartyKey='tibo-time.invite.v1'
+function teaSetParty(code){
+ if(!code||code===teaParty)return
+ teaParty=code
+ try{sessionStorage.setItem(teaPartyKey,JSON.stringify({code,at:Date.now()}))}catch{}
+ teaPartyChanged?.()
+}
+function teaPairLink(minutes){
+ if(!teaParty){
+  const bytes=crypto.getRandomValues(new Uint8Array(16))
+  teaSetParty(Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join(''))
+ }
+ const m=Number.isInteger(minutes)&&minutes>0&&minutes<=180?minutes:25
+ return 'https://sidiment.github.io/Tibo-Clock/?via=invite&min='+m+'#tea-'+teaParty
+}
+function teaTakeInvite(){
+ function take(){
+  const code=/^#tea-([a-f0-9]{32})$/.exec(location.hash)
+  if(!code)return false
+  const incoming=new URLSearchParams(location.search).get('via')==='invite'
+  try{history.replaceState(history.state,'',location.pathname+location.search+'#tea')}catch{}
+  if(incoming)teaSetParty(code[1])
+  return incoming
+ }
+ if(!take()){
+  try{
+   const saved=JSON.parse(sessionStorage.getItem(teaPartyKey))
+   if(typeof saved?.code==='string'&&/^[a-f0-9]{32}$/.test(saved.code)&&saved.at<=Date.now()&&Date.now()-saved.at<4*3600000)teaParty=saved.code
+   else sessionStorage.removeItem(teaPartyKey)
+  }catch{}
+ }
+ window.addEventListener('hashchange',take)
+ async function copy(){
+  const url=teaPairLink(teaInviteMinutes)
+  if(!document.body.classList.contains('in-cafe'))location.hash='tea'
+  try{
+   await navigator.clipboard.writeText(url)
+   toast('Invite copied. Send it to one friend to sit together.')
+  }catch{
+   dialog('Sit next to me','<p>Send this link to one friend. Stay in Tea Time to sit together.</p><input id="seatLink" type="text" readonly aria-label="Invitation link">')
+   const input=$('seatLink')
+   input.value=url;input.focus();input.select()
+  }
+ }
+ for(const id of ['inviteSeat','focusInviteSeat']){
+  const button=$(id)
+  if(button)button.onclick=copy
+ }
+}
+
 // Older room bookmarks now use the same single-screen study room.
 const legacyRoom=['#chalk','#pixel','#type'].includes(location.hash)
 if(legacyRoom)history.replaceState(null,'',location.pathname+location.search+'#tea')
@@ -350,9 +403,444 @@ const roomSpeech=(()=>{
  }
 })()
 
+// Tibo Time · on-device work log. No accounts, networking or message data.
+// Load before app.mjs. Call step(mode,deadline,now) when the timer changes
+// and at refresh, using the original click time when starting or resuming.
+;(() => {
+  'use strict'
+  const root = globalThis
+  const prefix = 'tibo-time.focus.v1.'
+  const carry = prefix + 'streak'
+  const minute = 60000
+  const max = 180 * minute
+  const pad = n => String(n).padStart(2, '0')
+  const day = d => d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate())
+  // Calendar arithmetic, never multiples of 24 hours. Use the viewer's local day.
+  const midnight = (d, offset=0) => new Date(d.getFullYear(),d.getMonth(),d.getDate()+offset)
+  const valid = n => Number.isSafeInteger(n) && n >= 0 && n < 8640000000000000
+  let db, run, retained = new Map()
+  try { db = root.localStorage; void db.length } catch { db = null }
+
+  // Each timer leg owns a distinct key. Concurrent tabs never overwrite each
+  // other's progress. A leg token isn't shared between sessions or transmitted.
+  function token(){
+    try { return root.crypto.randomUUID() }
+    catch { return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2) }
+  }
+  function write(key, value){
+    const raw = JSON.stringify(value)
+    retained.set(key,raw)
+    if (db) try { db.setItem(key,raw) } catch { db = null }
+  }
+  function discard(key){
+    retained.delete(key)
+    if (db) try { db.removeItem(key) } catch { db = null }
+  }
+  function entries(){
+    if (db) try {
+      const list = new Map()
+      for (let i=db.length-1; i>=0; --i) {
+        const key = db.key(i)
+        if (key?.startsWith(prefix)) list.set(key,db.getItem(key))
+      }
+      retained = list
+    } catch { db = null }
+    return retained
+  }
+
+  // Store only observed progress. A reload never resumes a discarded clock
+  // or grants its remaining time. A delayed background tick stops at zero.
+  function advance(now,preview){
+    if (!run) return
+    const end = Math.min(now,run.deadline)
+    if (end <= run.last) return
+    let t = run.last
+    while (t < end) {
+      const d = new Date(t), start = Math.max(run.start,+midnight(d))
+      const to = Math.min(end,+midnight(d,1))
+      if (!(t < to)) break
+      const key = prefix+day(d)+'.'+run.id
+      const value = [start,to,to===run.deadline ? run.start : null]
+      if (preview) preview.set(key,JSON.stringify(value))
+      else write(key,value)
+      t = to
+    }
+    if (preview) return
+    run.last = end
+    if (end === run.deadline) run = null
+  }
+  function step(mode, deadline, now=Date.now()){
+    if (!valid(now)) return
+    advance(now)
+    if (mode !== 'work' || !valid(deadline) || deadline <= now || deadline-now > max) run = null
+    else if (deadline !== run?.deadline) run = {id:token(),start:now,last:now,deadline}
+  }
+
+  function read(now=Date.now()){
+    if (!valid(now)) now = Date.now()
+    // The display may refresh just after the timer. Project that fraction
+    // without an extra write. Timer ticks, expiry and pagehide still commit.
+    const preview = run && now > run.last && now-run.last < 1000 && now < run.deadline
+      ? new Map(entries()) : null
+    advance(now,preview)
+    const today = new Date(now)
+    const first = day(midnight(today,-6)), before = day(midnight(today,-7))
+    const byDay = new Map(), old = []
+    let anchor = '', prior = 0
+    for (const [key,raw] of preview || entries()){
+      let value
+      try { value = JSON.parse(raw) } catch { continue }
+      if (!Array.isArray(value) || value.length !== 3) continue
+      if (key === carry) {
+        if (typeof value[0] === 'string' && value[0] <= before && valid(value[1])) {
+          anchor = value[0]; prior = value[1]
+        }
+        continue
+      }
+      const date = key.slice(prefix.length,prefix.length+10)
+      const [a,b,finished] = value
+      if (!/^\d{4}-\d\d-\d\d$/.test(date) || !valid(a) || !valid(b) ||
+          b <= a || b-a > max || (finished !== null && (!valid(finished) || finished > a || b-finished > max))) continue
+      if (date < first) old.push(key)
+      if (date <= anchor || date > day(today)) continue
+      if (!byDay.has(date)) byDay.set(date,[])
+      byDay.get(date).push(value)
+    }
+
+    // Union overlapping intervals. Credit only non-overlapping completions,
+    // earliest finish first. Finishing at midnight belongs to the day worked.
+    const sums = new Map()
+    let lastFinish = 0
+    for (const date of [...byDay.keys()].sort()){
+      let ms=0, sessions=0, last=0
+      const list = byDay.get(date)
+      for (const [a,b] of list.sort((x,y)=>x[0]-y[0])){
+        ms += Math.max(0,b-Math.max(last,a))
+        last = Math.max(last,b)
+      }
+      for (const [,b,start] of list.sort((x,y)=>x[1]-y[1])){
+        if (start !== null && start >= lastFinish) { sessions++; lastFinish = b }
+      }
+      sums.set(date,{date,ms,sessions})
+    }
+
+    // Keep seven local dates, replacing older detail with one streak count.
+    // Commit the count first. A retry after interruption cannot count it twice.
+    let streak=0
+    for (let i=-7; ; --i) {
+      const date = day(midnight(today,i))
+      if (date === anchor) { streak+=prior; break }
+      if (!(sums.get(date)?.ms >= minute)) break
+      streak++
+    }
+    if (old.length || (anchor && anchor !== before)) {
+      if (streak) write(carry,[before,streak,null])
+      else discard(carry)
+      old.forEach(discard)
+    }
+    const days = Array.from({length:7},(_,i)=>{
+      const date = day(midnight(today,i-6))
+      const item = sums.get(date) || {date,ms:0,sessions:0}
+      if (item.ms >= minute) streak++
+      else if (i !== 6) streak=0 // Yesterday's streak survives until today's end.
+      return item
+    })
+    return {todayMs:days[6].ms,sessions:days[6].sessions,streak,days,saved:!!db}
+  }
+  root.addEventListener?.('pagehide',()=>advance(Date.now()))
+  root.TiboLog = Object.freeze({step,read})
+})()
+
+/* Tea Time • a portable, entirely local focus card. No image fetches, no cross-origin pixels. */
+;(() => {
+  'use strict'
+  const ink = '#342035', cream = '#fff4d2', gold = '#ffe298', chalk = '#bad5c7'
+  const sans = 'system-ui, -apple-system, "Segoe UI", sans-serif'
+  const mono = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace'
+  // A small display face for the numbers on the board. Units sit on the baseline.
+  const glyph = {
+    '0':['0111110','1111111','1100011','1100011','1100011','1100011','1100011','1111111','0111110'],
+    '1':['00110','01110','11110','00110','00110','00110','00110','11111','11111'],
+    '2':['0111110','1111111','1100011','0000111','0001110','0011100','0111000','1111111','1111111'],
+    '3':['1111110','1111111','0000011','0011110','0011110','0000011','0000011','1111111','1111110'],
+    '4':['0000110','0001110','0011110','0110110','1100110','1111111','1111111','0000110','0000110'],
+    '5':['1111111','1111111','1100000','1111110','1111111','0000011','1100011','1111111','0111110'],
+    '6':['0011110','0111110','1100000','1111110','1111111','1100011','1100011','1111111','0111110'],
+    '7':['1111111','1111111','0000011','0000110','0001100','0011000','0011000','0011000','0011000'],
+    '8':['0111110','1111111','1100011','0111110','0111110','1100011','1100011','1111111','0111110'],
+    '9':['0111110','1111111','1100011','1100011','1111111','0111111','0000011','0111110','0111100'],
+    h:['110000','110000','110000','111110','111111','110011','110011','110011','110011'],
+    m:['11011010','11111111','11011011','11011011','11011011','11011011'],
+    s:['011111','110000','111110','011111','000011','111110']
+  }
+  const floorNumber = value => Number.isFinite(+value) ? Math.max(0,Math.floor(+value)) : 0
+  function elapsed(ms){
+    const seconds = Math.floor(ms/1000), minutes = Math.floor(seconds/60)
+    if (seconds<60) return seconds+'s'
+    const h = Math.floor(minutes/60), m = minutes%60
+    return [h?h+'h':'',m?m+'m':''].filter(Boolean).join(' ')
+  }
+  function drawTiboCard(canvas,stats={}){
+    canvas.width = 1200
+    canvas.height = 675
+    const ctx = canvas.getContext('2d')
+    if (!ctx) throw new Error('Canvas is unavailable')
+    const ms = floorNumber(stats.todayMs), sessions = floorNumber(stats.sessions), streak = floorNumber(stats.streak)
+    const invite = ms<1000
+    const date = String(stats.dateLabel||new Date().toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}))
+    const host = String(stats.host||'sidiment.github.io/Tibo-Clock/').replace(/^https?:\/\//i,'').replace(/[?#].*$/,'')
+    const r = (x,y,w,h,c) => {ctx.fillStyle=c;ctx.fillRect(x,y,w,h)}
+    const text = (s,x,y,font,c,max=1080,align='center') => {
+      ctx.fillStyle=c; ctx.font=font; ctx.textAlign=align; ctx.textBaseline='alphabetic'
+      ctx.fillText(s,x,y,max)
+      return Math.min(ctx.measureText(s).width,max)
+    }
+    const pixel = (x,y,scale=4) => (i,j,w,h,c) => r(x+i*scale,y+j*scale,w*scale,h*scale,c)
+    const twinkle = (x,y,s,c) => {
+      const b=pixel(x-3*s,y-3*s,s)
+      b(3,0,1,7,c); b(0,3,7,1,c); b(2,2,3,3,c)
+    }
+
+    // Deep green slate and a very light dusting of dry chalk.
+    const gradient = ctx.createRadialGradient(600,260,15,600,265,725)
+    gradient.addColorStop(0,'#285748');gradient.addColorStop(1,'#173731')
+    r(0,0,1200,675,'#152d2b'); r(0,0,1200,396,gradient)
+    let seed=45
+    const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)
+    for(let i=0;i<2550;i++)r(Math.floor(random()*1200),Math.floor(random()*395),1+(i%3),1,i%2?'#f7f2c716':'#123b330d')
+    // Tea mug, yellow tag and steam, drawn in the same grid as the room.
+    const mug = pixel(52,25,3)
+    mug(4,0,1,2,chalk);mug(3,2,1,2,chalk);mug(9,1,1,2,chalk);mug(8,3,1,1,chalk)
+    mug(0,5,13,6,cream);mug(1,11,11,2,cream);mug(3,13,7,1,cream)
+    mug(13,6,2,1,cream);mug(15,7,1,3,cream);mug(13,10,2,1,cream)
+    mug(1,6,11,1,'#bb7547');mug(8,6,1,3,'#ac673c');mug(7,9,3,3,'#e19842')
+    mug(0,15,13,1,gold)
+    const crossed=text('Tibo Time',119,68,'italic 31px Georgia,serif',chalk,165,'left')
+    ctx.beginPath();ctx.moveTo(116,60);ctx.lineTo(122+crossed,53);ctx.strokeStyle=gold;ctx.lineWidth=3;ctx.stroke()
+    text('Tea Time',138+crossed,68,'bold 35px '+sans,cream,210,'left')
+    text(date,1148,65,'500 25px '+mono,chalk,480,'right')
+
+    // Chalk stars frame the total, keeping the number and its unit a single group.
+    twinkle(143,201,5,'#ecce81');twinkle(187,166,2,'#ebdfb0')
+    twinkle(1061,232,4,'#e7d8a8');twinkle(1016,269,2,'#b6c69e')
+    twinkle(241,285,2,'#9fbea4');twinkle(941,118,2,'#c5cba0')
+    const label = invite?'O P E N   I N V I T A T I O N':'T O D A Y ’ S   F O C U S'
+    text(label,600,120,'bold 23px '+sans,'#c4dfcd',510)
+    let subtitle
+    if (invite) {
+      text('Study with me',600,257,'italic bold 112px Georgia,serif',cream,770)
+      subtitle='Pull up a chair in Tea Time.'
+    } else {
+      const run=[]
+      let width=0
+      for(const ch of elapsed(ms)){
+        if(ch===' '){width+=29;continue}
+        const shape=glyph[ch],u=/\d/.test(ch)?15:9
+        run.push({shape,u,x:width})
+        width+=shape[0].length*u+16
+      }
+      width-=16
+      const scale=Math.min(1,753/width)
+      for(const {shape,u,x} of run)for(let j=0;j<shape.length;j++)for(let i=0;i<shape[j].length;i++){
+        if(shape[j][i]==='0')continue
+        const x0=Math.round(600+(x+i*u-width/2)*scale),x1=Math.round(600+(x+(i+1)*u-width/2)*scale)
+        const y0=Math.round(282-(shape.length-j)*u*scale),y1=Math.round(282-(shape.length-j-1)*u*scale)
+        r(x0,y0,x1-x0,y1-y0,u===15?cream:gold)
+      }
+      subtitle=[sessions?sessions+(sessions===1?' session':' sessions'):'',streak?streak+'-day streak':''].filter(Boolean).join('    ·    ')||'In the zone'
+    }
+    text(subtitle,600,338,'600 34px '+sans,cream,850)
+
+    // Wood chalk rail and shaded floor.
+    const floor=ctx.createLinearGradient(0,410,0,675)
+    floor.addColorStop(0,'#2f5143');floor.addColorStop(1,'#142d29')
+    r(0,395,1200,280,floor)
+    r(0,390,1200,25,'#172c29');r(0,393,1200,15,'#82503c')
+    r(0,393,1200,5,'#eab16c');r(0,398,1200,5,'#b37448')
+    r(0,407,1200,3,'#532f2e');r(0,415,1200,7,'#12362e66')
+    for(let i=0;i<8;i++)r(45+152*i,399,22+Math.floor(random()*72),2,'#f5a95885')
+    r(72,369,78,21,'#1a2926');r(72,370,78,10,'#d1824c');r(77,367,68,5,'#f6c373')
+    r(168,382,34,8,'#fff7dc');r(211,382,26,8,'#f5b486')
+    r(1062,382,36,8,'#a6dbc2');r(1106,382,25,8,'#fff9df')
+    for(let i=0;i<4;i++){
+      const y=455+44*i
+      r(0,y,1200,3,'#0d282634');r(0,y+3,1200,2,'#d8ffe408')
+      for(let j=-1;j<4;j++)r(364*j+189*(i%2)+29,y+5,3,39,'#0d28262e')
+    }
+    // Render the room’s own 48x44 art on an integer grid. The surrounding
+    // desks are decoration, not a claimed count of online members.
+    const you=stats.avatar
+    const others=[24,37,50,63,154]
+    const activity=['laptop','book','laptop','empty','book']
+    for(let i=0;i<5;i++){
+      const center=i===2&&you
+      ctx.save()
+      ctx.translate(48+228*i,428)
+      ctx.scale(4,4)
+      drawMate(ctx,0,0,center?you.seed:others[i],center?you.activity:activity[i],0)
+      ctx.restore()
+    }
+    const tag=pixel(561,369,3)
+    tag(1,0,24,14,ink);tag(0,1,26,12,ink);tag(9,14,8,1,ink);tag(10,15,6,1,ink)
+    tag(11,16,4,1,ink);tag(12,17,2,1,ink)
+    tag(2,1,22,12,gold);tag(1,2,24,10,gold);tag(10,13,6,1,gold);tag(11,14,4,1,gold);tag(12,15,2,1,gold)
+    text('YOU',600,398,'bold 24px '+mono,ink,62)
+    const footer=invite?host:'Join me   →   '+host
+    text(footer,600,651,'500 26px '+mono,cream,1090)
+    return canvas
+  }
+  globalThis.drawTiboCard=drawTiboCard
+})()
+
+let teaAvatar
+function teaRememberSeat(layout){
+ const activity=layout.seats[layout.you]
+ if(activity==='book'||activity==='laptop')teaAvatar={seed:37+layout.you*13,activity}
+}
+// Only approved referrers and a valid whole number of minutes are read.
+// Never copy the page query string, seat, chat text, account or local log into a link.
+function teaArrivalSource(search) {
+ if(!search||typeof URLSearchParams!=='function')return {via:'',minutes:null}
+ const params=new URLSearchParams(search)
+ const via=params.get('via'), m=params.get('min')
+ const minutes=/^[1-9]\d{0,2}$/.test(m)&&Number(m)<=180?Number(m):null
+ return {via:['invite','newtab','morning','evening','card'].includes(via)?via:'', minutes:['invite','morning','evening','card'].includes(via)?minutes:null}
+}
+function teaShortTime(ms){
+ const sec=Math.floor(ms/1000),min=Math.floor(sec/60)
+ if(!min)return sec?sec+'s':'0m'
+ if(min<60)return min+'m'
+ return Math.floor(min/60)+'h'+(min%60?' '+min%60+'m':'')
+}
+function teaInvitation(base,minutes,ms){
+ const url=new URL(base)
+ url.search='';url.hash='tea'
+ url.searchParams.set('via','card')
+ url.searchParams.set('min',String(minutes))
+ const line=(ms>=1000?'I focused for '+teaShortTime(ms)+' on Tibo Time today. ':'Tea Time at Tibo Time. ')+'Join me for a '+minutes+'-minute focus session. 🍵'
+ const post=new URL('https://x.com/intent/tweet')
+ post.searchParams.set('text',line)
+ post.searchParams.set('url',url.href)
+ return {link:url.href,post:post.href,line}
+}
+function mountDaily(){
+ const log=globalThis.TiboLog, dialog=document.getElementById('dailyDialog')
+ if(!dialog?.showModal||!dialog.addEventListener||!log)return
+ const by=id=>document.getElementById(id)
+ const button=by('dailyEntry'),canvas=by('dailyArt'),hint=by('inviteNote'),fallback=by('inviteFallback')
+ const entry="https://sidiment.github.io/Tibo-Clock/"
+ let minutes=25,running=false,finished=false,record,invite,png,revision=0
+ let lastRead=0,baseTime=0
+ const short=teaShortTime
+ const note=()=> 'Post on X opens a draft. Save the PNG to attach your card.'
+ function label(now=Date.now(),force=false){
+  if(force||!lastRead||now-lastRead>=15000||now<lastRead){
+   const result=log.read(now)
+   baseTime=result.todayMs;lastRead=now
+  }
+  const elapsed=baseTime+(running?Math.max(0,now-lastRead):0)
+  const text=finished?'Share card':'Today · '+short(elapsed)
+  const title=(finished?'Share today’s focus card':'View today’s focus')+' · '+short(elapsed)
+  if(button.title!==title){button.title=title;button.setAttribute('aria-label',title)}
+  if(by('dailyLabel').textContent!==text)by('dailyLabel').textContent=text
+  button.classList.toggle('ready',finished)
+ }
+ function draw(){
+  const thisDraw=++revision
+  record=log.read()
+  const {sessions,streak,todayMs,days,saved}=record
+  const today=days.at(-1).date
+  const dateLabel=new Date(today+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})
+  globalThis.drawTiboCard(canvas,{todayMs,sessions,streak,dateLabel,avatar:teaAvatar,host:entry.replace(/^https:\/\//,'')})
+  canvas.setAttribute('aria-label',short(todayMs)+' focused today, '+sessions+' completed sessions, '+streak+' day streak')
+  by('dailySum').textContent=short(days.reduce((s,d)=>s+d.ms,0))+' focused'
+  by('dailyStorage').textContent=saved?'Saved on this browser · How it works':'Storage unavailable · Only in this tab'
+  const week=by('dailyWeek'),max=Math.max(60000,...days.map(d=>d.ms))
+  week.replaceChildren()
+  for(const d of days){
+   const dt=new Date(d.date+'T12:00:00'), cell=document.createElement('div')
+   const day=dt.toLocaleDateString('en-US',{weekday:'short'})
+   cell.setAttribute('role','listitem')
+   cell.title=dt.toLocaleDateString('en-US',{weekday:'short',month:'long',day:'numeric'})+' · '+short(d.ms)+' · '+d.sessions+' completed'
+   cell.setAttribute('aria-label',cell.title)
+   const box=document.createElement('span'),bar=document.createElement('i'),val=document.createElement('b')
+   box.append(bar)
+   bar.style.height=(d.ms?Math.max(8,100*d.ms/max):0)+'%'
+   val.textContent=d.ms?short(d.ms):'–'
+   cell.append(val,box,d.date===today?'Today':day)
+   week.append(cell)
+  }
+  invite=teaInvitation(entry,minutes,todayMs)
+  hint.textContent=note()
+  by('dailyPost').href=invite.post
+  by('dailyPost').title=invite.line
+  fallback.hidden=true
+  png=null
+  const native=by('dailyNative')
+  native.hidden=true
+  if(navigator.share&&navigator.canShare&&globalThis.File&&canvas.toBlob)canvas.toBlob(blob=>{
+   if(!blob||revision!==thisDraw)return
+   png=new File([blob],'Tea-Time-'+today+'.png',{type:'image/png'})
+   try{native.hidden=!navigator.canShare({files:[png]})}catch{}
+  })
+ }
+ button.onclick=()=>{draw();dialog.showModal();dialog.scrollTop=0}
+ dialog.onkeydown=e=>{if(e.key==='Escape')e.stopPropagation()}
+ by('dailyClose').onclick=()=>dialog.close()
+ dialog.addEventListener('close',()=>{by('dailyDialog').querySelector('details').open=false;label(Date.now(),true)})
+ by('dailyCopy').onclick=async()=>{
+  // Pair only at the user's request. Public shares always keep the room URL.
+  let link
+  try{link=teaPairLink(minutes)}catch{}
+  if(!link){hint.textContent='Invitation unavailable. Try again in a moment.';return}
+  try{
+   await navigator.clipboard.writeText(link)
+   fallback.hidden=true;hint.textContent='Invite copied. Send the link to a friend to sit together.'
+  }catch{
+   hint.textContent='Copy this invitation link.'
+   fallback.value=link;fallback.hidden=false;fallback.focus();fallback.select()
+  }
+ }
+ by('dailySave').onclick=()=>{
+  try{
+   const a=document.createElement('a')
+   a.download='Tea-Time-'+record.days.at(-1).date+'.png'
+   a.href=canvas.toDataURL('image/png')
+   document.body.append(a);a.click();a.remove()
+   hint.textContent='Attach the PNG to your post to show your card.'
+  }catch{hint.textContent='Save the picture directly from the card above.'}
+ }
+ by('dailyNative').onclick=async()=>{
+  if(!png)return
+  try{await navigator.share({files:[png],text:invite.line+' '+invite.link})}
+  catch(e){if(e.name!=='AbortError')hint.textContent='Save the PNG and copy the invite to share them.'}
+ }
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)label(Date.now(),true)})
+ window.addEventListener('storage',e=>{if(!document.hidden&&e.key?.startsWith('tibo-time.focus.v1.'))label(Date.now(),true)})
+ function midnight(){
+  const d=new Date();d.setHours(24,0,0,80)
+  setTimeout(()=>{label(Date.now(),true);if(dialog.open)draw();midnight()},Math.max(150,d-Date.now()))
+ }
+ midnight();label()
+ return {
+  sync(mode,deadline,done,workMinutes){
+   const next=mode==='work'&&!!deadline
+   const changed=running!==next
+   const justFinished=mode==='work'&&done&&!finished
+   running=next;finished=mode==='work'&&done
+   minutes=workMinutes
+   label(Date.now(),changed||justFinished)
+   if(justFinished&&dialog.open)draw()
+  }
+ }
+}
+
+if(typeof teaTakeInvite==='function')teaTakeInvite()
+const teaSource=teaArrivalSource(location.search)
+const teaJournal=mountDaily()
 const regular=setupRegularClock()
 const focusRoom=setupFocus(regular)
-if(legacyRoom)focusRoom?.show(true)
+if(legacyRoom||(teaSource.minutes&&location.hash==='#tea'))focusRoom?.show(true)
 const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
@@ -885,10 +1373,18 @@ function setupPresence(cafe){
  const known=n=>Number.isSafeInteger(n)&&n>=0
  let active=false,live=false,away=false,offline=navigator.onLine===false,busy=false
  let id,epoch=0,controller,watch,timer,departing
- function show(n,readers){
+ const party=()=>typeof teaParty==='string'?teaParty:''
+ let takeOver=!!party()
+ if(typeof teaSetParty==='function')teaPartyChanged=()=>{
+  takeOver=true
+  if(!live)return
+  epoch++;busy=false;controller?.abort();clearTimeout(timer)
+  update()
+ }
+ function show(n,readers,buddy){
   if(!live||!known(n))return
   cafe.setSeat?.(id)
-  cafe.setOnline(n,known(readers)&&readers<=n?readers:null)
+  cafe.setOnline(n,known(readers)&&readers<=n?readers:null,buddy)
   clearTimeout(watch)
   watch=setTimeout(()=>{if(live)cafe.setOnline(null,null)},55000)
  }
@@ -946,7 +1442,7 @@ function setupPresence(cafe){
    if(!live||session!==epoch)return
    const memo=get(),now=Date.now()
    id=(!memo.left&&fresh(memo.at,60000)?memo.id:null)||id||crypto.randomUUID()
-   if(memo.owner&&fresh(memo.at,40000)){
+   if(!takeOver&&memo.owner&&fresh(memo.at,40000)){
     if(known(memo.online)){
      show(memo.online,memo.readers)
      schedule(memo.at+40000-now)
@@ -957,6 +1453,8 @@ function setupPresence(cafe){
    controller?.abort()
    const link=controller=new AbortController()
    const timeout=setTimeout(()=>link.abort(),9000)
+   const code=party()
+   takeOver=false
    const ticket={id,at:now,owner:tab}
    save(ticket)
    let stream
@@ -966,13 +1464,13 @@ function setupPresence(cafe){
     const current=get()
     if(current.owner&&current.owner!==tab&&current.at>=now){link.abort();return}
     const {online,readers}=frame
-    show(online,readers)
+    show(online,readers,code&&code===party()?frame.buddy:null)
     voice?.relay(frame.speech,frame.serverNow)
     save({...ticket,online,readers})
    }
    try{
     const result=await fetch(endpoint,{...post,headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
-     body:JSON.stringify(voice?.subscribe()?{id,voice:true}:{id}),signal:link.signal})
+     body:JSON.stringify({id,voice:voice?.subscribe()?true:undefined,party:code||undefined}),signal:link.signal})
     if(!result.ok)throw Error()
     if(!result.headers?.get('Content-Type')?.includes('application/x-ndjson')){
      accept(await result.json())
@@ -1620,7 +2118,7 @@ function drawFloor(ctx,w,row,last){
 // One live room owns one makeSeating() instance. No IDs or seats leave the page.
 function makeSeating(){
  const layouts=new Map()
- return function seat(online,readers,cols,seed,ownBook){
+ return function seat(online,readers,cols,seed,ownBook,buddy){
   const n=Number.isSafeInteger(online)&&online>0?Math.min(online,100000):0
   let state=layouts.get(cols)
   if(!state||n&&state.seed!==String(seed??'')){
@@ -1634,7 +2132,8 @@ function makeSeating(){
    state={seed:key,random,order:[],free:[],books:[],capacity:0}
    layouts.set(cols,state)
   }
-  const {random,order,free,books}=state
+  const {random,order:arrivals,free,books}=state
+  let order=arrivals
   const expand=()=>{
    const end=state.capacity+4*cols
    while(state.capacity<end)free.push(state.capacity++)
@@ -1653,11 +2152,19 @@ function makeSeating(){
   const seats=new Array(state.capacity).fill('empty')
   const rows=state.capacity/cols
   if(!n)return {rows,seats,you:-1,order:[]}
+  const paired=!!seed&&n>1&&cols>1&&typeof buddy?.book==='boolean'
+  if(paired){
+   order=arrivals.slice(0,n)
+   const neighbor=order[0]+(order[0]%cols===cols-1?-1:1)
+   const swap=order.indexOf(neighbor)
+   if(swap>0)order[swap]=order[1]
+   order[1]=neighbor
+  }
   const valid=Number.isSafeInteger(readers)&&readers>=0&&readers<=online
   const total=n===online?readers:Math.round(readers*n/online)
   let count=0
   for(let j=0;j<n;j++){
-   const book=j===0&&typeof ownBook==='boolean'?ownBook:books[j]
+   const book=j===0&&typeof ownBook==='boolean'?ownBook:j===1&&paired?buddy.book:books[j]
    seats[order[j]]=book?'book':'laptop'
    if(book)count++
   }
@@ -1671,7 +2178,9 @@ function makeSeating(){
     if(seats[i]===from){seats[i]=to;delta--}
    }
   }
-  return {rows,seats,you:order[0],order:order.slice(0,n)}
+  const layout={rows,seats,you:order[0],order:order.slice(0,n)}
+  if(paired){layout.friend=order[1];layout.friendVoice=buddy.speaker}
+  return layout
  }
 }
 // Session state stays in memory. Store only the two duration preferences.
@@ -1690,7 +2199,9 @@ function setupPomodoro(onChange){
  function load(m,fallback){
   try{return parse(localStorage.getItem(key(m)))??fallback}catch{return fallback}
  }
- const durations={work:load('work',25),break:load('break',5)}
+ const invited=typeof teaSource!=='undefined'&&location.hash==='#tea'&&teaSource.minutes
+ const durations={work:invited||load('work',25),break:load('break',5)}
+ let freshInvite=!!invited
  const two=n=>String(n).padStart(2,'0')
  let mode='work',left=durations.work*60000,deadline=null,wake=null,paused=false,editing=null
  // One soft ceramic tap. The audio clock can reach the deadline even when
@@ -1766,7 +2277,7 @@ function setupPomodoro(onChange){
   const seconds=Math.ceil(left/1000),running=deadline!==null,done=left===0
   const digits=two(Math.floor(seconds/60))+':'+two(seconds%60)
   const action=done?(mode==='work'?'Start break':'Start work'):running?'Pause':paused?'Resume':'Start'
-  const note=done?(mode==='work'?'Work session complete.':'Break complete.'):''
+  const note=freshInvite&&mode==='work'?'Start when you’re ready.':done?(mode==='work'?'Work session complete.':'Break complete.'):''
   if(time.textContent!==digits)time.textContent=digits
   if(hint.textContent!==note)hint.textContent=note
   if(play.textContent!==action)play.textContent=action
@@ -1779,6 +2290,11 @@ function setupPomodoro(onChange){
   if(bar)bar.style.transform='scaleX('+(1-left/(minutes*60000))+')'
   // While hidden, a single callback settles the completed session.
   if(running)wake=setTimeout(refresh,document.hidden?left:(left-1)%1000+1)
+  try{
+   globalThis.TiboLog?.step(mode,deadline)
+   if(typeof teaInviteMinutes!=='undefined')teaInviteMinutes=durations.work
+   if(typeof teaJournal!=='undefined')teaJournal?.sync(mode,deadline,done,durations.work)
+  }catch{}
   if(typeof siteUsage!=='undefined')siteUsage?.timer(mode,deadline)
   onChange?.({digits,action,mode,running,done,minutes})
  }
@@ -1803,6 +2319,7 @@ function setupPomodoro(onChange){
    if(left)disarm();else finishSound()
    deadline=null
    paused=left>0
+   try{globalThis.TiboLog?.step(mode,null,now)}catch{}
   }else{
    if(!left){
     dismiss()
@@ -1811,6 +2328,8 @@ function setupPomodoro(onChange){
    }
    paused=false
    deadline=now+left
+   freshInvite=false
+   try{globalThis.TiboLog?.step(mode,deadline,now)}catch{}
    arm()
   }
   refresh()
@@ -1853,6 +2372,7 @@ function setupPomodoro(onChange){
    if(chimeOn&&deadline>Date.now())arm();else disarm()
   }
   if(value===durations[mode]){dismiss();refresh();return}
+  freshInvite=false
   durations[mode]=value
   try{localStorage.setItem(key(mode),String(value))}catch{}
   choose(mode)
@@ -1925,7 +2445,7 @@ function setupFocus(clock){
   label(backdrop,scenery?'Hide classroom background':'Show classroom background')
  }
  document.addEventListener('keydown',e=>{
-  if(e.key!=='Escape'||e.defaultPrevented||!focused||$('dialog')?.open||$('durationDialog').open||e.target?.closest?.('#station'))return
+  if(e.key!=='Escape'||e.defaultPrevented||$('dailyDialog')?.open||!focused||$('dialog')?.open||$('durationDialog').open||e.target?.closest?.('#station'))return
   if(e.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.exit()
   control.focus({preventScroll:true});show(false)
  })
@@ -1999,15 +2519,17 @@ function makeSpeechLayer(floor,queue){
   if(!dirty&&lastLayout===layout&&width===lastWidth)return
   dirty=false;lastLayout=layout;lastWidth=width
   const order=layout.order||[],now=Date.now(),reserved=new Map(),boxes=[]
-  const occupied=i=>i>0&&i<order.length&&order[i]!==layout.you&&layout.seats[order[i]]!=='empty'
+  const matched=layout.friend!=null
+  const occupied=i=>i>0&&(!matched||i!==1)&&i<order.length&&order[i]!==layout.you&&layout.seats[order[i]]!=='empty'
   for(const [key,slot] of slots){
-   if(!occupied(slot.i)||slot.until<=now)slots.delete(key)
+   if(!occupied(slot.i)||slot.until<=now||key===layout.friendVoice)slots.delete(key)
    else reserved.set(slot.i,key)
   }
   // Newest speaks first when neighbors would otherwise overlap.
   for(const [key,m] of [...live].sort((a,b)=>b[1].id-a[1].id)){
    if(m.end<=now){forget(key);continue}
-   let i=slots.get(key)?.i||0
+   const paired=matched&&key&&key===layout.friendVoice
+   let i=paired?1:slots.get(key)?.i||0
    if(key&&!i){
     // Reuse a remembered slot only when no other occupied desk is free.
     let spare=0
@@ -2019,10 +2541,10 @@ function makeSpeechLayer(floor,queue){
     if(i===order.length&&spare){i=spare;slots.delete(reserved.get(i))}
    }
    const seat=key?order[i]:layout.you
-   if(layout.you<0||order[0]!==layout.you||key&&!occupied(i)||layout.seats[seat]==='empty'){
+   if(layout.you<0||order[0]!==layout.you||key&&!paired&&!occupied(i)||layout.seats[seat]==='empty'){
     m.node?.remove();m.node=null;continue
    }
-   if(key){slots.set(key,{i,until:m.end+52000});reserved.set(i,key)}
+   if(key&&!paired){slots.set(key,{i,until:m.end+52000});reserved.set(i,key)}
    let el=m.node
    if(!el){
     el=document.createElement('div')
@@ -2033,7 +2555,7 @@ function makeSpeechLayer(floor,queue){
     el.append(who,body);floor.append(el);m.node=el
    }
    const x=Math.round(width*(42+52*(seat%cols))/w)
-   const y=Math.round((Math.floor(seat/cols)+.05)*step)-(key?9:30)
+   const y=Math.round((Math.floor(seat/cols)+.05)*step)-(key&&!paired?9:30)
    el.hidden=false
    el.style.maxWidth=Math.min(220,Math.max(132,Math.floor(width*.44)))+'px'
    const bw=el.offsetWidth,bh=el.offsetHeight
@@ -2053,7 +2575,8 @@ function makeSpeechLayer(floor,queue){
 function setupSeats(){
  const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor'),flag=$('youTag')
  if(!zone||!wall?.getContext||!floor||!flag)return null
- const occupancy=$('occupancy')
+ const occupancy=$('occupancy'),friend=$('friendTag')
+ let buddy=null
  const reduce=matchMedia('(prefers-reduced-motion: reduce)'),plan=makeSeating()
  let count=null,readers=null,open=false,seed='',ownBook,layout,cols=0,w=0,clock=0,pending=0,revision=0,placedWidth=0,placedRevision=-1
  const visible=new Map()
@@ -2081,6 +2604,7 @@ function setupSeats(){
   pause()
   placedWidth=0
   flag.hidden=true
+  if(friend)friend.hidden=true
   for(const el of visible.values())el.remove()
   visible.clear()
  }
@@ -2095,12 +2619,20 @@ function setupSeats(){
    wall.width=w;wall.height=60
    drawWall(wall.getContext('2d'),w)
   }
-  if(!layout){layout=plan(count,readers,cols,seed,ownBook);revision++}
+  if(!layout){layout=plan(count,readers,cols,seed,ownBook,buddy);revision++}
   const step=width*48/w
   if(placedWidth!==width||placedRevision!==revision){
    placedWidth=width;placedRevision=revision
    floor.style.height=Math.round(step*layout.rows)+'px'
    flag.hidden=layout.you<0||!seed
+   if(typeof teaRememberSeat==='function'&&!flag.hidden)teaRememberSeat(layout)
+   if(friend){
+    friend.hidden=layout.friend==null
+    if(!friend.hidden){
+     friend.style.left=width*(42+52*(layout.friend%cols))/w+'px'
+     friend.style.top=Math.round((Math.floor(layout.friend/cols)+.05)*step)+'px'
+    }
+   }
    if(!flag.hidden){
     const c=layout.you%cols,j=Math.floor(layout.you/cols)
     flag.style.left=width*(42+52*c)/w+'px'
@@ -2160,7 +2692,7 @@ function setupSeats(){
  function label(){
   const line=count==null?'Reconnecting':count.toLocaleString('en-US')+' online'
   if(occupancy)occupancy.textContent=line
-  zone.setAttribute('aria-label','Study room · '+line+(count&&seed?' · Your seat is marked YOU':''))
+  zone.setAttribute('aria-label','Study room · '+line+(count&&seed?' · Your seat is marked YOU':'')+(buddy?' · Friend seated beside you':''))
  }
  label()
  return {
@@ -2168,7 +2700,7 @@ function setupSeats(){
   async setSeat(id){
    if(!id||seed===id)return
    roomSpeech.seat(id)
-   seed=id;ownBook=undefined;layout=null;label();queue()
+   seed=id;ownBook=undefined;buddy=null;layout=null;label();queue()
    // Same visual choice as the service. This never leaves the device.
    try{
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
@@ -2178,11 +2710,14 @@ function setupSeats(){
     layout=null;queue()
    }catch{}
   },
-  setOnline(n,r){
+  setOnline(n,r,guest){
    if(!Number.isSafeInteger(n)||n<0)n=null
    if(n===null||!Number.isSafeInteger(r)||r<0||r>n)r=null
-   if(n===count&&r===readers)return
-   const changed=n!==count
+   const next=seed&&n>=2&&typeof guest?.book==='boolean'?{book:guest.book,
+    speaker:typeof guest.speaker==='string'&&guest.speaker.length<=128?guest.speaker:undefined}:null
+   const changed=n!==count||!!buddy!==!!next
+   if(!changed&&r===readers&&buddy?.book===next?.book&&buddy?.speaker===next?.speaker)return
+   buddy=next
    count=n;readers=r;layout=null
    if(changed)label()
    queue()
@@ -2378,8 +2913,8 @@ function setupCafe(){
    if(on&&!paused&&!playing)play()
   },
   setSeat(id){seats?.setSeat?.(id)},
-  setOnline(n,readers){
-   seats?.setOnline(n,readers)
+  setOnline(n,readers,buddy){
+   seats?.setOnline(n,readers,buddy)
    const known=Number.isSafeInteger(n)&&n>=0
    count.toggleAttribute('data-live',known)
    count.querySelector('span').textContent=known?n.toLocaleString('en-US')+' online':'Offline'
@@ -2523,6 +3058,7 @@ function setupUsage(){
   buckets.set(day,number)
   return number
  }
+ let converted=false
  let enabled=false,away=false,opened=false,section='',seen=false,playing=false,focusing=false,chat=false
  let mark=Date.now(),idle=mark+90000,cycle=0,period=0,timerUntil=0,session=''
  const visible=()=>!away&&!document.hidden&&!document.prerendering
@@ -2593,7 +3129,11 @@ function setupUsage(){
  function checkReady(){
   if(!enabled)return
   sample()
-  if(!opened&&visible()&&section){opened=true;add('page_open');flush()}
+  if(!opened&&visible()&&section){
+   opened=true;add('page_open')
+   if(typeof teaSource!=='undefined'&&teaSource.via)add('from_'+teaSource.via,1,'tea')
+   flush()
+  }
  }
  function configure(){
   const on=!blocked()
@@ -2612,6 +3152,8 @@ function setupUsage(){
  }
  window.addEventListener('storage',e=>{if(e.key===pref||e.key===null)configure()})
  const actions=new Map(Object.entries({
+  dailyEntry:'log_open',dailyCopy:'invite_copy',inviteSeat:'invite_copy',focusInviteSeat:'invite_copy',
+  dailyPost:'share_x',dailySave:'card_save',dailyNative:'card_share',tryChime:'try_chime',
   sync:'refresh',alerts:'alerts',myWindow:'set_reset',regularInfo:'set_reset',syncUsage:'sync_usage',
   timerChoice:'timer_open',editDuration:'timer_edit',pomoRestart:'timer_reset',cafeLofi:'lofi',cafeNoise:'sounds',cafeNext:'track',
   pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',focusEstimate:'focus_switch',
@@ -2674,6 +3216,10 @@ function setupUsage(){
   resetSave(){if(enabled&&visible())add('reset_save')},
   timer(mode,deadline){
    if((deadline||0)===timerUntil)return
+   if(enabled&&timerUntil&&Date.now()>=timerUntil&&session==='timer_s')add('work_done',1,'tea')
+   if(enabled&&opened&&deadline&&mode==='work'&&!converted&&typeof teaSource!=='undefined'&&teaSource.via){
+    add(teaSource.via+'_start',1,'tea');converted=true
+   }
    sample();timerUntil=deadline||0;session=mode==='work'?'timer_s':'break_s'
   },
   submission(){

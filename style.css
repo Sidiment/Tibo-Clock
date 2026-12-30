@@ -534,8 +534,8 @@ body:has(#station[data-open]) #toast{bottom:calc(176px + env(safe-area-inset-bot
 #startFocus{position:absolute;bottom:14px;right:15px;background:#2b1c2aca;color:#fff9eb;gap:7px;padding:7px 12px;border-radius:30px;font-size:13px;font-weight:550;backdrop-filter:blur(6px)}
 #startFocus svg{width:14px;height:14px}
 #startFocus:hover{background:#271321}
-#youTag{position:absolute;transform:translate(-50%,calc(-100% - 4px));pointer-events:none;z-index:2;font:700 10px/1.2 ui-monospace,monospace;color:#251729;background:#ffe698;letter-spacing:1px;border-radius:4px;padding:2px 5px;box-shadow:0 1px 3px #3323283d}
-#youTag:after{content:'';width:0;height:0;position:absolute;left:calc(50% - 4px);top:100%;border:4px solid transparent;border-top-color:#ffe698}
+#youTag,#friendTag{position:absolute;transform:translate(-50%,calc(-100% - 4px));pointer-events:none;z-index:2;font:700 10px/1.2 ui-monospace,monospace;color:#251729;background:#ffe698;letter-spacing:1px;border-radius:4px;padding:2px 5px;box-shadow:0 1px 3px #3323283d}
+#youTag:after,#friendTag:after{content:'';width:0;height:0;position:absolute;left:calc(50% - 4px);top:100%;border:4px solid transparent;border-top-color:#ffe698}
 
 /* The original room stays mounted. Crossfade its surfaces independently of the people. */
 body{
@@ -944,3 +944,77 @@ body.focus #studyFloor .seatSpeech,#studyFloor .seatSpeech[hidden]{display:none!
 #durationForm .timerAudio label{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
 #timerChime{accent-color:#a3422c;width:15px;height:15px;margin:0}
 #durationForm #tryChime{font:600 12px var(--ui);color:inherit;background:transparent;padding:7px 8px;border:1px solid var(--line);border-radius:12px}
+
+
+/* A small entry on the existing board, with the journal out of the way. */
+#dailyEntry{position:absolute;z-index:3;right:155px;bottom:14px;font:590 13px/1.3 var(--ui);color:#fff8e8;min-height:36px;padding:7px 13px;gap:8px;background:#291d2bd4;backdrop-filter:blur(6px);border-radius:30px;transition:background-color .25s,color .25s;font-variant-numeric:tabular-nums}
+#dailyEntry svg{width:14px;height:14px}
+#dailyEntry:hover{background:#261d2b}
+.focus #dailyEntry{right:16px;top:12px;bottom:auto;color:var(--low);background:transparent;backdrop-filter:none;border-radius:12px}
+.focus #dailyEntry:hover{color:var(--fg);background:var(--pill)}
+#dailyEntry.ready{background:#ffe099;color:#332321}
+#dailyDialog{--dink:#243e34;--dquiet:#59695f;--dline:#deded4;--dsoft:#f1f1e8;--dbg:#fffdf7;--dbtn:#214d3d;--don:#fff9e4;--dc:#bf5639;width:min(520px,94vw);padding:20px 24px;max-height:94dvh;border-radius:23px;background:var(--dbg);color:var(--dink);overflow-x:hidden;overscroll-behavior:contain;font:14px/1.4 var(--ui);text-align:left;box-shadow:0 20px 80px #13211e52}
+.focus:not(.day) #dailyDialog{--dink:#fffae7;--dquiet:#bdd2c5;--dline:#345347;--dsoft:#203b33;--dbg:#172c25;--dbtn:#ffdf9c;--don:#20372c;--dc:#f8c773;border:1px solid var(--dline)}
+#dailyDialog::backdrop{background:#10261f80;backdrop-filter:blur(6px)}
+.dailyHead,.dailyTotal,.dailyShare{display:flex;align-items:center;justify-content:space-between}
+#dailyHeading{font:720 22px/1.1 var(--ui);letter-spacing:-.65px;margin:0}
+#dailyClose{border-radius:50%;width:34px;height:34px;background:var(--dsoft);color:var(--dquiet)}
+#dailyClose:hover{color:var(--dink)}
+#dailyArt{display:block;width:100%;height:auto;aspect-ratio:1200/675;border-radius:12px;margin:13px 0 17px}
+.dailyTotal{font-size:13px}
+#dailySum{font-weight:650;color:var(--dquiet)}
+#dailyWeek{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px;padding:10px 0 19px}
+#dailyWeek>div{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;color:var(--dquiet);font:500 11px var(--ui);font-variant-numeric:tabular-nums}
+#dailyWeek>div:last-child{color:var(--dc);font-weight:720}
+#dailyWeek span{display:flex;width:50%;height:32px;align-items:flex-end;justify-content:center;background:var(--dsoft);border-radius:5px;overflow:hidden}
+#dailyWeek i{display:block;width:100%;border-radius:4px;background:#659b7a}
+#dailyWeek>div:last-child i{background:var(--dc)}
+#dailyWeek b{font-size:10px;font-weight:560;white-space:nowrap}
+.dailyShare{gap:7px}
+.dailyShare>*{flex:1 1 auto;min-height:42px;white-space:nowrap;border-radius:11px;font:640 13px/1.25 var(--ui);color:var(--dink);background:var(--dsoft);padding:0 10px}
+.dailyShare>*:hover{color:var(--dink);box-shadow:inset 0 0 0 1px var(--dquiet)}
+.dailyShare svg{width:16px;height:16px}
+#dailyCopy{color:var(--don);background:var(--dbtn)}
+#dailyCopy:hover{filter:brightness(1.1)}
+#inviteNote,#dailyDialog details{margin:10px 0 0;font:12px/1.45 var(--ui);color:var(--dquiet)}
+#inviteNote{text-align:center;min-height:1.45em}
+#dailyDialog details{border-top:1px solid var(--dline);padding-top:10px}
+#dailyDialog summary{cursor:pointer}
+#dailyDialog p{margin-bottom:0}
+#inviteFallback{width:100%;font:12px var(--mono);border-radius:6px;padding:8px;margin-top:5px;border:1px solid var(--dline);color:inherit;background:var(--dsoft)}
+@media(max-width:650px){
+ body:not(.focus) #dailyEntry{left:10px;bottom:10px;right:auto}
+ .focus #dailyEntry{left:6px;top:4px;right:auto;font-size:12px;padding:6px 9px;min-height:34px}
+ .focus .boardTitle{display:none}
+ #dailyDialog{padding:16px}
+ #dailyHeading{font-size:20px}
+ .dailyShare{gap:5px}
+ .dailyShare>*{font-size:12px;gap:4px;padding:0 7px}
+ #dailyWeek{gap:2px}
+}
+@media(max-width:410px){.dailyShare>*{font-size:11px;padding:0 6px}#dailyCopy svg,#dailySave svg{display:none}#dailyDialog{padding:13px}#dailyWeek b{font-size:9px}
+ #dailyEntry{font-size:12px;padding:7px 10px;gap:5px}
+ .dailyShare #dailyNative{max-width:38px}
+ #dailyWeek>div{font-size:10px}
+}
+@media(max-height:690px) and (min-width:540px){#dailyDialog{width:428px;padding:14px 20px}#dailyArt{margin:8px 0 10px}}
+
+#regularTools #inviteSeat,#studyTools #focusInviteSeat{color:var(--mute);border-radius:10px;width:36px;height:36px;flex:none}
+#inviteSeat svg,#focusInviteSeat svg{width:19px;height:19px}
+#regularTools #inviteSeat:hover,#studyTools #focusInviteSeat:hover{color:var(--accent);background:#93856c18}
+#seatLink{width:100%;padding:10px 12px;font:16px var(--ui);border:1px solid #dddad6;border-radius:9px;color:#2f443a;background:#faf7f1}
+#friendTag{background:#bff3db;color:#183f35}
+#friendTag:after{border-top-color:#bff3db}
+@media(max-width:650px){
+ #regularTools #inviteSeat,#studyTools #focusInviteSeat{width:32px;min-width:32px}
+}
+@media(max-width:388px){
+ #regularTools #inviteSeat,#studyTools #focusInviteSeat{width:29px;min-width:29px}
+ #studyTools{gap:1px}
+}
+@media(max-width:345px){
+ #regularTools #inviteSeat,#studyTools #focusInviteSeat{width:27px;min-width:27px}
+ #studyTools{gap:0}
+ #studyTools #dayNight,#studyTools #scenery{min-width:28px}
+ #studyTools .creator{margin-left:0}
+}
