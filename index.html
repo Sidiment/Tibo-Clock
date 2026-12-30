@@ -2,14 +2,36 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Tibo Time · Codex reset tracker</title>
-<meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
+<title>Tibo Time – Codex Reset Tracker &amp; Tea Time Study Room</title>
+<meta name="description" content="Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.">
+<link rel="canonical" href="https://sidiment.github.io/Tibo-Clock/">
+<meta name="application-name" content="Tibo Time">
+<meta name="robots" content="index,follow,max-image-preview:large">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tibo Time">
+<meta property="og:url" content="https://sidiment.github.io/Tibo-Clock/">
+<meta property="og:title" content="Tibo Time – Codex Reset Tracker &amp; Tea Time Study Room">
+<meta property="og:description" content="Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.">
+<meta property="og:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
+<meta property="og:image:width" content="2172">
+<meta property="og:image:height" content="724">
+<meta property="og:image:alt" content="Tibo Time's pixel art study room at sunset">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Tibo Time – Codex Reset Tracker &amp; Tea Time Study Room">
+<meta name="twitter:description" content="Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.">
+<meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
 <link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=25">
 <style>
-#chromeExtension{flex:0 0 32px;height:34px;color:var(--mute);border-radius:10px}
-#chromeExtension svg{width:16px;height:16px}
-#chromeExtension:is(:hover,:focus-visible){background:var(--pill);color:var(--ink)}
+#normalBrand h1{font:inherit;letter-spacing:inherit}
+#hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
+#cafeTitle{display:flex}
+#aboutTibo{margin:24px 0 20px;max-width:76ch;font-size:13px;line-height:1.55;color:var(--mute)}
+#aboutTibo strong,#aboutTibo a{color:var(--ink)}
+#aboutTibo a{display:inline;text-decoration:underline;text-underline-offset:3px}
+.focus #aboutTibo{display:none}
+@media(max-width:650px){#hero .copy h2{font-size:18px}}
 </style>
 </head>
 <body>
@@ -19,10 +41,9 @@
 <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></symbol>
 </svg>
-<header class="wrap"><a id="normalBrand" class="logo for-normal" href="./"><svg class="mark" viewBox="0 0 32 28" shape-rendering="crispEdges"><path fill="#301d31" d="M10 2h12v2h4v3h2v8h3v9h-3v2H4v-2H1v-9h3V7h2V4h4z"/><path fill="#f44a35" d="M10 5h12v2h3v8H7V7h3z"/><path fill="#a83037" d="M7 12h18v4H7z"/><path fill="#fff6d0" d="M4 17h24v4H4zM10 7h7v2h-5v2h-2z"/><path fill="#c6a09c" d="M6 21h20v2H6z"/></svg>Tibo Time</a>
+<header class="wrap"><a id="normalBrand" class="logo for-normal" href="./"><svg class="mark" viewBox="0 0 32 28" shape-rendering="crispEdges"><path fill="#301d31" d="M10 2h12v2h4v3h2v8h3v9h-3v2H4v-2H1v-9h3V7h2V4h4z"/><path fill="#f44a35" d="M10 5h12v2h3v8H7V7h3z"/><path fill="#a83037" d="M7 12h18v4H7z"/><path fill="#fff6d0" d="M4 17h24v4H4zM10 7h7v2h-5v2h-2z"/><path fill="#c6a09c" d="M6 21h20v2H6z"/></svg><h1>Tibo Time</h1></a>
 <div id="regularTools" class="for-normal">
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
-<a id="chromeExtension" href="https://github.com/Sidiment/Tibo-Clock/releases/tag/new-tab-v1.0.0" target="_blank" rel="noopener noreferrer" title="Get the Chrome extension" aria-label="Get the Chrome extension"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h4V4a2.5 2.5 0 0 1 5 0v1h3a2 2 0 0 1 2 2v3h1a2.5 2.5 0 0 1 0 5h-1v4a2 2 0 0 1-2 2h-4v-1a2.5 2.5 0 0 0-5 0v1H5a2 2 0 0 1-2-2v-4h1a2.5 2.5 0 0 0 0-5H3V7a2 2 0 0 1 2-2Z"/></svg></a>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
 <button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
@@ -68,7 +89,7 @@
 <main class="wrap">
 <section id="hero">
 <div class="copy">
-<h1><button id="why">Next Codex reset <svg><use href="#info"/></svg></button></h1>
+<h2><button id="why">Next Codex reset <svg><use href="#info"/></svg></button></h2>
 <div class="stage"><div role="timer" aria-live="off" id="timer">Loading…</div>
 <button id="meme" title="Pause coding cat" aria-label="Pause coding cat"><canvas width="66" height="52" id="cat"></canvas></button></div>
 <div id="evidence"></div><div id="credit"></div>
@@ -92,7 +113,7 @@
     <path class="cafe-note" fill="#9f413c" d="M6 8h2v1h2v2H8v5H4v-3h2z"/>
     <path class="cafe-note" fill="#763442" d="M36 6h4V5h3v7h-4v-2h2V8h-3v6h-4v-2h2z"/>
    </svg>
-   <h1 id="cafeTitle">Tea Time</h1>
+   <h2 id="cafeTitle">Tea Time</h2>
    <div id="windowOptions" role="group" aria-label="Reset window">
     <button type="button" data-window="fiveHour" aria-pressed="true">5h</button>
     <button type="button" data-window="weekly" aria-pressed="false">Weekly</button>
@@ -195,6 +216,7 @@
 <div class="toolbar"><a href="https://x.com/thsottiaux/with_replies" target="_blank" rel="noopener"><img src="tibo.jpg" alt="">Tibo on X <svg><use href="#out"/></svg></a>
 <div id="tabs"><button data-tab="all" aria-pressed="true">All</button><button data-tab="reset">Resets</button><button data-tab="promo">Offers</button><button data-tab="event">Events</button></div></div>
 <div id="list" aria-live="polite"></div><button hidden id="more">Show more</button></section>
+<p id="aboutTibo"><strong>Tibo Time</strong> tracks Codex reset announcements from <a href="https://x.com/thsottiaux" target="_blank" rel="noopener noreferrer">Tibo on X</a>. Reset times are estimates and can vary by account. Between resets, join <a href="#tea">Tea Time</a> for a Pomodoro timer, lo-fi music and a shared pixel study room.</p>
 </main>
 <footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
 <dialog id="durationDialog" aria-labelledby="durationTitle">
@@ -209,5 +231,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=24"></script>
+<script type="module" src="app.mjs?v=26"></script>
 </body></html>

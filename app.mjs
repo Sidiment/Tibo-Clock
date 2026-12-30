@@ -832,7 +832,6 @@ function setupStudyRoom(){
    if(!active&&typeof focusRoom!=='undefined')focusRoom?.show(false)
    if(active)showPosts=false
    $('hero').hidden=active
-   document.title=active?'Tea Time · Tibo Time':'Tibo Time · Codex reset tracker'
    cafe.setActive(active)
    document.body.classList.toggle('in-cafe',active)
    if(!active&&!paused)requestAnimationFrame(play)
