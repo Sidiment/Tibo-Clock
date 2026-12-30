@@ -6,7 +6,7 @@ const $=id=>document.getElementById(id)
 const esc=s=>String(s??'').replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'}[c]))
 const icon=n=>'<svg aria-hidden="true"><use href="#'+n+'"/></svg>'
 const ext=(u,t)=>'<a target="_blank" rel="noopener noreferrer" href="'+esc(u)+'">'+esc(t)+icon('out')+'</a>'
-const original=(p,label='Open on X')=>ext('https://x.com/'+encodeURIComponent(p.author||'thsottiaux')+'/status/'+encodeURIComponent(p.id),label)
+const original=(p,label='Open on X')=>ext('https://x.com/'+encodeURIComponent(p.author||'thsottiaux')+'/status/'+encodeURIComponent(p.id),label).replace('<a ', '<a class="original" ')
 const fmt=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',second:'2-digit',timeZoneName:'short'})
 const rowFmt=new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short'})
 const stamp=t=>fmt.format(new Date(t)).replace(' at ',' · ')
@@ -1694,6 +1694,67 @@ function setupPomodoro(onChange){
  const durations={work:load('work',25),break:load('break',5)}
  const two=n=>String(n).padStart(2,'0')
  let mode='work',left=durations.work*60000,deadline=null,wake=null,paused=false,editing=null
+ // One soft ceramic tap. The audio clock can reach the deadline even when
+ // the browser throttles JS callbacks in a background tab.
+ const chimeOption=byId('timerChime'),tryChime=byId('tryChime')
+ const soundPref='tibo-time.timer-chime.v1'
+ let chimeOn=true,alarm=null,audio=null,previewStop=null
+ try{chimeOn=localStorage.getItem(soundPref)!=='off'}catch{}
+ function context(){
+  const AC=window.AudioContext||window.webkitAudioContext
+  if(!AC)return null
+  if(!audio||audio.state==='closed')audio=new AC()
+  if(audio.state!=='running')audio.resume()?.catch(()=>{})
+  return audio
+ }
+ function tap(ctx,at){
+  const mix=ctx.createGain()
+  mix.connect(ctx.destination)
+  const parts=[]
+  for(const [hz,level,decay] of [[659,.074,1.62],[1321,.017,.93],[2021,.006,.52]]){
+   const o=ctx.createOscillator(),v=ctx.createGain()
+   o.type='sine';o.frequency.value=hz
+   v.gain.setValueAtTime(0,at)
+   v.gain.linearRampToValueAtTime(level,at+.028)
+   v.gain.exponentialRampToValueAtTime(.00001,at+decay)
+   o.connect(v);v.connect(mix);o.start(at);o.stop(at+decay+.015)
+   parts.push(o)
+  }
+  parts[0].onended=()=>mix.disconnect()
+  return ()=>{mix.disconnect();for(const o of parts){try{o.stop()}catch{}}}
+ }
+ function disarm(){
+  const pending=alarm;alarm=null
+  try{pending?.stop()}catch{}
+ }
+ function arm(){
+  disarm()
+  if(!chimeOn||deadline===null)return
+  try{
+   const ctx=context()
+   if(!ctx)return
+   const at=ctx.currentTime+Math.max(.01,(deadline-Date.now())/1000)
+   alarm={ctx,at,stop:tap(ctx,at)}
+  }catch{} // A muted or unsupported audio context never blocks the clock.
+ }
+ function finishSound(){
+  const due=alarm
+  if(!due||due.ctx.currentTime>=due.at-.12){alarm=null;return}
+  // The wall clock advanced during device sleep. Avoid a second, late tap.
+  disarm()
+  if(chimeOn&&Date.now()-deadline<30000)try{
+   const ctx=context()
+   if(ctx)tap(ctx,ctx.currentTime+.025)
+  }catch{}
+ }
+ if(tryChime)tryChime.onclick=()=>{
+  try{
+   previewStop?.()
+   const ctx=context()
+   if(!ctx)throw Error()
+   previewStop=tap(ctx,ctx.currentTime+.025)
+  }catch{error.textContent='Sound is unavailable in this browser.'}
+ }
  const remaining=now=>Math.max(0,Math.min(durations[mode]*60000,deadline-now))
  function refresh(){
   clearTimeout(wake)
@@ -1701,7 +1762,7 @@ function setupPomodoro(onChange){
   const minutes=durations[mode]
   if(deadline!==null){
    left=remaining(Date.now())
-   if(!left)deadline=null
+   if(!left){finishSound();deadline=null}
   }
   const seconds=Math.ceil(left/1000),running=deadline!==null,done=left===0
   const digits=two(Math.floor(seconds/60))+':'+two(seconds%60)
@@ -1717,8 +1778,9 @@ function setupPomodoro(onChange){
   work.title=durations.work+(durations.work===1?' minute':' minutes')+' of work'
   rest.title=durations.break+(durations.break===1?' minute':' minutes')+' of rest'
   if(bar)bar.style.transform='scaleX('+(1-left/(minutes*60000))+')'
-  // Only wake on a visible second boundary. A hidden tab catches up on return.
-  if(running&&!document.hidden)wake=setTimeout(refresh,(left-1)%1000+1)
+  // While hidden, a single callback settles the completed session.
+  if(running)wake=setTimeout(refresh,document.hidden?left:(left-1)%1000+1)
+  if(typeof siteUsage!=='undefined')siteUsage?.timer(mode,deadline)
   onChange?.({digits,action,mode,running,done,minutes})
  }
  function dismiss(){
@@ -1726,6 +1788,7 @@ function setupPomodoro(onChange){
   if(dialog.open)dialog.close()
  }
  function choose(next){
+  disarm()
   dismiss()
   mode=next
   left=durations[mode]*60000
@@ -1738,6 +1801,7 @@ function setupPomodoro(onChange){
   if(deadline!==null){
    // If a delayed Pause lands after zero, never start the next session.
    left=remaining(now)
+   if(left)disarm();else finishSound()
    deadline=null
    paused=left>0
   }else{
@@ -1748,6 +1812,7 @@ function setupPomodoro(onChange){
    }
    paused=false
    deadline=now+left
+   arm()
   }
   refresh()
  }
@@ -1762,6 +1827,7 @@ function setupPomodoro(onChange){
  edit.onclick=()=>{
   if(dialog.open)return
   editing=mode
+  if(chimeOption)chimeOption.checked=chimeOn
   title.textContent=mode==='work'?'Work duration':'Break duration'
   input.value=String(durations[mode])
   clearError()
@@ -1780,6 +1846,12 @@ function setupPomodoro(onChange){
    input.setAttribute('aria-invalid','true')
    input.focus()
    return
+  }
+  if(e.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.timerSave()
+  if(chimeOption&&chimeOption.checked!==chimeOn){
+   chimeOn=chimeOption.checked
+   try{localStorage.setItem(soundPref,chimeOn?'on':'off')}catch{}
+   if(chimeOn&&deadline>Date.now())arm();else disarm()
   }
   if(value===durations[mode]){dismiss();refresh();return}
   durations[mode]=value
@@ -1855,6 +1927,7 @@ function setupFocus(clock){
  }
  document.addEventListener('keydown',e=>{
   if(e.key!=='Escape'||e.defaultPrevented||!focused||$('dialog')?.open||$('durationDialog').open||e.target?.closest?.('#station'))return
+  if(e.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.exit()
   control.focus({preventScroll:true});show(false)
  })
  setupPomodoro(({running,mode,done})=>{
@@ -2422,7 +2495,200 @@ function setupAlerts(){
 // never a per-user ID. Polling and the Refresh button only read the count.
 const visitorKey='tibotime_sidiment_visitor_f27d6849'
 const production=location.origin==='https://sidiment.github.io' && location.pathname.startsWith('/Tibo-Clock/')
+// Local counters only. One randomly chosen group among 4,096 per Pacific day.
+// Never read text, field values, seat IDs, ballots, chat aliases or URLs.
+function setupUsage(){
+ const toggle=$('usageOpt')
+ if(!toggle||typeof MutationObserver!=='function'||typeof document.hasFocus!=='function')return null
+ const pref='tibo-time.usage-off.v1',bucketKey='tibo-time.stats.group.v1'
+ const H=3600000,epoch=t=>Math.floor(t/H)
+ const pacific=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'})
+ const buckets=new Map(),pending=new Map()
+ const policy=()=>navigator.globalPrivacyControl===true||
+   [navigator.doNotTrack,navigator.msDoNotTrack,window.doNotTrack].some(v=>/^(1|yes)$/i.test(v))
+ let unavailable=false
+ function blocked(){try{return unavailable||policy()||localStorage.getItem(pref)==='1'}catch{unavailable=true;return true}}
+ function group(hour){
+  const day=pacific.format(hour*H)
+  if(buckets.has(day))return buckets.get(day)
+  let number=null
+  try{
+   const stored=(localStorage.getItem(bucketKey)||'').split('|')
+   if(stored[0]===day&&/^\d{1,4}$/.test(stored[1])&&+stored[1]<4096)number=+stored[1]
+   else{
+    number=crypto.getRandomValues(new Uint16Array(1))[0]&4095
+    if(day===pacific.format(Date.now()))localStorage.setItem(bucketKey,day+'|'+number)
+   }
+  }catch{}
+  if(buckets.size>=3)buckets.delete(buckets.keys().next().value)
+  buckets.set(day,number)
+  return number
+ }
+ let enabled=false,away=false,opened=false,section='',seen=false,playing=false,focusing=false,chat=false
+ let mark=Date.now(),idle=mark+90000,cycle=0,period=0,timerUntil=0,session=''
+ const visible=()=>!away&&!document.hidden&&!document.prerendering
+ const cafe=()=>document.body.classList.contains('in-cafe')
+ const view=()=>cafe()?'tea':'vote'
+ function add(key,amount=1,where=view(),hour=epoch(Date.now())){
+  if(!enabled||amount<=0)return
+  const index=hour+where
+  if(!pending.has(index))pending.set(index,{section:where,hour,counts:{}})
+  const totals=pending.get(index).counts
+  totals[key]=(totals[key]||0)+amount
+ }
+ function sample(wake=false){
+  if(!enabled)return
+  const now=Date.now()
+  // Intersect elapsed time with each UTC hour, the idle cutoff and timer expiry.
+  // A background player may remain running even when the page has lost focus.
+  if(section&&!away){
+   for(let t=Math.max(mark,(epoch(now)-24)*H);t<now;){
+    const hour=epoch(t),until=Math.min(now,(hour+1)*H)
+    const active=seen?Math.min(until,idle)-t:0
+    if(active>0){
+     add('active_s',active/1000,section,hour)
+     if(focusing)add('focus_s',active/1000,section,hour)
+     if(chat)add('chat_s',active/1000,section,hour)
+    }
+    if(playing)add('playback_s',(until-t)/1000,section,hour)
+    if(timerUntil>t)add(session,(Math.min(until,timerUntil)-t)/1000,'tea',hour)
+    t=until
+   }
+  }
+  mark=now
+  if(wake)idle=now+90000
+  seen=visible()&&document.hasFocus()
+  playing=$('cafe').hasAttribute('data-playing')
+  focusing=document.body.classList.contains('focus')
+  chat=!$('chat').hidden
+  if(section||cafe()||!$('poll').hidden)section=view()
+ }
+ function clear(){
+  enabled=false;cycle++;pending.clear();buckets.clear();clearInterval(period)
+  seen=playing=false;section=''
+  try{localStorage.removeItem(bucketKey)}catch{}
+ }
+ function flush(){
+  if(!enabled)return
+  if(blocked()){configure();return}
+  sample()
+  const hour=epoch(Date.now()),frames=[]
+  for(const [index,b] of pending){
+   if(b.hour<hour-24||b.hour>hour){pending.delete(index);continue}
+   const counts={}
+   for(const [k,n]of Object.entries(b.counts)){
+    const whole=b.hour===hour?Math.floor(n):Math.round(n)
+    if(whole>0)counts[k]=Math.min(whole,k.endsWith('_s')?3600:500)
+    b.counts[k]=n-whole
+   }
+   if(b.hour!==hour)pending.delete(index)
+   if(Object.keys(counts).length)frames.push({hour:b.hour,section:b.section,bucket:group(b.hour),counts})
+  }
+  while(frames.length){
+   const batches=frames.splice(0,8)
+   try{fetch(new URL('/usage',cloudFeed),{method:'POST',credentials:'omit',referrerPolicy:'no-referrer',
+    keepalive:true,redirect:'error',headers:{'Content-Type':'text/plain;charset=UTF-8'},
+    body:JSON.stringify({batches})}).catch(()=>{})}catch{}
+  }
+ }
+ function checkReady(){
+  if(!enabled)return
+  sample()
+  if(!opened&&visible()&&section){opened=true;add('page_open');flush()}
+ }
+ function configure(){
+  const on=!blocked()
+  toggle.disabled=policy()||unavailable
+  toggle.textContent=unavailable?'Usage stats off · Storage unavailable':toggle.disabled?'Usage stats off · Browser setting':on?'Usage stats on · Turn off':'Usage stats off · Turn on'
+  if(!on){clear();return}
+  if(enabled)return
+  enabled=true;cycle++;mark=Date.now();sample(true)
+  requestAnimationFrame(checkReady)
+  period=setInterval(flush,120000)
+ }
+ toggle.onclick=()=>{
+  if(policy())return configure()
+  try{localStorage.setItem(pref,enabled?'1':'0')}catch{unavailable=true}
+  configure()
+ }
+ window.addEventListener('storage',e=>{if(e.key===pref||e.key===null)configure()})
+ const actions=new Map(Object.entries({
+  sync:'refresh',alerts:'alerts',myWindow:'set_reset',regularInfo:'set_reset',syncUsage:'sync_usage',
+  timerChoice:'timer_open',editDuration:'timer_edit',pomoRestart:'timer_reset',cafeLofi:'lofi',cafeNoise:'sounds',cafeNext:'track',
+  pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',focusEstimate:'focus_switch',
+  closeChat:'chat_close',unmuteGuests:'chat_unmute',cafeMute:'mute',musicMin:'player_close',cafeApple:'apple_sounds',cafeCount:'online_info',
+  alertEnable:'alert_enable',alertOff:'alert_disable',alertTest:'alert_test',more:'post_more',sources:'sources',fresh:'sources',
+  visitors:'visitors',why:'reset_info',reason:'reset_info',meme:'meme',roomLink:'room_switch',pickReset:'sync_pick',
+  getHelper:'sync_helper',unlinkReset:'sync_disconnect',useShared:'reset_shared'
+ }))
+ // Count only real controls, before their handlers toggle the app state.
+ document.addEventListener('click',e=>{
+  if(!enabled||!visible()||!e.isTrusted)return
+  sample(true)
+  const b=e.target.closest?.('button,a,summary')
+  if(!b||b.disabled)return
+  const id=b.id,k=actions.get(id)
+  if(k)add(k)
+  else if(id==='feedButton')add($('stream').hidden?'posts':'posts_close')
+  else if(id==='startFocus')add(focusing?'focus_exit':'focus_enter')
+  else if(id==='pomoPlay')add($('timerPanel').classList.contains('running')?'timer_pause':'timer_start')
+  else if(id==='cafePlay')add(playing?'music_pause':'music_play')
+  else if(id==='musicToggle'){add('player_open');if(!playing)add('music_play')}
+  else if(id==='bubble'||id==='focusBubble')add(chat?'chat_close':'chat_open')
+  else if(b.matches('a.creator'))add('follow')
+  else if(b.matches('#messages .byline button'))add('chat_mute')
+  else if(b.matches('#list button.item'))add('post_detail')
+  else if(b.matches('#stream a,#hero a,#detail a.original'))add('post_source')
+  else if(b.matches('#windowOptions [data-window="fiveHour"]'))add('reset_5h')
+  else if(b.matches('#windowOptions [data-window="weekly"]'))add('reset_weekly')
+  else if(b.matches('#poll button[data-choice]'))add('poll_vote',1,'vote')
+  else if(b.matches('#poll [data-vote="got"]'))add('got_mine',1,'vote')
+  else if(b.matches('#poll [data-vote="waiting"]'))add('still_waiting',1,'vote')
+  else if(id==='aboutPoll')add('poll_info',1,'vote')
+  else if(id==='voteMode'||b.matches('#poll summary'))add('poll_results',1,'vote')
+  else if(id==='roundLog'||id==='olderRounds'||b.matches('#poll .round-history'))add('poll_history',1,'vote')
+  else if(b.matches('#tabs button')&&['all','reset','promo','event'].includes(b.dataset.tab))add('filter_'+b.dataset.tab)
+ },true)
+ document.addEventListener('change',e=>{
+  if(!enabled||!visible()||!e.isTrusted)return
+  if(e.target===$('cafeTrack')){sample(true);add('track')}
+  if(e.target===$('cafeVolume')){sample(true);add('volume')}
+ },true)
+ for(const type of ['pointerdown','keydown','wheel','touchstart','pointermove'])document.addEventListener(type,e=>{
+  if(enabled&&visible()&&e.isTrusted&&Date.now()>idle-89000)sample(true)
+ },{capture:true,passive:true})
+ const observer=new MutationObserver(checkReady)
+ for(const [target,field] of [[document.body,'class'],[$('cafe'),'data-playing'],[$('chat'),'hidden'],[$('poll'),'hidden']])
+  observer.observe(target,{attributes:true,attributeFilter:[field]})
+ window.addEventListener('focus',()=>sample(true))
+ window.addEventListener('blur',()=>sample())
+ function resume(){configure();sample(visible());checkReady()}
+ document.addEventListener('visibilitychange',()=>{resume();flush()})
+ window.addEventListener('pagehide',()=>{sample();away=true;flush()})
+ window.addEventListener('pageshow',()=>{away=false;mark=Date.now();resume()})
+ $('usagePrivacy').hidden=false
+ configure()
+ return {
+  allowed:()=>enabled&&!blocked(),
+  exit(){if(enabled&&visible())add('focus_exit')},
+  timerSave(){if(enabled&&visible())add('timer_save')},
+  resetSave(){if(enabled&&visible())add('reset_save')},
+  timer(mode,deadline){
+   if((deadline||0)===timerUntil)return
+   sample();timerUntil=deadline||0;session=mode==='work'?'timer_s':'break_s'
+  },
+  submission(){
+   if(!enabled||!visible())return
+   const ticket=cycle,where=view()
+   return ()=>{if(enabled&&cycle===ticket)add('chat_send',1,where)}
+  }
+ }
+}
+
+var siteUsage
+if(production)try{siteUsage=setupUsage()}catch{}
 async function visitorCount(register=false){
+ if(!siteUsage?.allowed())register=false
  if(!production){$('visitors').hidden=true;return}
  async function request(){
   let action='get'
@@ -2599,6 +2865,7 @@ function setupRegularClock(){
    if(!valid(t)||t<=now()||t-now()>31*86400000||local(t)!==input.value){
     input.setCustomValidity('Choose a valid upcoming time within 31 days.');input.reportValidity();return
    }
+   if(e.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.resetSave()
    config[mode]=t;apply()
   }
   $('useShared').onclick=()=>{delete config[mode];apply()}
@@ -2819,7 +3086,7 @@ function setupTeaChat(){
  }
  // The server returns the entire 40-message tail after a send or read. Never
  // retry a write automatically, even if the response was lost.
- async function sync(text){
+ async function sync(text,confirmSend){
   if(!active()||sending)return
   const post=text!==undefined
   cancelRead()
@@ -2840,6 +3107,7 @@ function setupTeaChat(){
     !data.messages.every(m=>Number.isSafeInteger(m?.id)&&Number.isSafeInteger(m.at)&&typeof m.name==='string'&&typeof m.text==='string')||
     (post&&typeof data.name!=='string'))throw Error('Chat unavailable')
    if(post){
+    confirmSend?.()
     name=data.name
     if(data.voice?.mine===true) speechBus?.relay([data.voice],data.serverNow)
     if(input.value===text)input.value=''
@@ -2916,7 +3184,7 @@ function setupTeaChat(){
   if(!active())return
   state()
   if(send.disabled)return
-  sync(input.value)
+  sync(input.value,e.isTrusted&&typeof siteUsage!=='undefined'?siteUsage?.submission():null)
   input.focus({preventScroll:true})
  }
 }

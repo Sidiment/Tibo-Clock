@@ -5,7 +5,7 @@
 <title>Tibo Time · Codex reset tracker</title>
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=24">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=25">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -22,7 +22,7 @@
 <button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
-<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
+<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
 </div>
 <div id="deskBrand" class="for-focus" role="heading" aria-level="1" inert aria-hidden="true"><s aria-hidden="true">Tibo Time</s><span>Tea Time</span></div>
 <div id="studyTools" class="for-focus" inert aria-hidden="true">
@@ -32,7 +32,7 @@
  <button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
-<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
+<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
 </div>
 
 </header>
@@ -190,17 +190,18 @@
 <div id="tabs"><button data-tab="all" aria-pressed="true">All</button><button data-tab="reset">Resets</button><button data-tab="promo">Offers</button><button data-tab="event">Events</button></div></div>
 <div id="list" aria-live="polite"></div><button hidden id="more">Show more</button></section>
 </main>
-<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI</span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
+<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
 <dialog id="durationDialog" aria-labelledby="durationTitle">
  <form id="durationForm" method="dialog">
   <h2 id="durationTitle">Work duration</h2>
   <label for="minutes">Minutes</label>
   <input type="number" inputmode="numeric" id="minutes" min="1" max="180" step="1" required autocomplete="off" aria-describedby="durationHelp durationError">
   <small id="durationHelp">1–180 minutes. A new duration resets this timer.</small>
+  <section class="timerAudio"><label><input id="timerChime" type="checkbox" checked> Soft chime at zero</label><button id="tryChime" type="button" aria-label="Preview timer chime">Preview</button></section>
   <p id="durationError" role="alert"></p>
   <div><button type="button" id="durationCancel">Cancel</button><button type="submit">Save</button></div>
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=23"></script>
+<script type="module" src="app.mjs?v=24"></script>
 </body></html>

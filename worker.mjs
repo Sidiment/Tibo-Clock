@@ -784,9 +784,11 @@ async function ballot(request) {
   return item
 }
 export default {
-  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB)]) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB)]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
+    if(path==='/insights'||path==='/insights/setup')return ownerReport(request,env.DB,path)
+    if(path==='/usage')return usage(request,env.DB)
     if(path==='/chat')return teaChat.fetch(request,env.DB)
     if(path==='/presence')return presence(request,env.DB)
     const isPoll=path==='/poll'
@@ -1144,3 +1146,137 @@ async function chat(request,db){
 
 return {fetch:chat,sweep:sweepChat,sample}
 })()
+
+// Analytics is write-only over HTTP. The private D1 report returns aggregates.
+// A 12-bit Pacific-day tally bucket collides by design. No account, chat,
+// presence or voting identifiers are used. -1 denotes an unavailable bucket.
+const usageKeys=new Set('active_s playback_s refresh posts post_detail reset_5h reset_weekly set_reset sync_usage focus_enter focus_exit timer_open timer_start timer_pause timer_reset timer_edit music_play music_pause lofi sounds track chat_open chat_send follow page_open focus_s chat_s poll_vote got_mine still_waiting alerts timer_s break_s timer_work timer_break timer_save background theme focus_switch chat_close chat_mute chat_unmute mute volume player_open player_close apple_sounds online_info alert_enable alert_disable alert_test posts_close filter_all filter_reset filter_promo filter_event post_more post_source sources visitors reset_info meme poll_info poll_history poll_results room_switch sync_pick sync_helper sync_disconnect reset_save reset_shared'.split(' '))
+const usageHour=3600000, usageLimit=16384
+const pacificDate=new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Los_Angeles',year:'numeric',month:'2-digit',day:'2-digit'})
+const usageTable=`CREATE TABLE IF NOT EXISTS tibo_usage_hour (
+ day TEXT NOT NULL, hour INTEGER NOT NULL, section TEXT NOT NULL,
+ bucket INTEGER NOT NULL, counts TEXT NOT NULL,
+ PRIMARY KEY(day,hour,section,bucket)
+)`
+// Hour is the UTC epoch hour. A daily summary has hour=-1. Occupied bucket
+// counts are raw, so the owner can apply the same estimate at either grain.
+const usageView=`CREATE VIEW IF NOT EXISTS tibo_usage_report AS
+WITH e AS (
+ SELECT t.day,t.hour,t.section,t.bucket,m.key AS k,m.value AS n
+ FROM tibo_usage_hour t,json_each(json_set(t.counts,'$.any',0)) m
+), a AS (
+ SELECT day,hour,section,k,SUM(n) AS total,NULLIF(COUNT(DISTINCT NULLIF(bucket,-1)),0) AS occupied
+ FROM e GROUP BY day,hour,section,k
+ UNION ALL
+ SELECT day,-1,section,k,SUM(n),NULLIF(COUNT(DISTINCT NULLIF(bucket,-1)),0)
+ FROM e GROUP BY day,section,k
+)
+SELECT day,hour,section,json_group_object(k,total) FILTER (WHERE k<>'any') AS counts,
+ json_group_object(k,occupied) AS users FROM a GROUP BY day,hour,section`
+const usageWrite=`INSERT INTO tibo_usage_hour(day,hour,section,bucket,counts) VALUES(?,?,?,?,?)
+ ON CONFLICT(day,hour,section,bucket) DO UPDATE SET counts=(
+  SELECT json_group_object(k,n) FROM (
+   SELECT key AS k,SUM(value) AS n FROM (
+    SELECT key,value FROM json_each(tibo_usage_hour.counts)
+    UNION ALL SELECT key,value FROM json_each(excluded.counts)
+   ) GROUP BY key
+  )
+ )`
+async function expireUsage(db){
+ const now=Date.now()
+ if(new Date(now).getUTCMinutes()>=5)return
+ // Subtract calendar days from the Pacific date, including across DST.
+ const oldest=new Date(Date.parse(pacificDate.format(now)+'T00:00:00Z')-29*86400000).toISOString().slice(0,10)
+ try{await db.prepare('DELETE FROM tibo_usage_hour WHERE day<?').bind(oldest).run()}
+ catch(e){if(!String(e).includes('no such table: tibo_usage_hour'))console.warn('Usage cleanup delayed')}
+}
+function usageRows(data,now){
+ if(!Array.isArray(data?.batches)||!data.batches.length||data.batches.length>8||Object.keys(data).length!==1)throw Error()
+ const seen=new Set()
+ return data.batches.map(item=>{
+  const {hour,section,bucket=null,counts}=item
+  if(!Number.isSafeInteger(hour)||hour<Math.floor(now/usageHour)-24||hour>Math.floor((now+300000)/usageHour)||
+     (section!=='tea'&&section!=='vote')||bucket!==null&&(!Number.isInteger(bucket)||bucket<0||bucket>4095)||
+     Object.keys(item).some(k=>!['hour','section','bucket','counts'].includes(k))||
+     !counts||typeof counts!=='object'||Array.isArray(counts))throw Error()
+  const key=hour+section,entries=Object.entries(counts)
+  if(seen.has(key)||!entries.length||entries.some(([k,n])=>!usageKeys.has(k)||!Number.isSafeInteger(n)||n<1||n>(k.endsWith('_s')?3600:500)))throw Error()
+  seen.add(key)
+  return [pacificDate.format(hour*usageHour),hour,section,bucket??-1,JSON.stringify(counts)]
+ })
+}
+async function usage(request,db){
+ const reply=status=>new Response(null,{status,headers:{...headers,'Access-Control-Allow-Methods':'POST, OPTIONS',
+  'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600','Vary':'Origin'}})
+ if(request.headers.get('Origin')!==host)return reply(403)
+ if(new URL(request.url).search)return reply(400)
+ if(request.method==='OPTIONS')return reply(204)
+ if(request.method!=='POST')return reply(405)
+ if(request.headers.get('Sec-GPC')==='1'||request.headers.get('DNT')==='1')return reply(204)
+ const mime=request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+ if(!['application/json','text/plain'].includes(mime))return reply(415)
+ if(!db)return reply(503)
+ if(!request.body)return reply(400)
+ if(Number(request.headers.get('Content-Length'))>usageLimit)return reply(413)
+ let rows
+ try{
+  const reader=request.body.getReader(),buf=new Uint8Array(usageLimit)
+  let len=0
+  for(;;){
+   const {done,value}=await reader.read()
+   if(done)break
+   if(len+value.length>buf.length){await reader.cancel();return reply(413)}
+   buf.set(value,len);len+=value.length
+  }
+  rows=usageRows(JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(buf.subarray(0,len))),Date.now())
+ }catch{return reply(400)}
+ // All rows in a request commit together. Retry only a missing-table failure.
+ const write=()=>db.batch(rows.map(row=>db.prepare(usageWrite).bind(...row)))
+ try{
+  try{await write()}catch(e){
+   if(!String(e).includes('no such table: tibo_usage_hour'))throw e
+   await db.batch([db.prepare(usageTable),db.prepare(usageView)])
+   await write()
+  }
+  return reply(204)
+ }catch{return reply(503)}
+}
+
+// Owner reporting. The D1 console is the only enrollment channel. Only a
+// digest of a short-lived random browser secret is registered by the owner.
+// The public repository contains neither the template nor the enrollment.
+async function ownerReport(request,db,path){
+ const h={'Content-Type':'text/html; charset=utf-8','Cache-Control':'private, no-store, max-age=0','Vary':'Cookie',
+  'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY',
+  'Cross-Origin-Resource-Policy':'same-origin','Cross-Origin-Opener-Policy':'same-origin',
+  'X-Robots-Tag':'noindex, nofollow, noarchive',
+  'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; connect-src 'none'"}
+ const send=(status,body,extra={})=>new Response(body,{status,headers:{...h,...extra}})
+ const shell=body=>'<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Tibo Time · Private</title><style>body{background:#fcf8f3;color:#301e30;font:16px/1.55 system-ui;max-width:610px;margin:14vh auto;padding:20px}code{display:block;padding:20px;background:#233d36;color:#fff;border-radius:14px;word-break:break-all;user-select:all}a{color:#22654f}</style><strong>Tibo Time</strong>'+body+'</html>'
+ const denied=()=>send(403,shell('<h1>Private report</h1><p>Open this link in the browser registered by the owner.</p>'))
+ if(request.method!=='GET')return send(405,'',{Allow:'GET'})
+ if(!db||new URL(request.url).protocol!=='https:')return denied()
+ const key='__Host-teatimeOwnerV1'
+ const hex=data=>Array.from(new Uint8Array(data),n=>n.toString(16).padStart(2,'0')).join('')
+ const hash=value=>crypto.subtle.digest('SHA-256',new TextEncoder().encode('tibo-time:insights:v1:'+value)).then(hex)
+ const cookie=(request.headers.get('cookie')||'').split(';').map(s=>s.trim()).find(x=>x.startsWith(key+'='))?.slice(key.length+1)
+ const digest=/^[a-f0-9]{64}$/.test(cookie||'')?await hash(cookie):null
+ const setup=path==='/insights/setup'
+ if(!digest&&!setup)return denied()
+ try{
+  const registered=await read(db,'insights:owner:v1')
+  if(setup){
+   if(registered)return registered===digest?send(303,'',{Location:'/insights'}):denied()
+   const token=digest?cookie:hex(crypto.getRandomValues(new Uint8Array(32)))
+   return send(200,shell('<h1>Browser registration</h1><p>This fingerprint does not provide report access. Only the Cloudflare account owner can register a browser in D1.</p><code>'+await hash(token)+'</code><p><a href="/insights">Check access</a></p>'),digest?{}:{'Set-Cookie':key+'='+token+'; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax; Path=/'})
+  }
+  if(!digest||registered!==digest)return denied()
+  const template=await read(db,'insights:template:v1')
+  const mark='const seed=[];const capturedAt=0'
+  if(!template?.includes(mark))return send(503,shell('<h1>Preparing the report</h1><p>Reload in a moment.</p>'))
+  const q='SELECT day,hour,section,counts,users FROM tibo_usage_report ORDER BY day DESC,hour,section'
+  const {results}=await db.prepare(q).all()
+  const rows=JSON.stringify(results).replaceAll('<','\\u003c')
+  return send(200,template.replace(mark,()=> 'const seed='+rows+';const capturedAt='+Date.now()))
+ }catch{return send(503,shell('<h1>Report unavailable</h1><p>Reload in a moment.</p>'))}
+}

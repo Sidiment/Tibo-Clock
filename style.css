@@ -929,3 +929,18 @@ body.focus #studyFloor .seatSpeech,#studyFloor .seatSpeech[hidden]{display:none!
  #studyFloor .seatSpeech{animation:teaSay .17s ease-out both}
  @keyframes teaSay{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 }
+
+#regularTools .creator,#studyTools .creator{align-items:center;justify-content:center;width:32px;min-height:32px;flex:0 0 32px;padding:0;border-radius:50%;text-decoration:none}
+#regularTools .creator svg,#studyTools .creator svg{width:14px;height:14px;fill:currentColor;stroke:none;display:block}
+#regularTools .creator:is(:hover,:focus-visible),#studyTools .creator:is(:hover,:focus-visible){background:var(--pill);color:var(--ink);text-decoration:none}
+
+#usagePrivacy:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:0 10px;font-size:12px;margin-top:5px}
+#usageOpt{min-height:27px;color:inherit;text-decoration:underline;text-underline-offset:3px}
+#usageOpt:not(:disabled):hover{color:var(--accent)}
+#usageOpt:disabled{cursor:default;text-decoration:none}
+#usageNote{width:auto;margin:0}
+
+#durationForm .timerAudio{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:6px}
+#durationForm .timerAudio label{display:inline-flex;align-items:center;gap:7px;cursor:pointer}
+#timerChime{accent-color:#a3422c;width:15px;height:15px;margin:0}
+#durationForm #tryChime{font:600 12px var(--ui);color:inherit;background:transparent;padding:7px 8px;border:1px solid var(--line);border-radius:12px}
