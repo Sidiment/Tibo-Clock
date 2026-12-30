@@ -6,6 +6,11 @@
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
 <link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=25">
+<style>
+#chromeExtension{flex:0 0 32px;height:34px;color:var(--mute);border-radius:10px}
+#chromeExtension svg{width:16px;height:16px}
+#chromeExtension:is(:hover,:focus-visible){background:var(--pill);color:var(--ink)}
+</style>
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -17,6 +22,7 @@
 <header class="wrap"><a id="normalBrand" class="logo for-normal" href="./"><svg class="mark" viewBox="0 0 32 28" shape-rendering="crispEdges"><path fill="#301d31" d="M10 2h12v2h4v3h2v8h3v9h-3v2H4v-2H1v-9h3V7h2V4h4z"/><path fill="#f44a35" d="M10 5h12v2h3v8H7V7h3z"/><path fill="#a83037" d="M7 12h18v4H7z"/><path fill="#fff6d0" d="M4 17h24v4H4zM10 7h7v2h-5v2h-2z"/><path fill="#c6a09c" d="M6 21h20v2H6z"/></svg>Tibo Time</a>
 <div id="regularTools" class="for-normal">
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
+<a id="chromeExtension" href="https://github.com/Sidiment/Tibo-Clock/releases/tag/new-tab-v1.0.0" target="_blank" rel="noopener noreferrer" title="Get the Chrome extension" aria-label="Get the Chrome extension"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h4V4a2.5 2.5 0 0 1 5 0v1h3a2 2 0 0 1 2 2v3h1a2.5 2.5 0 0 1 0 5h-1v4a2 2 0 0 1-2 2h-4v-1a2.5 2.5 0 0 0-5 0v1H5a2 2 0 0 1-2-2v-4h1a2.5 2.5 0 0 0 0-5H3V7a2 2 0 0 1 2-2Z"/></svg></a>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
 <button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
