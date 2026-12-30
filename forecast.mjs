@@ -27,7 +27,22 @@ function cancelled(p) {
   if (/^(cancelled|canceled|postponed|delayed)$/.test(p.analysis.status)) return true
   const s = (p.text || '').replace(/’/g,"'").trim()
   if (/^RT\b|\?|\b(?:not|never|isn't) (?:cancel\w*|delayed|postponed)\b/i.test(s)) return false
-  return /\b(?:no (?:more |new |global )?resets?|(?:won't|will not|can't) (?:be |do |ship |a |another )*reset|resets?[^.!?]{0,50}\b(?:cancelled|canceled|postponed|delayed)|(?:cancell?ed|postponed|delayed|cancelling|canceling) (?:the |today's |tomorrow's |this )*reset)\b|取消重置|重置已取消|重置推迟/i.test(s)
+  if (/\b(banked|manual|password|factory|device|router)\b/i.test(s)) return false
+  return /\b(?:no (?:more |new |global )?resets?|(?:won't|will not|can't) (?:be |do |ship |a |another )*reset|resets?[^.!?]{0,50}\b(?:cancelled|canceled|postponed|delayed|called off|won't happen|not happening)|(?:cancell?ed|postponed|delayed|cancelling|canceling|called off) (?:the |today's |tomorrow's |this )*reset)\b|取消重置|重置已取消|重置推迟/i.test(s)
+}
+
+function imminent(p) {
+  if (p.analysis.status === 'imminent') return true
+  if (p.analysis.status !== 'discussion' || p.analysis.category !== 'reset') return false
+  const text = (p.text || '').trim()
+  if (/^RT\b|\?|["“”]|\b(?:banked|manual|if|not|never|might|could|maybe|no|kidding|tomorrow|yesterday)\b/i.test(text)) return false
+  return /\breset (?:is |will be )?(?:imminent|incoming|soon|any ?time now|about to (?:happen|land))\b|\babout to reset\b|即将重置|马上重置/i.test(text)
+}
+
+function hintFor(p, prior) {
+  if (p.id === '2138064766333804799') return true
+  if (p.isReply && ![p.parentId,p.rootId,p.parent?.id,p.root?.id].includes(prior.id)) return false
+  return /^(?:when (?:is|would be) a good time|any ?time now|are you ready for (?:a |the )?reset)[?.! ]*$/i.test((p.text || '').trim())
 }
 
 const none = (reason,post) => ({target:0, mode:'none', reason, post, sample:[]})
@@ -47,42 +62,53 @@ export function forecast(feed, now = Date.now()) {
     return true
   })
   const observed = Date.parse(observations[0]?.at) || 0
-  const post = posts.find(p => ['forecast','confirmed'].includes(p.analysis.status) || cancelled(p))
+  const post = posts.find(p => ['forecast','confirmed'].includes(p.analysis.status) || cancelled(p) || imminent(p))
   const announced = Date.parse(post?.at) || 0
   if (post && announced > observed) {
     const a = post.analysis
-    if (cancelled(post)) return none('Tibo 已取消或推迟安排，等待新的预告。',post)
-    if (a.status === 'forecast') {
+    if (cancelled(post)) return none('Tibo canceled or postponed the reset. Waiting for a new announcement.',post)
+    if (a.status === 'forecast' || imminent(post)) {
       const target = Date.parse(a.target)
       if (Number.isFinite(target)) {
         const mode = ['by','around'].includes(a.timing) ? a.timing : 'at'
-        const reason = {by:'原帖给出的是最晚时间，重置可能提前发生。',around:'原帖只给出了大致时间，实际重置可能提前或延后。',at:'时间来自 Tibo 的预告。是否到账请查看个人用量页。'}[mode]
+        const reason = {by:'Tibo gave a deadline. The reset may happen earlier.',around:'Tibo gave an approximate time. The reset may happen earlier or later.',at:'Tibo announced this time. Check your usage page to see if your limits have reset.'}[mode]
         return {target,mode,reason,post,sample:[]}
       }
-      if (!a.day) return none('Tibo 提到即将重置，尚未给出可确定的日期或时刻。',post)
-      const hint = posts.find(p=>Date.parse(p.at)>announced && !p.isReply &&
-        (p.id==='2138064766333804799' || /^(when (is|would be) a good time|any ?time now|are you ready for (a |the )?reset)[?.! ]*$/i.test(p.text||'')))
-      if(hint && wall(Date.parse(hint.at)).date===a.day){
-        const tomorrow=new Date(Date.parse(a.day+'T00:00:00Z')+day).toISOString().slice(0,10)
-        return {target:instant(tomorrow,0)-1000,mode:'window',post:hint,prior:post,sample:[],
-          reason:'Tibo 先预告次日重置，随后又问大家什么时候合适。综合两条动态，推测随时可能重置。倒计时显示预告日按美西时间还剩多久，未承诺在午夜或某个具体时刻到账。'}
+      if (!a.day) {
+        const until = announced + day
+        if (now >= until) return none('More than 24 hours have passed without a reset confirmation.',post)
+        if (/\b(?:next (?:week|month|year)|in \d+ (?:days?|weeks?|months?)|someday)\b/i.test(post.text || ''))
+          return none('Tibo mentioned a future reset without specifying a date.',post)
+        return {target:0,mode:'anytime',until,post,sample:[],
+          reason:'Tibo signaled a reset without naming a time. This alert stays up for 24 hours unless new information arrives.'}
+      }
+      const start = instant(a.day,0)
+      if (!start) return none('The date is unclear. Check the original post.',post)
+      const tomorrow = new Date(Date.parse(a.day+'T00:00:00Z')+day).toISOString().slice(0,10)
+      const until = instant(tomorrow,0)
+      if (now >= until) return none('The announced day has ended in Pacific time. We haven’t seen confirmation of a reset.',post)
+      if (now >= start) {
+        const hint = posts.find(p=>Date.parse(p.at)>announced && Date.parse(p.at)>=start && hintFor(p,post))
+        return {target:0,mode:'anytime',until,post:hint || post,prior:hint ? post : undefined,sample:[],
+          reason:hint ? 'Tibo announced a reset for today, then asked about timing. It could happen anytime. No exact time is confirmed.' :
+            'Tibo announced a reset for today, Pacific time. It could happen anytime.'}
       }
       // Freeze the sample at announcement time, even after the estimate passes.
       const sample = observations.filter(o => Date.parse(o.at) >= announced-60*day).slice(0,8)
-      if (!sample.length) return none('Tibo 只给出日期。预告前 60 天内没有可用的重置观测记录。',post)
+      if (!sample.length) return none('Tibo gave a date only. No reset observations were available in the previous 60 days.',post)
       const seconds = sample.map(o=>wall(Date.parse(o.at)).seconds).sort(ascending)
       const rank = Math.ceil(sample.length*0.75)
       const estimate = instant(a.day,Math.round(seconds[rank-1]/60))
-      if (!estimate) return none('无法唯一确定该日期的美西时刻，等待更多信息。',post)
-      return {target:estimate,mode:'day',post,sample,
-        reason:'Tibo 只预告了日期。将预告前 60 天内最近 '+sample.length+' 次重置的美西观测时刻从早到晚排列，取第 '+rank+' 个（第 75 百分位），四舍五入到分钟。这个时刻仅供参考。'}
+      if (!estimate) return none('The estimated Pacific time is ambiguous. Waiting for more information.',post)
+      return {target:estimate,mode:'day',until:start,post,sample,
+        reason:'Tibo gave a date only. This estimate uses the 75th percentile of the last '+sample.length+' observed reset times in the prior 60 days, rounded to the nearest minute in Pacific time.'}
     }
   }
   const sample = observations.slice(0,8)
-  if (sample.length < 2) return none('缺少明确预告，至少需要两次重置观测才能估算间隔。')
+  if (sample.length < 2) return none('No new time announced. We need at least two observed resets to estimate the next one.')
   const gaps = sample.slice(1).map((o,i)=>Date.parse(sample[i].at)-Date.parse(o.at)).sort(ascending)
   const median = (gaps[Math.floor(gaps.length/2)] + gaps[Math.floor((gaps.length-1)/2)]) / 2
   return {target:Math.max(observed,announced)+median, mode:'history',sample,
     post:announced > observed ? post : undefined,
-    reason:'暂无新的时间预告。从最近一次重置确认或观测时间起，按最近 '+gaps.length+' 个重置间隔的中位数估算。历史间隔变化较大，可信度较低。'}
+    reason:'No new time announced. This low-confidence estimate adds the median of the last '+gaps.length+' reset intervals to the latest observed or confirmed reset.'}
 }

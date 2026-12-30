@@ -71,6 +71,8 @@ function infer(posts) {
 const local = JSON.parse(await readFile(feedPath, 'utf8'))
 const live = await hydrate()
 const previous = merge(local.posts, live.posts ?? [])
+const summaries = new Map(local.posts.filter(p=>p.summary).map(p=>[p.id,p.summary]))
+for (const p of previous) if (summaries.has(p.id)) p.summary = summaries.get(p.id)
 const fresh = await collect(previous)
 if (!fresh.sources.some(s => s.ok)) {
   if (live.posts?.length) throw Error('No fresh source. Keeping published feed.')

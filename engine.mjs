@@ -1,23 +1,23 @@
 // Editorial readings of ambiguous posts. Times refer to the target, not delivery.
 const curated = new Map([
-  ['2125299248782778588', ['promo','banked','Business 用户可获备用重置，符合条件的 Fast 模式优惠持续至 2026 年 12 月 31 日。']],
-  ['2138064766333804799', ['reset','discussion','结合前一天“明天再重置”的预告，这句提问暗示随时可能重置。Tibo 还没给出确切时间。']],
-  ['2138024890246799435', ['other','other','回复书架索引的例子，谈到购物场景。']],
-  ['2137980066672112019', ['event','other','向用户征集新一年的产品改进建议。']],
-  ['2137718503365054966', ['other','other','解释分词、重试和工具调用如何影响完成任务的实际成本。']],
-  ['2137716780995125550', ['other','other','回应模型价格比较，话题是任务效率。']],
-  ['2137714741552595054', ['reset','forecast','在前一次重置的讨论中明确说明天还会重置。按美西日期是 12 月 29 日，未给具体时刻。',{day:'2026-12-29'}]],
-  ['2137685978311720999', ['reset','forecast','预告美西 12 月 28 日下午 4 点前重置。',{target:'2026-12-29T00:00:00.000Z',timing:'by'}]],
-  ['2137338978378641753', ['reset','discussion','提到下午 4 点按下按钮和 10 至 15 分钟的延迟，没有明说按了什么。']],
-  ['2137032230476333092', ['other','other','讨论假期 GPU 负载，未提重置。']],
-  ['2136996318010884315', ['other','other','调侃对方的用户名，未发布新的额度消息。']],
-  ['2136995950824673692', ['reset','forecast','确认此前 Plus 延迟已解决，并预告次日下午 4 点前再次重置。',{target:'2026-12-28T00:00:00.000Z',timing:'by'}]],
-  ['2136713824992731588', ['reset','discussion','提出连续几天重置的想法，未给出逐日安排。']],
-  ['2136595292728484104', ['reset','forecast','预告第二轮节日重置，美西 12 月 26 日下午 4 点前。',{target:'2026-12-27T00:00:00.000Z',timing:'by'}]],
-  ['2136547424890200433', ['reset','forecast','预告美西 12 月 25 日下午 1 点前重置。',{target:'2026-12-25T21:00:00.000Z',timing:'by'}]],
-  ['2135894450614550969', ['other','other','发布音效生成功能，重置按钮只是演示例子。']],
-  ['2134413765903069224', ['reset','discussion','提到恢复至 100%，没有明确说明适用范围。']],
-  ['2134162240869916889', ['reset','forecast','预告次日下午 4 点前重置。',{target:'2026-12-20T00:00:00.000Z',timing:'by'}]]
+  ['2125299248782778588', ['promo','banked','Business users get a banked reset. The Fast mode offer runs through Dec 31, 2026 for eligible users.']],
+  ['2138064766333804799', ['reset','discussion','After yesterday’s announcement, this could hint at an imminent reset. Tibo gave no exact time.']],
+  ['2138024890246799435', ['other','other','Tibo wants a grocery version of the bookshelf index.']],
+  ['2137980066672112019', ['event','other','Tibo asks what to improve in the new year.']],
+  ['2137718503365054966', ['other','other','Tokenization, retries and tool calls affect the cost of a finished task.']],
+  ['2137716780995125550', ['other','other','Tibo weighs in on how to compare model costs.']],
+  ['2137714741552595054', ['reset','forecast','Tibo promised another reset on Dec 29 Pacific time, with no exact hour.',{day:'2026-12-29'}]],
+  ['2137685978311720999', ['reset','forecast','Tibo announced a reset by 4 PM PT on Dec 28.',{target:'2026-12-29T00:00:00.000Z',timing:'by'}]],
+  ['2137338978378641753', ['reset','discussion','Tibo said he pressed a button at 4 PM and expected a 10–15 minute delay. He didn’t say which button.']],
+  ['2137032230476333092', ['other','other','Holiday GPU demand came up, with no mention of a reset.']],
+  ['2136996318010884315', ['other','other','Tibo joked about a username without announcing a change to limits.']],
+  ['2136995950824673692', ['reset','forecast','Tibo confirmed the Plus delay was over and promised another reset by 4 PM PT the next day.',{target:'2026-12-28T00:00:00.000Z',timing:'by'}]],
+  ['2136713824992731588', ['reset','discussion','Tibo floated a few days of daily resets without setting a schedule.']],
+  ['2136595292728484104', ['reset','forecast','Tibo promised a second holiday reset by 4 PM PT on Dec 26.',{target:'2026-12-27T00:00:00.000Z',timing:'by'}]],
+  ['2136547424890200433', ['reset','forecast','Tibo announced a Christmas reset by 1 PM PT on Dec 25.',{target:'2026-12-25T21:00:00.000Z',timing:'by'}]],
+  ['2135894450614550969', ['other','other','The reset button was an example in a sound generation demo.']],
+  ['2134413765903069224', ['reset','discussion','Tibo said usage was back to 100% but didn’t specify which plans.']],
+  ['2134162240869916889', ['reset','forecast','Tibo promised a reset by 4 PM PT the next day.',{target:'2026-12-20T00:00:00.000Z',timing:'by'}]]
 ])
 const LA = 'America/Los_Angeles'
 const format = new Intl.DateTimeFormat('en-CA',{timeZone:LA,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
@@ -75,32 +75,36 @@ export function analyze(post) {
   const discussion = reason => result('reset','discussion',reason)
   const unrelated = /\b(password|factory|device|git|computer|router|browser|clock|timer|account settings|game|button sound)\b/i.test(s) && !quota.test(s)
   if (reset.test(s) && !unrelated) {
-    if (!own || /^RT\b/i.test(own)) return discussion('仅见摘要或转发，无法据此确认新安排。')
+    if (!own || /^RT\b/i.test(own)) return discussion('A summary or repost alone can’t confirm a new reset.')
     if (/\b(cancel(?:led|ed|ling|ing)?|called off|postponed?|delayed|scratch that|nevermind|never mind|won't happen|won't be|no longer|not happening|no reset|false alarm|just kidding|joking|kidding|jk)\b/i.test(own))
-      return discussion('原文提到取消、延期或保留意见，暂不据此安排倒计时。')
+      return discussion('Tibo flagged a possible change of plans. Timing is uncertain.')
     if (/\b(banked|bank|manual|redeem|claim|save for later)\b/i.test(s)) {
       if (/\b(deposited|added|available|granted|credited|can now|sent|gave|giving|landed)\b/i.test(s) && !/\b(not|no|if|might|maybe)\b|\?/i.test(s))
-        return result('reset','banked','提及可自行使用的重置机会，请到账户中核对。')
-      return discussion('讨论储备或手动重置，不能判定自动重置时间。')
+        return result('reset','banked','Check your account for a reset you can use later.')
+      return discussion('The post discusses manual resets and gives no automatic reset time.')
     }
     const claim = own.split(/(?<=[.!?])\s+/).filter(line=>reset.test(line) &&
       !/\?|\b(no|not|never|without|won't|don't|didn't|can't|isn't|haven't|hasn't|aren't|if|unless|wish|hope|maybe|might|could|should we|how about|would|rumou?r|unlikely|cancelled|canceled|delayed|yesterday|last week|last night)\b|["“”]/i.test(line))
     for (const line of claim) {
       if (/\b(?:(?:i|we)(?:'ll| will| are going to|'re going to) (?:\w+ ){0,3}(?:a |another )?reset|(?:usage |rate )?limits? will (?:be )?reset|reset (?:is |will be )?(?:lands?|landing|coming|scheduled|happening|will land|will happen|will go live|going out|goes live)|(?:^|another |next |a )reset (?:tomorrow|today|tonight|by|at|before|around))\b/i.test(line)) {
         const when = clock(line,post.at)
-        return result('reset','forecast',when.target ? '原文明确预告重置时间，到账情况仍需核对。' :
-          when.day ? '原文预告了重置日期，具体时刻待确认。' : '原文明确预告重置，尚无可确定的时间。',when)
+        return result('reset','forecast',when.target ? 'Tibo announced a reset time. Check your account for delivery.' :
+          when.day ? 'Tibo gave a date but no exact time.' : 'Tibo announced a reset without specifying when.',when)
       }
     }
     if (claim.some(line=>/\b(?:(?:we|i)(?: have|'ve| just| have just) reset|(?:limits?|usage) (?:have |has |were |was |now |just )(?:now |just )?(?:been )?reset|reset (?:has |is |just )?(?:landed|done|completed|live|rolled out|finished|went out))\b/i.test(line)))
-      return result('reset','confirmed','Tibo 表示已重置，个人到账情况以用量页为准。')
-    return discussion('提到了重置，但未确认新的重置安排。')
+      return result('reset','confirmed','Tibo says the reset landed. Check your usage page.')
+    return discussion('Tibo mentioned a reset without announcing a new one.')
   }
   if (/\b(promo\w*|discount\w*|giveaway|coupon\w*|free (month|trial|credits?)|gift(?:ing|ed)?|\d+[x×] (?:usage|limits?)|double (?:usage|limits?))\b|\d+% off|优惠|促销|赠送/i.test(s))
-    return result('promo','other','涉及订阅优惠或用量变化，适用条件详见原帖。')
+    return result('promo','other','See the post for offer details and eligibility.')
   if (/\b(hackathon|meetup|livestream|webinar|devday|workshop|challenge|contest|join us|register|ama|event)\b|活动|报名/i.test(s))
-    return result('event','other','涉及活动安排或参与方式，请核对原帖。')
-  if (!unrelated && thread) return discussion('上文提及重置，Tibo 本条回复未明确宣布安排。')
-  if (!unrelated && topic) return discussion('模型判断话题可能涉及用量重置，原文未给出明确承诺。')
-  return result('other','other','未发现明确的重置、优惠或活动信息。')
+    return result('event','other','See the post for event details and how to join.')
+  if (!unrelated && thread) return discussion('The thread mentions a reset. Tibo’s reply gives no schedule.')
+  if (hints.model==='Codex CLI') {
+    if (!unrelated && hints.category==='reset') return discussion('Codex found a possible reset discussion in the conversation.')
+    if (['event','promo'].includes(hints.category)) return result(hints.category,'other','Codex flagged this post. Check the original for details.')
+  }
+  if (!unrelated && topic) return discussion('AI flagged a possible reset discussion. Tibo made no clear commitment.')
+  return result('other','other','No clear reset, offer or event announcement.')
 }
