@@ -1,4 +1,4 @@
-import { analyze } from './engine.mjs'
+import { analyze } from './engine.mjs?v=5'
 
 const minute = 60000
 const day = 1440 * minute
@@ -64,7 +64,9 @@ export function forecast(feed, now = Date.now()) {
   const observed = Date.parse(observations[0]?.at) || 0
   const post = posts.find(p => ['forecast','confirmed'].includes(p.analysis.status) || cancelled(p) || imminent(p))
   const announced = Date.parse(post?.at) || 0
-  if (post && announced > observed) {
+  // A single account receiving the reset does not end a stated rollout window.
+  const rolling = post?.analysis.rollout && now < Date.parse(post.analysis.target)
+  if (post && (announced > observed || rolling)) {
     const a = post.analysis
     if (cancelled(post)) return none('Tibo canceled or postponed the reset. Waiting for a new announcement.',post)
     if (a.status === 'forecast' || imminent(post)) {
@@ -72,7 +74,7 @@ export function forecast(feed, now = Date.now()) {
       if (Number.isFinite(target)) {
         const mode = ['by','around'].includes(a.timing) ? a.timing : 'at'
         const reason = {by:'Tibo gave a deadline. The reset may happen earlier.',around:'Tibo gave an approximate time. The reset may happen earlier or later.',at:'Tibo announced this time. Check your usage page to see if your limits have reset.'}[mode]
-        return {target,mode,reason,post,sample:[]}
+        return {target,mode,reason: a.rollout ? a.reason : reason,post,sample:[]}
       }
       if (!a.day) {
         const until = announced + day

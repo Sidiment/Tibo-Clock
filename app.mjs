@@ -1,5 +1,5 @@
-import {forecast} from './forecast.mjs?v=4'
-import {analyze} from './engine.mjs?v=4'
+import {forecast} from './forecast.mjs?v=5'
+import {analyze} from './engine.mjs?v=5'
 import {quick} from './quick.mjs'
 
 const $=id=>document.getElementById(id)
@@ -187,6 +187,9 @@ function render(){
    const body=p.text||p.summary||'Open on X'
    $('evidence').innerHTML=original(p,(p.text?'“':'')+body.slice(0,36)+(body.length>36?'…':'')+(p.text?'”':''))
    $('credit').innerHTML=stamp(p.at)+why
+ }else if(p?.analysis?.rollout && pred.mode==='by'){
+   $('evidence').textContent=live?'Rolling out by '+new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(pred.target):'Deadline passed · awaiting confirmation'
+   $('credit').innerHTML=original(p,'Tibo on X')+' · '+rowFmt.format(new Date(p.at))+why
  }else{
    const kind=({history:'Estimate',by:'By',day:'Estimate',at:'Announced',around:'Around'})[pred.mode]
    $('evidence').textContent=live?kind+' · '+stamp(pred.target):pred.target?'Estimate passed · awaiting confirmation':'No new time announced'

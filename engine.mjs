@@ -1,5 +1,6 @@
 // Editorial readings of ambiguous posts. Times refer to the target, not delivery.
 const curated = new Map([
+  ['2138086935554113935', ['reset','forecast','Tibo says the reset is rolling out and should reach accounts by 6 PM PST on Dec 29. Individual accounts can update earlier.',{target:'2026-12-30T02:00:00.000Z',timing:'by',rollout:true}]],
   ['2125299248782778588', ['promo','banked','Business users get a banked reset. The Fast mode offer runs through Dec 31, 2026 for eligible users.']],
   ['2138064766333804799', ['reset','discussion','After yesterday’s announcement, this could hint at an imminent reset. Tibo gave no exact time.']],
   ['2138024890246799435', ['other','other','Tibo wants a grocery version of the bookshelf index.']],
@@ -74,6 +75,16 @@ export function analyze(post) {
   const topic = hints.relevance >= .82 && (hints.announced >= .65 || quota.test(s) || !!post.isReply)
   const discussion = reason => result('reset','discussion',reason)
   const unrelated = /\b(password|factory|device|git|computer|router|browser|clock|timer|account settings|game|button sound)\b/i.test(s) && !quota.test(s)
+  // Short rollout notices can quote an earlier signal without repeating “reset”.
+  const inResetThread = [post.parentId,post.rootId,post.parent?.id,post.root?.id]
+    .some(id=>id && curated.get(String(id))?.[0]==='reset')
+  if (!unrelated && (inResetThread || (reset.test(own) && quota.test(own))) &&
+      /\b(?:will be propagated|will finish rolling out|will have rolled out|will reach everyone)\s+by\b/i.test(own) &&
+      !/\?|^RT\b|["“”]|\b(?:if|not|no|maybe|might|could|hope|unlikely|delayed|cancelled|canceled|banked|manual)\b/i.test(own)) {
+    const when = clock(own,post.at)
+    if (when.timing==='by' && Date.parse(when.target)>Date.parse(post.at))
+      return result('reset','forecast','Tibo gave a rollout deadline. Individual accounts may update earlier.',{...when,rollout:true})
+  }
   if (reset.test(s) && !unrelated) {
     if (!own || /^RT\b/i.test(own)) return discussion('A summary or repost alone can’t confirm a new reset.')
     if (/\b(cancel(?:led|ed|ling|ing)?|called off|postponed?|delayed|scratch that|nevermind|never mind|won't happen|won't be|no longer|not happening|no reset|false alarm|just kidding|joking|kidding|jk)\b/i.test(own))
