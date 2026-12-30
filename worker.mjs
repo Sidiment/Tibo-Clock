@@ -488,9 +488,11 @@ const firstStart='2026-12-30T01:16:45.000Z'
 const historyPrefix=prefix+'history:'
 const roundKey=n=>historyPrefix+String(n).padStart(16,'0')
 const lifeKey=prefix+'lifecycle'
-const firstState={phase:'celebrate',phaseUntil:Date.parse('2026-12-30T02:30:00Z'),
+const firstState={phase:'celebrate',phaseUntil:Date.parse('2026-12-30T02:20:00Z'),
   reactionPoll:'rollout-2138086935554113935',last:Date.parse('2026-12-30T01:37:03.827Z')}
 const firstDeadline=Date.parse('2026-12-30T02:00:00Z')
+// This live event has an announced closing time, including on existing D1 installs.
+const closesAt=s=>s.phase==='celebrate'&&s.reactionPoll===firstState.reactionPoll?firstState.phaseUntil:s.phaseUntil
 const reportsFrom=state=>state.reportsFrom??(state.reactionPoll===firstState.reactionPoll?firstDeadline:0)
 const lifeSQL=`(SELECT v FROM tibo_time WHERE k='${lifeKey}')`
 const roundSQL=`COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='${prefix}round'),1)`
@@ -539,7 +541,8 @@ async function settle(db) {
   initialized.add(db)
 }
 function currentPhase(state,now=Date.now()) {
-  return state.phaseUntil && now>=state.phaseUntil?'coffee':state.phase
+  const end=closesAt(state)
+  return end && now>=end?'coffee':state.phase
 }
 function aggregate(row) {
   const state=JSON.parse(row.life)
@@ -548,7 +551,7 @@ function aggregate(row) {
   const counts=r?.counts||{now:+row.n_now,wait:+row.n_wait,skip:+row.n_skip}
   return {poll,round:+row.generation,counts,total:counts.now+counts.wait+counts.skip,
     roundStartedAt:r?.startAt||row.started,history:JSON.parse(row.history||'[]'),
-    closed:phase!=='vote',phase,phaseUntil:phase==='coffee'?0:state.phaseUntil,
+    closed:phase!=='vote',phase,phaseUntil:phase==='coffee'?0:closesAt(state),
     reportsFrom:reportsFrom(state),reactionPoll:state.reactionPoll,heat:JSON.parse(row.heat||'[]'),prayers:JSON.parse(row.prayers||'[]'),
     reactions:{got:Number(row.n_got),waiting:Number(row.n_waiting)}}
 }
@@ -557,6 +560,7 @@ async function lifecycle(db,writes,feed) {
   const state=JSON.parse(await read(db,lifeKey))
   const now=Date.now(), isoNow=new Date(now).toISOString()
   const previous=JSON.stringify(state)
+  state.phaseUntil=closesAt(state)
   const events=[]
   for (const p of list(feed.posts)) {
     const time=Date.parse(p.at)
@@ -595,6 +599,7 @@ async function lifecycle(db,writes,feed) {
   for(const e of events.sort((a,b)=>a.time-b.time)){
     expire(e.time)
     state.last=e.time
+    if(e.kind==='land'&&'rollout-'+e.id===firstState.reactionPoll&&e.time>=firstState.phaseUntil)continue
     if(e.kind==='vote'){
       if(state.phase!=='vote')open=true
       Object.assign(state,{phase:'vote',phaseUntil:e.until,reactionPoll:'',reportsFrom:0})
@@ -609,6 +614,7 @@ async function lifecycle(db,writes,feed) {
       const latest=Math.max(e.time,e.target||0)+1800000
       state.phaseUntil=state.phase==='celebrate'?Math.max(state.phaseUntil,latest):latest
       state.phase='celebrate'
+      state.phaseUntil=closesAt(state)
     }
   }
   expire(now)
@@ -681,7 +687,7 @@ async function cast(db,item) {
   const counter=voting?prefix:'poll:'+scope+':'
   const now=Date.now()
   // Values interpolated here have strict decimal / integer checks in ballot().
-  const gate=vote==='got'?`COALESCE(json_extract(${lifeSQL},'$.reportsFrom'),${scope===firstState.reactionPoll?firstDeadline:0})<=${now} AND `:''
+  const gate=scope===firstState.reactionPoll&&now>=firstState.phaseUntil?'0 AND ':''
   const validPhase=gate+`(json_extract(${lifeSQL},'$.phase')='${voting?'vote':'celebrate'}'
     AND json_extract(${lifeSQL},'$.phaseUntil')>${now} AND `+
     (voting?`${roundSQL}=${round}`:`json_extract(${lifeSQL},'$.reactionPoll')='${scope}'`)+')'
@@ -690,27 +696,37 @@ async function cast(db,item) {
   const receipt=vote==='waiting' && item.nonce?.toLowerCase()
   const guard=receipt?validPhase+` AND NOT EXISTS (SELECT 1 FROM tibo_time
     WHERE k='${key}:receipt' AND v='${receipt}')`:validPhase
-  const writes=[
-    db.prepare(`SELECT ${validPhase} AS accepted`),
+  const writes=[db.prepare(`SELECT ${validPhase} AS accepted`)]
+  const minuteKey=key+':minute'
+  const threshold=`COALESCE(json_extract(${lifeSQL},'$.reportsFrom'),${scope===firstState.reactionPoll?firstDeadline:0})`
+  // Once the clock crosses zero the early mark stays yellow. Release just the
+  // browser's live selection on its next tap, inside this same transaction.
+  if(!voting)writes.push(db.prepare(`UPDATE tibo_time SET v='early'
+    WHERE k=? AND v='got' AND ${guard} AND ${now}>=${threshold}
+    AND EXISTS(SELECT 1 FROM tibo_time WHERE k=? AND v < ? || ${threshold})`)
+    .bind(key,minuteKey,counter+'minute:'))
+  writes.push(
     db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?) AND ${guard}`)
       .bind(counter,key,vote),
     db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${guard}
       AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1`)
       .bind(counter+vote,key,vote)
-  ]
+  )
   if(!voting){
-    const minuteKey=key+':minute'
-    const bucket=counter+'minute:'+(Math.floor(now/60000)*60000)
+    const bucket=counter+'minute:'
+    const minute=Math.floor(now/60000)*60000
+    const bucketSQL=`? || CASE WHEN ${threshold} BETWEEN ${minute} AND ${now} THEN ${threshold} ELSE ${minute} END`
     if(vote==='got')writes.push(
-      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${guard}
+      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ${bucketSQL},'1' WHERE ${guard}
         AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
         ON CONFLICT(k) DO UPDATE SET v=v+1`).bind(bucket,key),
-      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
+      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,${bucketSQL} WHERE ${guard}
         AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
         ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(minuteKey,bucket,key)
     )
     else writes.push(
-      db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=(SELECT v FROM tibo_time WHERE k=?) AND ${guard}`).bind(minuteKey),
+      db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=(SELECT v FROM tibo_time WHERE k=?)
+        AND EXISTS(SELECT 1 FROM tibo_time WHERE k=? AND v='got') AND ${guard}`).bind(minuteKey,key),
       db.prepare(`DELETE FROM tibo_time WHERE k=? AND ${guard}`).bind(minuteKey),
       db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
         ON CONFLICT(k) DO UPDATE SET v=v+excluded.v`)
@@ -728,7 +744,9 @@ async function cast(db,item) {
   }
   writes.push(db.prepare(totals).bind(endHistory))
   const results=await db.batch(writes)
-  return {accepted:!!results[0].results[0].accepted,value:aggregate(results.at(-1).results[0])}
+  const accepted=!!results[0].results[0].accepted,value=aggregate(results.at(-1).results[0])
+  if(accepted&&vote==='got')value.recordedAt=now
+  return {accepted,value}
 }
 async function ballot(request) {
   if (!request.body || Number(request.headers.get('Content-Length'))>512) return null

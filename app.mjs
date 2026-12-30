@@ -13,6 +13,13 @@ const stamp=t=>fmt.format(new Date(t)).replace(' at ',' · ')
 const label={reset:'Reset',promo:'Offer',event:'Event',other:'Post'}
 const data={posts:[],sources:[],observations:[]}
 let pred,filter='all',limit=6,lastText,toastTimer,checked=0,online=false,busy=false,isLocal=false,attempts=[]
+let teaSchedule=null
+function teaClock(now=Date.now()){
+ return teaSchedule&&now>=teaSchedule.start&&now<teaSchedule.end
+}
+function teaLabel(end){
+ return new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(end)
+}
 function toast(text){
  $('toast').textContent=text;$('toast').hidden=false;clearTimeout(toastTimer)
  toastTimer=setTimeout(()=>$('toast').hidden=true,4200)
@@ -38,6 +45,7 @@ function showPost(p){
  '<small>Source · '+esc(p.source)+(p.scores?' · Context scored by '+esc(p.scores.model||'MobileBERT'):' · Text and context rules')+'</small>'+original(p))
 }
 $('why').onclick=()=>{
+ if(teaClock())return dialog('Tea Time', '<p>The reset poll closes at '+teaLabel(teaSchedule.end)+'. Stay here for a live lo-fi work session, or switch to white noise.</p><p>Yellow marks early check-ins. After the scheduled time, tap Got mine! again to add a green check-in.</p>'+quote(data.posts.find(x=>'rollout-'+x.id===teaSchedule.id),'Rollout announcement'))
  if(!pred)return showSources()
  dialog('Why this estimate?', '<p>'+esc(pred.reason)+'</p>'+quote(pred.prior,'Earlier post')+quote(pred.post,'Signal')+
  (pred.post?.parent?quote(pred.post.parent,'Replying to'):'')+
@@ -162,8 +170,22 @@ function catLabel(){$('meme').title=(paused?'Play':'Pause')+' coding cat';$('mem
 $('meme').onclick=()=>{paused=!paused;catLabel();if(!paused)requestAnimationFrame(play)}
 catLabel();play(0)
 function tick(){
- if(!pred)return
  const now=Date.now()
+ if(teaClock(now)){
+  const n=Math.ceil((teaSchedule.end-now)/1000)
+  const text=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(pad).join(':')
+  level=n<60?4:n<300?3:n<600?2:1
+  if(lastText!=='tea'+text){
+   lastText='tea'+text
+   $('why').firstChild.nodeValue='Tea Time starts in '
+   $('timer').innerHTML=pixels(text)
+   $('timer').setAttribute('aria-label',text+' until Tea Time')
+   $('evidence').textContent='Poll closes at '+teaLabel(teaSchedule.end)
+   $('credit').textContent='🎧 Go wild. Enjoy the lo-fi work session!'
+  }
+  return
+ }
+ if(!pred)return
  if(pred.until&&now>=pred.until){render();return}
  if(pred.observedAt){
   const n=Math.max(0,Math.floor((now-pred.observedAt)/1000))
@@ -200,6 +222,7 @@ function render(){
  if(pred.mode==='history'&&rollout?.analysis?.status==='confirmed'){
   pred={mode:'confirmed',target:0,observedAt:Date.parse(rollout.at),post:rollout,sample:[],reason:rollout.analysis.reason}
  }
+ if(teaClock()){lastText=null;tick();list();return}
  const p=pred.post
  const live=pred.target>Date.now()
  const anytime=pred.mode==='anytime'
@@ -368,7 +391,13 @@ function setupBallot(){
  let latest,previous=0,saving=false,loading=false,linked=false,timer,buttons,key,results=false
  let prayerTimer,prayerBusy=false,prayers=[]
  const expired=t=>t.phase!=='coffee'&&t.phaseUntil>0&&Date.now()>=t.phaseUntil
- const stored=()=>{const s=read(key);return !s.pending&&(latest.closed||s.round===latest.round)?s.vote:null}
+ const isEarly=t=>t.phase==='celebrate'&&Date.now()<t.reportsFrom
+ const stored=()=>{
+  const s=read(key)
+  if(s.pending||!latest.closed&&s.round!==latest.round)return null
+  if(s.vote==='got'&&latest.reportsFrom&&!isEarly(latest)&&!(s.recordedAt>=latest.reportsFrom))return null
+  return s.vote
+ }
  async function get(q=''){
   const r=await fetch(endpoint.href+q,{...opts,signal:AbortSignal.timeout(6500)})
   if(!r.ok)throw Error()
@@ -389,7 +418,7 @@ function setupBallot(){
   const t=latest
   dialog('Rounds & resets','<div id="roundArchive"></div><button type="button" id="olderRounds" hidden>Older rounds</button>'+
    '<h3>Reset history</h3><div id="resetArchive" role="status">Loading resets…</div>'+
-   '<small>Buttons count one current response per browser. The green row shows “Got mine!” reports. Each tap on “Still waiting” adds a prayer to the purple row.</small>')
+   '<small>Buttons count one current response per browser. Yellow marks early reports. After the scheduled time, tap “Got mine!” again to check in green. Each tap on “Still waiting” adds a prayer to the purple row.</small>')
   const history=$('roundArchive'),older=$('olderRounds'),logs=$('resetArchive')
   let before=Infinity
   function append(list){
@@ -469,7 +498,11 @@ function setupBallot(){
    if(t.phase==='coffee')one('.recap-count').textContent=t.reactionPoll?fmt(t.reactions.got-earlyCount(t))+' got it · '+fmt(t.reactions.waiting)+' waiting':votes(t.total)
    one('.round-history').textContent='Round '+fmt(t.round)+' final · '+votes(t.total)+' ↗'
    for(const k of names)one('[data-final="'+k+'"]').textContent=fmt(t.counts[k])
-   for(const b of buttons)b.querySelector('strong').textContent=fmt(t.reactions[b.dataset.vote]-(b.dataset.vote==='got'?earlyCount(t):0))
+   for(const b of buttons){
+    const got=b.dataset.vote==='got'
+    if(got)b.classList.toggle('before-time',isEarly(t))
+    b.querySelector('strong').textContent=fmt(got?(isEarly(t)?earlyCount(t):Math.max(0,t.reactions.got-earlyCount(t))):t.reactions.waiting)
+   }
   }
   for(const b of buttons){
    b.setAttribute('aria-pressed',String((b.dataset.vote||b.dataset.choice)===selected))
@@ -513,14 +546,14 @@ function setupBallot(){
   const r=await fetch(endpoint,{...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(9000)})
   const next=await r.json()
   if((!r.ok&&r.status!==409)||!valid(next))throw Error()
-  if(r.ok)localStorage.setItem(k,JSON.stringify({id,vote,round:t.round}))
+  if(r.ok)localStorage.setItem(k,JSON.stringify({id,vote,round:t.round,recordedAt:next.recordedAt}))
   else localStorage.setItem(k,JSON.stringify({...old,id}))
   if(r.ok&&!t.closed&&t.round===next.round)results=true
   accept(next,Date.now(),true)
-  if(!r.ok){toast(vote==='got'&&next.phase==='celebrate'?'FAKE NEWS?! 👀 Too early. Not counted!':'This round has closed. Your response was not counted.');return}
+  if(!r.ok){toast('This round has closed. Your response was not counted.');return}
   if(t.closed){
    if(vote==='got'&&latest.phase==='celebrate'){
-    toast('You’re back! Go ship something.')
+    toast(next.recordedAt<next.reportsFrom?'Before time? 👀 Saved in yellow.':'You’re back! Go ship something.')
     burst(b)
    }
   }else if(t.round!==next.round||next.closed)toast('Vote saved! Round '+t.round+' is closed.')
@@ -552,12 +585,6 @@ function setupBallot(){
  function choose(b){
   if(latest.phase==='coffee'||!buttons.includes(b))return
   if(expired(latest))return syncPhase()
-  if(b.dataset.vote==='got' && Date.now()<(latest.reportsFrom??(pred?.mode==='by'?pred.target:0))){
-   toast('FAKE NEWS?! 👀 Too early. Not counted!')
-   if(!paused&&!matchMedia('(prefers-reduced-motion:reduce)').matches)
-    b.animate?.([0,-5,5,-3,3,0].map(x=>({transform:'translateX('+x+'px)'})),{duration:320})
-   return
-  }
   if(b.dataset.vote==='waiting'){
    burst(b)
    const last=prayers.at(-1)
@@ -611,7 +638,20 @@ function setupBallot(){
    observedTime(t)
   }
   clearTimeout(timer)
-  if(t.phase!=='coffee'&&t.phaseUntil>0)timer=setTimeout(syncPhase,Math.min(2147483647,Math.max(0,t.phaseUntil-Date.now())))
+  const before=isEarly(t)
+  const next=before?Math.min(t.reportsFrom,t.phaseUntil):t.phaseUntil
+  if(t.phase!=='coffee'&&next>0)timer=setTimeout(()=>{
+   if(latest!==t)return
+   if(expired(t))syncPhase()
+   else activate(t)
+  },Math.min(2147483647,Math.max(0,next-Date.now())))
+  const showTea=t.phase==='celebrate'&&t.phaseUntil>0
+  if(changed||teaSchedule?.end!==t.phaseUntil||teaSchedule?.start!==t.reportsFrom){
+   teaSchedule=showTea?{start:t.reportsFrom||0,end:t.phaseUntil,id:t.reactionPoll}:null
+   lastText=null
+   if(teaClock())tick()
+   else if(changed&&t.phase!=='coffee')render()
+  }
   if(changed)setSitePhase(t.phase,t)
  }
  function atExpiry(t){
@@ -678,7 +718,8 @@ function renderHeat(box,t){
  const earlyTotal=early.reduce((a,b)=>a+b,0)
  const tag=box.querySelector('.early-reports')
  tag.hidden=!earlyTotal
- tag.textContent=earlyTotal+' early · not counted'
+ tag.textContent='Before time? 👀 · '+earlyTotal
+ tag.title='Early check-ins are yellow. Tap Got mine! again after the scheduled time to check in green.'
  const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',...(step>=3600000?{month:'short',day:'numeric'}:{})})
  const last=Math.max(0,Math.min(n-1,Math.floor((end-start)/step)))
  const peak=Math.max(...values),most=Math.max(...taps)
@@ -767,6 +808,7 @@ function setupStudyRoom(){
    }
    phase=next
    switchView()
+   if(signalChanged&&next==='coffee'&&!paused)teaArrival(view)
   },update:presence.update
  }
 }
@@ -1175,3 +1217,31 @@ $('visitors').onclick=()=>dialog('Visitors','<p>'+esc($('visitors').textContent)
  '<small>The total is public and approximate. A request to '+ext('https://countapi.mileshilliard.com/','Count API')+' sends the site key and normal connection data, without a personal identifier or page referrer.</small>')
 visitorCount(true)
 
+
+
+// A short shower of pixel notes, stars and tapioca pearls for the live handoff.
+function teaArrival(room){
+ if(!room || room.hidden || document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches || room.querySelector('.tea-arrival'))return
+ const burst=document.createElement('div')
+ burst.className='tea-arrival'
+ burst.setAttribute('aria-hidden','true')
+ const colors=['#66263f','#fff4b1','#d44436','#fffbea']
+ const small=window.matchMedia('(max-width:650px)').matches
+ const count=small?18:28
+ for(let i=0;i<count;i++){
+  const p=document.createElement('i')
+  const side=i%2?1:-1
+  // Dense at the start, then slow to a handful of drifting notes.
+  const t=i/(count-1)
+  const x=3+(i*17%25)
+  p.style.left=(side<0?x:100-x)+'%'
+  p.style.color=colors[(i+Math.floor(i/4))%colors.length]
+  p.style.animationDelay=(3*t*t)+'s'
+  p.style.animationDuration=(1.85+1.15*t)+'s'
+  p.style.setProperty('--drift',side*(2+i%6)+'cqw')
+  p.style.setProperty('--tilt',side*(8+i%5*4)+'deg')
+  burst.append(p)
+ }
+ room.append(burst)
+ setTimeout(()=>burst.remove(),6000)
+}
