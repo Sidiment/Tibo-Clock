@@ -304,8 +304,12 @@ async function requestFeed(path,opts={}){
  return body
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
+// Older room bookmarks now use the same single-screen study room.
+const legacyRoom=['#chalk','#pixel','#type'].includes(location.hash)
+if(legacyRoom)history.replaceState(null,'',location.pathname+location.search+'#tea')
 const regular=setupRegularClock()
-setupFocus()
+const focusRoom=setupFocus(regular)
+if(legacyRoom)focusRoom?.show(true)
 const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
@@ -779,9 +783,10 @@ function setupStudyRoom(){
  presence.setActive(true)
  cafe.watch?.(()=>{if(document.hidden)queueMicrotask(presence.update)})
  function switchView(){
-  const active=phase==='coffee'||preview||!!(typeof focusStyle==='function'&&focusStyle())
+  const active=phase==='coffee'||preview
   if(open!==active){
    open=active
+   if(!active&&typeof focusRoom!=='undefined')focusRoom?.show(false)
    if(active)showPosts=false
    $('hero').hidden=active
    document.title=active?'Tea Time · Tibo Time':'Tibo Time · Codex reset tracker'
@@ -804,7 +809,7 @@ function setupStudyRoom(){
   preview=location.hash==='#tea'
   switchView()
  })
- if(preview||typeof focusStyle==='function'&&focusStyle())switchView()
+ if(preview)switchView()
  return {
   set(next){
    const signalChanged=phase!==null&&next!==phase
@@ -1625,371 +1630,314 @@ function makeSeating(){
   return {rows,seats,you:order[0]}
  }
 }
-// A quiet desk seen over the reader's shoulders. One logical cell is 48 × 40.
-function drawBack(ctx,x,y,seed,activity,t=0,dark=false){
- const ox=Math.round(x),oy=Math.round(y)
- const r=(i,j,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(ox+i,oy+j,w,h)}
- const empty=activity==='empty',reading=activity==='book',s=seed>>>0
- const frame=Math.floor(t*6)+(s%37)
- let z=Math.imul(s+47,0x9e3779b1)>>>0
- const choose=n=>{z^=z<<13;z^=z>>>17;z^=z<<5;return (z>>>0)%n}
- const edge=dark?'#534439':'#8d6952',wood=dark?'#855f47':'#b68861'
- const oak=dark?'#aa7c54':'#c99c70',sun=dark?'#c69a67':'#deb987'
- const cream=dark?'#dbcdb1':'#f6ead2',ink=dark?'#393536':'#594942'
- const slate=dark?'#51595c':'#616c70',sage=dark?'#89a192':'#9cac98'
- const [yarn,fold,thread]=[
-  ['#849888','#536d61','#a4b49b'],['#8599a8','#576e7e','#b1bfc1'],
-  ['#c38a50','#986143','#e3b677'],['#d2bd99','#a68b68','#eadabc'],
-  ['#a57563','#795348','#d19a78'],['#637c87','#465862','#9dada7']
- ][choose(6)]
- const [hair,low,shine]=[
-  ['#6d4b3a','#4b3731','#906549'],['#494443','#332f30','#66605a'],
-  ['#a05d3c','#754332','#c7824d'],['#c09261','#896343','#dcaf75'],
-  ['#817467','#5a4f48','#aa9980'],['#57403a','#3e312e','#815647']
- ][choose(6)]
- const cut=choose(5),phones=choose(3),band=phones===1?cream:slate
- const hand=choose(2)?'#c08e66':'#dcb08a'
- // Slender legs tucked under the desktop and its shallow lip.
- for(const i of [5,40]){
-  r(i,17,3,13,edge);r(i,21,2,8,wood)
+// Session state stays in memory. Store only the two duration preferences.
+function setupPomodoro(onChange){
+ const byId=id=>document.getElementById(id)
+ const play=byId('pomoPlay'),reset=byId('pomoRestart')
+ const work=byId('pomoWork'),rest=byId('pomoBreak')
+ const time=byId('pomoTime'),hint=byId('pomoHint'),bar=byId('pomoProgress')
+ const edit=byId('editDuration'),dialog=byId('durationDialog'),form=byId('durationForm')
+ const input=byId('minutes'),cancel=byId('durationCancel'),title=byId('durationTitle'),error=byId('durationError')
+ const key=m=>'tibo-time.pomodoro.'+m+'.v1'
+ function parse(value){
+  const text=String(value??'').trim()
+  return /^\d{1,3}$/.test(text)&&+text>=1&&+text<=180?+text:null
  }
- r(6,8,36,12,edge);r(5,10,38,10,wood);r(4,13,40,7,wood);r(3,16,42,5,edge)
- r(6,8,36,3,oak);r(5,11,38,3,oak);r(4,14,40,3,oak)
- r(3,17,42,2,oak);r(4,19,40,1,sun);r(5,20,38,1,wood)
- r(8,10,5,1,sun);r(33,17,8,1,sun)
- if(!empty){
-  if(reading){
-   // Open folio, right page slightly turned and a ribbon down the gutter.
-   r(12,7,23,7,wood);r(14,6,10,7,fold);r(24,6,10,7,fold)
-   r(14,5,9,7,cream);r(25,5,9,7,cream);r(23,6,2,6,sun)
-   r(15,7,6,1,'#c5ae8a');r(15,9,4,1,'#c5ae8a');r(26,7,7,1,'#c5ae8a');r(26,9,5,1,'#c5ae8a')
-   r(24,6,1,5,wood)
-   if(frame%45<4){r(29,4,3,7,sun);r(28,4,3,6,cream)}
+ function load(m,fallback){
+  try{return parse(localStorage.getItem(key(m)))??fallback}catch{return fallback}
+ }
+ const durations={work:load('work',25),break:load('break',5)}
+ const two=n=>String(n).padStart(2,'0')
+ let mode='work',left=durations.work*60000,deadline=null,wake=null,paused=false,editing=null
+ const remaining=now=>Math.max(0,Math.min(durations[mode]*60000,deadline-now))
+ function refresh(){
+  clearTimeout(wake)
+  wake=null
+  const minutes=durations[mode]
+  if(deadline!==null){
+   left=remaining(Date.now())
+   if(!left)deadline=null
+  }
+  const seconds=Math.ceil(left/1000),running=deadline!==null,done=left===0
+  const digits=two(Math.floor(seconds/60))+':'+two(seconds%60)
+  const action=done?(mode==='work'?'Start break':'Start work'):running?'Pause':paused?'Resume':'Start'
+  const note=done?(mode==='work'?'Work session complete.':'Break complete.'):''
+  if(time.textContent!==digits)time.textContent=digits
+  if(hint.textContent!==note)hint.textContent=note
+  if(play.textContent!==action)play.textContent=action
+  play.setAttribute('aria-label',action)
+  work.setAttribute('aria-pressed',String(mode==='work'))
+  rest.setAttribute('aria-pressed',String(mode==='break'))
+  edit.setAttribute('aria-label',digits+' · Edit '+mode+' duration')
+  work.title=durations.work+(durations.work===1?' minute':' minutes')+' of work'
+  rest.title=durations.break+(durations.break===1?' minute':' minutes')+' of rest'
+  if(bar)bar.style.transform='scaleX('+(1-left/(minutes*60000))+')'
+  // Only wake on a visible second boundary. A hidden tab catches up on return.
+  if(running&&!document.hidden)wake=setTimeout(refresh,(left-1)%1000+1)
+  onChange?.({digits,action,mode,running,done,minutes})
+ }
+ function dismiss(){
+  editing=null
+  if(dialog.open)dialog.close()
+ }
+ function choose(next){
+  dismiss()
+  mode=next
+  left=durations[mode]*60000
+  deadline=null
+  paused=false
+  refresh()
+ }
+ play.onclick=()=>{
+  const now=Date.now()
+  if(deadline!==null){
+   // If a delayed Pause lands after zero, never start the next session.
+   left=remaining(now)
+   deadline=null
+   paused=left>0
   }else{
-   // Laptop lid tilted away from the reader, with soft reflected text.
-   r(15,2,18,10,slate);r(16,1,16,1,slate);r(16,3,16,8,dark?'#2c3a3c':'#435357')
-   r(17,4,4,1,sun);r(22,4,5,1,'#b2c5bb');r(19,6,8,1,sage)
-   r(19,8,3,1,'#aab9bc');r(23,8,5,1,sun)
-   if(frame%7<4)r(29,8,1,1,cream)
-   r(14,12,20,3,slate);r(15,12,18,2,'#909c9d')
-  }
-  // Forearms reach forward above the table.
-  for(const i of [10,33]){
-   const lift=reading?0:+((frame+(i===10?0:1))%3===0)
-   const d=i===10?1:-1
-   r(i+1+d,13+lift,3,3,hand)
-   r(i+d,15+lift,5,3,thread);r(i,17+lift,5,4,yarn)
-   r(i,20,5,3,fold);r(i,19,5,3,yarn)
-   r(i===10?11:30,21,7,4,fold);r(i===10?12:29,20,7,4,yarn)
-  }
-  // Trousers and canvas shoes on either side of the chair.
-  for(const i of [12,31]){
-   r(i,26,5,6,slate);r(i,31,4,2,cream);r(i-1,32,6,2,fold);r(i-1,34,6,1,ink)
-  }
-  r(15,21,18,10,fold);r(16,20,16,9,yarn);r(17,27,14,1,thread);r(18,24,12,1,thread)
-  r(18,22,12,3,fold);r(20,25,8,1,fold)
-  // Back of the head. Occasional nods and a shifting loose curl.
-  const nod=reading?+(frame%40<6):+(frame%26<3)
-  const a=(i,j,w,h,c)=>r(i,j+nod,w,h,c)
-  if(cut===1){a(13,10,7,6,low);a(14,9,5,6,hair);a(13,11,7,3,hair);a(15,10,3,1,shine)}
-  if(cut===2){a(16,17,16,11,low);a(17,20,14,7,hair);a(18,27,3,2,low);a(25,27,4,2,low)}
-  a(19,10,10,14,low);a(17,12,14,11,low);a(16,14,16,7,low)
-  a(20,10,8,12,hair);a(18,11,12,10,hair);a(17,13,14,7,hair)
-  a(18,19,3,3,hair);a(21,20,3,3,hair);a(26,20,3,2,hair)
-  a(19,12,5,1,shine);a(18,13,2,1,shine);a(25,12,2,1,shine)
-  a(18,15,1,4,shine);a(19,18,1,2,shine);a(28,18,1,3,low)
-  if(cut===0){
-   a(23,9,3,2,hair);a(26,10,2,1,shine);a(16,13,3,2,hair);a(29,16,3,2,hair)
-  }else if(cut===3){
-   for(const [i,j] of [[16,12],[19,10],[23,9],[27,11],[29,13],[17,18],[21,19],[26,18]]){
-    a(i,j+1,4,3,hair);a(i+1,j,2,5,hair);if(j<=13)a(i+1,j,2,1,shine)
+   if(!left){
+    dismiss()
+    mode=mode==='work'?'break':'work'
+    left=durations[mode]*60000
    }
-  }else if(cut===4){
-   a(21,20,6,4,low);a(22,21,4,2,thread)
-   a(22,23,5,5,low);a(23,23,3,5,hair);a(24,27,4,2,hair);a(23,24,1,2,shine)
+   paused=false
+   deadline=now+left
   }
-  if(phones){
-   a(19,10,10,2,band);a(17,11,3,2,band);a(28,11,3,2,band)
-   a(16,13,2,4,band);a(30,13,2,4,band)
-   for(const i of [14,30]){
-    a(i+1,16,2,6,ink);a(i,17,4,4,ink);a(i+1,16,2,5,band)
-    a(i===14?14:32,17,2,3,band);a(i+1,17,1,2,sun)
-   }
+  refresh()
+ }
+ reset.setAttribute('aria-label','Reset timer')
+ reset.onclick=()=>choose(mode)
+ work.onclick=()=>{if(mode!=='work'||!left)choose('work')}
+ rest.onclick=()=>{if(mode!=='break'||!left)choose('break')}
+ function clearError(){
+  error.textContent=''
+  input.setAttribute('aria-invalid','false')
+ }
+ edit.onclick=()=>{
+  if(dialog.open)return
+  editing=mode
+  title.textContent=mode==='work'?'Work duration':'Break duration'
+  input.value=String(durations[mode])
+  clearError()
+  dialog.showModal()
+  input.focus()
+  try{input.select?.()}catch{}
+ }
+ input.oninput=clearError
+ form.noValidate=true
+ form.onsubmit=e=>{
+  e.preventDefault()
+  if(!dialog.open||editing!==mode)return
+  const value=parse(input.value)
+  if(value===null){
+   error.textContent='Enter a whole number from 1 to 180 minutes.'
+   input.setAttribute('aria-invalid','true')
+   input.focus()
+   return
   }
+  if(value===durations[mode]){dismiss();refresh();return}
+  durations[mode]=value
+  try{localStorage.setItem(key(mode),String(value))}catch{}
+  choose(mode)
  }
- // Low wooden chair with a bent rail, two rear legs and a muted cushion.
- for(const i of [15,30]){
-  r(i,26,3,13,edge);r(i+1,29,1,9,oak)
+ cancel.onclick=dialog.oncancel=e=>{
+  e?.preventDefault()
+  dismiss()
+  refresh()
  }
- r(15,31,18,4,edge);r(16,31,16,3,wood)
- r(18,32,12,1,empty?oak:fold)
- r(14,27,20,4,edge);r(15,26,18,4,wood);r(16,26,16,1,sun)
- r(15,27,18,2,oak);r(16,28,1,1,edge);r(31,28,1,1,edge)
-}
-// The focus links reuse the live clock, player and presence stream.
-function focusStyle(){
- return ['#chalk','#type','#pixel'].includes(location.hash)?location.hash.slice(1):''
-}
-function setupFocus(){
- const bar=$('focusBar'),b=document.body
- if(!bar?.querySelectorAll)return
- const light=$('dayNight'),portrait=$('portrait'),wide=$('goWide'),start=$('startFocus')
- const get=k=>{try{return localStorage.getItem('tea.focus.'+k)}catch{}}
- const store=(k,v)=>{try{localStorage.setItem('tea.focus.'+k,v)}catch{}}
- const label=(el,text)=>{el.title=text;el.setAttribute('aria-label',text)}
- let day=get('light')==='1',photo=get('portrait')==='1'
- let theme=focusStyle()
- const color=document.querySelector('meta[name="theme-color"]')
- function draw(){
-  if(theme){
-   b.dataset.room=theme
-   start.href='#'+theme
-   for(const a of bar.querySelectorAll('[data-room]'))a.setAttribute('aria-current',String(a.dataset.room===theme))
-  }else delete b.dataset.room
-  b.toggleAttribute('data-day',!!theme&&day)
-  b.toggleAttribute('data-photo',!!theme&&photo)
-  color?.setAttribute('content',theme?getComputedStyle(b).backgroundColor:'#fcfaf7')
-  label(light,day?'Dark mode':'Light mode')
-  label(portrait,photo?'Hide Tibo':'Show Tibo')
-  portrait.setAttribute('aria-pressed',String(photo))
-  const full=!!document.fullscreenElement||b.hasAttribute('data-wide')
-  label(wide,full?'Exit full screen':'Full screen')
-  wide.setAttribute('aria-pressed',String(full))
-  window.dispatchEvent(new Event('roomstyle'))
- }
- function restore(){
-  if(document.fullscreenElement===document.documentElement)document.exitFullscreen().catch(()=>{})
-  b.removeAttribute('data-wide')
- }
- light.onclick=()=>{day=!day;store('light',day?'1':'0');draw()}
- portrait.onclick=()=>{photo=!photo;store('portrait',photo?'1':'0');draw()}
- wide.onclick=async()=>{
-  if(document.fullscreenElement||b.hasAttribute('data-wide'))restore()
-  else try{await document.documentElement.requestFullscreen()}catch{b.setAttribute('data-wide','')}
-  draw()
- }
- document.addEventListener('fullscreenchange',draw)
- document.addEventListener('keydown',e=>{
-  if(!theme||e.key!=='Escape'||$('dialog')?.open||document.fullscreenElement)return
-  if(b.hasAttribute('data-wide')){restore();draw()}
- })
- window.addEventListener('hashchange',()=>{
-  const next=focusStyle()
-  if(!theme&&!next)return
-  if(!next)restore()
-  if(!next||!theme)window.scrollTo({top:0,behavior:'instant'})
-  theme=next;draw()
- })
- draw()
-}
-// A 19-column miniature, built using text alone. The chair back occludes
-// the person's shirt and the screen is behind them, facing the viewer.
-function typeDesk(style,seed,task){
- const ascii=style==='type',empty=task==='empty',read=task==='book'
- const grid=Array.from({length:9},()=>Array.from({length:19},()=>[' ','']))
- const put=(x,y,s,c='desk')=>{for(const ch of s)grid[y][x++]=[ch,c]}
- const bs=String.fromCharCode(92)
- if(ascii){
-  put(1,3,'_________________')
-  put(0,4,'|_________________|')
-  for(const x of [1,17])for(let y=5;y<=7;y++)put(x,y,'|')
-  if(!empty){
-   if(!read){put(2,0,'.----.','gear');put(2,1,'|>_  |','gear');put(2,2,"'----'",'gear');put(1,3,'/_____/','gear')}
-   else{put(2,2,'__,__','gear');put(1,3,'/_/__/','gear')}
-   put(14,2,'( )','mug');put(14,3,'[_]p','mug')
-   put(7,1,['.---.','  @  ',' _____',' ^ ^ '][seed%4],'hair')
-   put(6,2,[' /###'+bs,' /@@@'+bs,'(~~~~~)',' /^^^'+bs][seed%4],'hair')
-   put(6,3,['[#####]','(@@@@@)','[:::::]','[^^^^^]'][seed%4],'hair')
-   put(6,4,[' '+bs+'###/ ',' '+bs+'@@@/ ',' '+bs+':::/ ',' '+bs+'^^^/ '][seed%4],'hair')
-   put(5,5,'/       '+bs,'coat')
-  }
-  put(6,5,'.-----.','seat');put(6,6,'|_____|','seat')
-  put(6,7,'|     |','seat');put(6,8,"'     '",'seat')
- }else{
-  put(1,3,'─────────────────')
-  put(0,4,'╰─────────────────╯')
-  for(const x of [1,17]){
-   put(x,4,x===1?'┬':'┬');put(x,5,'│');put(x,6,'│');put(x,7,'╵')
-  }
-  if(!empty){
-   if(!read){
-    put(1,0,'╭─────╮','gear');put(1,1,'│›_   │','gear');put(1,2,'╰─────╯','gear');put(1,3,'▀▀▀▀▀▀▀','gear')
-   }else{put(1,2,'╭──┬──╮','gear');put(1,3,'╰──┴──╯','gear')}
-   if(seed%4!==2){put(15,1,'∿','steam');put(14,2,'╭─╮','mug');put(14,3,'╰─╯ᵒ','mug')}
-   const cut=(seed>>>3)%5
-   const hair=[
-    ['       ','  ▄▄▄  ',' ▟███▙ ',' █████ ',' ▝███▘ '],
-    ['  ▗▄▖  ','  ▟█▙  ',' ▟███▙ ',' █████ ',' ▐███▌ '],
-    ['       ',' ▖▄▀▄▗ ',' ▟███▙ ',' █████ ',' ▝███▘ '],
-    ['       ','  ▄▄▄  ',' ▄███▄ ',' █████ ',' ▟███▙ '],
-    ['       ',' ▄▄▄▄▄ ',' █████ ',' █████ ',' ▝███▘ ']
-   ][cut]
-   hair.forEach((s,y)=>{for(let j=0;j<s.length;j++)if(s[j]!==' ')put(j+6,y,s[j],'hair')})
-   if(cut!==1&&cut!==3){
-    put(6,2,'╭','phones');put(12,2,'╮','phones')
-    put(6,3,'▐','phones');put(12,3,'▌','phones')
-    put(7,1,'╭───╮','phones')
-   }
-   put(5,4,'▗▄','coat');put(12,4,'▄▖','coat');put(5,5,'▐','coat');put(13,5,'▌','coat')
-   put(7,7,'▐   ▌','coat')
-  }
-  put(6,5,'╭─────╮','seat');put(6,6,'├─────┤','seat')
-  put(6,7,'│','seat');put(12,7,'│','seat');put(6,8,'╵','seat');put(12,8,'╵','seat')
- }
- const pre=document.createElement('pre')
- pre.className='glyph-seat tone-'+(seed%5)
- grid.forEach((line,j)=>{
-  let text='',last=''
-  function flush(){
-   if(!text)return
-   if(!last)pre.append(text)
-   else{
-    const span=document.createElement('span');span.className=last;span.textContent=text
-    pre.append(span)
-   }
-   text=''
-  }
-  for(const [ch,css] of line){if(css!==last){flush();last=css}text+=ch}
-  flush()
-  if(j<grid.length-1)pre.append('\n')
- })
- return pre
+ // Native close can arrive after the dialog was already opened again.
+ dialog.onclose=()=>{if(!dialog.open&&editing!==null){editing=null;refresh()}}
+ dialog.onkeydown=e=>{if(e.key==='Escape')e.stopPropagation()}
+ document.addEventListener('visibilitychange',refresh)
+ document.defaultView?.addEventListener('pageshow',refresh)
+ refresh()
+ return {refresh}
 }
 
+// The three top clock choices share a display area. Running a timer never
+// mutates the personal Codex reset, the sync file, or the public poll.
+function setupFocus(clock){
+ const body=document.body,control=$('startFocus'),light=$('dayNight'),backdrop=$('scenery'),board=$('cafe')
+ const pick=$('timerChoice'),panel=$('timerPanel'),choices=$('windowOptions')
+ if(!control?.querySelector||!pick||!choices?.querySelectorAll||!panel)return null
+ const buttons=[...choices.querySelectorAll('[data-window]')]
+ let focused=false,manualTimer=false,day=false,scenery=false
+ const label=(node,text)=>{node.title=text;node.setAttribute('aria-label',text)}
+ function expose(id,visible){
+  const el=$(id)
+  el.toggleAttribute('inert',!visible)
+  el.setAttribute('aria-hidden',String(!visible))
+ }
+ function select(){
+  const showing=manualTimer||focused
+  board.classList.toggle('custom',showing)
+  pick.setAttribute('aria-pressed',String(showing))
+  const selected=clock?.selection?.()
+  for(const b of buttons)b.setAttribute('aria-pressed',String(!showing&&b.dataset.window===selected))
+  expose('regularPanel',!showing)
+  expose('timerPanel',showing)
+ }
+ function show(on){
+  if(focused===on)return
+  const keep=manualTimer&&!matchMedia('(prefers-reduced-motion: reduce)').matches
+  focused=on
+  if(!on&&$('durationDialog').open)$('durationDialog').close()
+  body.classList.toggle('focus',on)
+  control.setAttribute('aria-pressed',String(on))
+  control.querySelector('span').textContent=on?'Exit focus':'Focus mode'
+  control.title=on?'Exit focus':'Focus mode'
+  for(const id of ['studyTools','focusBoard','deskBrand'])expose(id,on)
+  for(const id of ['regularTools','normalCopy','normalBrand'])expose(id,!on)
+  board.setAttribute('aria-labelledby',on?'deskBrand':'cafeTitle')
+  select()
+  if(keep)panel.animate?.([{opacity:.1},{opacity:1}],{duration:440,easing:'ease-out'})
+  if(!on&&document.activeElement?.closest?.('[inert]'))control.focus({preventScroll:true})
+ }
+ control.onclick=()=>show(!focused)
+ pick.onclick=()=>{manualTimer=true;select()}
+ for(const b of buttons)b.addEventListener('click',()=>{manualTimer=false;select()})
+ $('focusEstimate').onclick=()=>{clock?.cycle?.();select()}
+ light.onclick=()=>{
+  day=!day;body.classList.toggle('day',day)
+  label(light,day?'Dark mode':'Light mode')
+ }
+ backdrop.onclick=()=>{
+  scenery=!scenery;body.classList.toggle('scenery',scenery)
+  backdrop.setAttribute('aria-pressed',String(scenery))
+  label(backdrop,scenery?'Hide classroom background':'Show classroom background')
+ }
+ document.addEventListener('keydown',e=>{
+  if(e.key!=='Escape'||e.defaultPrevented||!focused||$('dialog')?.open||$('durationDialog').open||e.target?.closest?.('#station'))return
+  control.focus({preventScroll:true});show(false)
+ })
+ setupPomodoro(({running,mode,done})=>{
+  panel.classList.toggle('resting',mode==='break')
+  panel.classList.toggle('running',running)
+  pick.classList.toggle('activeTimer',running)
+  board.classList.toggle('finished',done)
+ })
+ select()
+ return {show,active:()=>focused}
+}
+
+// The floor and the original 48x44 characters occupy three canvases per row.
+// A background crossfade does not move anyone or generate a new seat plan.
 function setupSeats(){
  const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor'),flag=$('youTag')
- if(!wall?.getContext||!floor)return null
- const locate=$('locate')
- if(locate)locate.onclick=()=>{
-  if(!flag||flag.hidden)return
-  flag.scrollIntoView({behavior:reduce.matches?'instant':'smooth',block:'center'})
-  if(!reduce.matches)flag.animate?.([{scale:1},{scale:1.5},{scale:1}],{duration:680,iterations:2})
- }
- const reduce=matchMedia('(prefers-reduced-motion: reduce)'),seatPlan=makeSeating()
- let open=false,count=null,readers=null,layout,cols=0,w=0,clock=0,pending=0,style='',day=false
- let seed='',ownBook,revision=0
+ if(!zone||!wall?.getContext||!floor||!flag)return null
+ const occupancy=$('occupancy')
+ const reduce=matchMedia('(prefers-reduced-motion: reduce)'),plan=makeSeating()
+ let count=null,readers=null,open=false,seed='',ownBook,layout,cols=0,w=0,clock=0,pending=0,revision=0,placedWidth=0,placedRevision=-1
  const visible=new Map()
  function paint(row,el,t){
-  if(!style){
-   const ctx=el.getContext('2d')
-   ctx.drawImage(el.bg,0,0)
-   for(let c=0;c<cols;c++){
-    const i=row*cols+c
-    drawMate(ctx,18+c*52,1,37+i*13,layout.seats[i],t)
-   }
-  }else if(style==='pixel'){
-   for(let c=0;c<cols;c++){
-    const i=row*cols+c,canvas=el.children[c]
-    if(!canvas||canvas.empty)continue
-    const ctx=canvas.getContext('2d')
-    ctx.clearRect(0,0,48,40)
-    drawBack(ctx,0,0,37+i*13,layout.seats[i],t,!day)
-   }
+  const ctx=el.ink.getContext('2d')
+  ctx.clearRect(0,0,w,48)
+  for(let c=0;c<cols;c++){
+   const i=row*cols+c
+   if(layout.seats[i]==='empty')continue
+   drawMate(ctx,18+c*52,1,37+i*13,layout.seats[i],t)
   }
- }
- function updateRow(row,el,t){
-  const group=layout.seats.slice(row*cols,(row+1)*cols)
-  el.busy=group.some(s=>s!=='empty')
-  if(style){
-   for(let c=0;c<cols;c++){
-    const i=row*cols+c,task=group[c],old=el.children[c],identity=37+i*13
-    if(old?.task===task){old.classList.toggle('mine',i===layout.you);continue}
-    let seat
-    if(style==='pixel'){
-     seat=document.createElement('canvas');seat.width=48;seat.height=40
-     drawBack(seat.getContext('2d'),0,0,identity,task,t,!day)
-    }else seat=typeDesk(style,identity,task)
-    seat.task=task;seat.empty=task==='empty'
-    seat.classList.toggle('vacant',seat.empty)
-    seat.classList.toggle('mine',i===layout.you)
-    if(old)old.replaceWith(seat);else el.append(seat)
-   }
-  }
-  paint(row,el,t)
-  el.revision=revision
  }
  function animate(){
-  if(document.hidden||!open||!layout)return
+  if(document.hidden||!open||!layout||reduce.matches)return
   const t=performance.now()/1000
-  for(const [i,el] of visible)if(el.busy)paint(i,el,t)
+  for(const [i,el] of visible)if(el.busy&&el.inView)paint(i,el,t)
+ }
+ function pause(){
+  clearInterval(clock);clock=0
+  if(pending&&typeof cancelAnimationFrame==='function'){cancelAnimationFrame(pending);pending=0}
  }
  function clear(){
-  clearInterval(clock);clock=0
+  pause()
+  placedWidth=0
+  flag.hidden=true
   for(const el of visible.values())el.remove()
   visible.clear()
  }
  function render(){
   pending=0
-  if(!open||document.hidden){clear();return}
+  if(!open||document.hidden){pause();return}
   const width=zone.clientWidth
-  if(!width)return
-  const current=document.body?.dataset?.room||'',light=!!document.body?.hasAttribute?.('data-day')
-  const next=current?(width>=825?6:width>=675?5:width>=490?4:width>=313?3:2):(width>=850?6:width>=690?5:width>=490?4:3)
-  if(cols!==next||current!==style||light!==day){
-   clear();layout=null;style=current;day=light
-   cols=next;w=cols*52+32
-   if(!style){
-    wall.width=w;wall.height=60
-    drawWall(wall.getContext('2d'),w)
-   }
-   floor.style.setProperty?.('--cols',cols)
+  if(!width){pause();return}
+  const next=width>=850?6:width>=690?5:width>=490?4:3
+  if(cols!==next){
+   clear();layout=null;cols=next;w=cols*52+32
+   wall.width=w;wall.height=60
+   drawWall(wall.getContext('2d'),w)
   }
-  if(!layout){layout=seatPlan(count,readers,cols,seed,ownBook);revision++}
-  const unit=width/cols,scale=style==='type'?.75:.82
-  const step=style?Math.round(Math.min(unit*scale,style==='type'?104:128)):width*48/w
-  floor.style.height=Math.round(step*layout.rows)+'px'
-  if(flag){
-   flag.hidden=layout.you<0
-   if(locate)locate.disabled=flag.hidden
+  if(!layout){layout=plan(count,readers,cols,seed,ownBook);revision++}
+  const step=width*48/w
+  if(placedWidth!==width||placedRevision!==revision){
+   placedWidth=width;placedRevision=revision
+   floor.style.height=Math.round(step*layout.rows)+'px'
+   flag.hidden=layout.you<0||!seed
    if(!flag.hidden){
     const c=layout.you%cols,j=Math.floor(layout.you/cols)
-    flag.style.left=(style?unit*(c+.5):width*(42+52*c)/w)+'px'
-    flag.style.top=Math.round(j*step+(style?step*.14:step*.05))+'px'
+    flag.style.left=width*(42+52*c)/w+'px'
+    flag.style.top=Math.round(j*step+step*.05)+'px'
    }
   }
+  // Overscan by the wall's height so collapse never leaves a gap.
   const top=floor.getBoundingClientRect().top
-  const first=Math.max(0,Math.floor(-top/step)-1)
-  const end=Math.min(layout.rows,Math.ceil((innerHeight-top)/step)+1)
+  const first=Math.max(0,Math.floor(-top/step)-3)
+  const end=Math.min(layout.rows,Math.ceil((innerHeight-top)/step)+3)
   for(const [i,el] of visible)if(i<first||i>=end){el.remove();visible.delete(i)}
   for(let i=first;i<end;i++){
    let el=visible.get(i)
    if(!el){
-    el=document.createElement(style?'div':'canvas')
-    if(style)el.className='focusRow'
-    else{
-     const bg=el.bg=document.createElement('canvas')
-     bg.width=el.width=w;bg.height=el.height=48
-     drawFloor(bg.getContext('2d'),w,i,false)
-    }
-    visible.set(i,el);floor.append(el)
+    el=document.createElement('div');el.className='seatRow'
+    const bg=document.createElement('canvas'),ink=document.createElement('canvas')
+    bg.className='wood';ink.className='mates'
+    bg.width=ink.width=w;bg.height=ink.height=48
+    drawFloor(bg.getContext('2d'),w,i,false)
+    el.vacancies=document.createElement('canvas')
+    el.vacancies.className='emptySeats';el.vacancies.width=w;el.vacancies.height=48
+    el.ink=ink;el.append(bg,el.vacancies,ink);visible.set(i,el);floor.append(el)
    }
    const y=Math.round(step*i)
-   if(el.y!==y||el.unit!==unit){
-    el.y=y;el.unit=unit;el.style.top=y+'px'
-    el.style.height=Math.round(step*(i+1))-y+'px'
-    if(style)el.style.fontSize=Math.min(step*.084,unit*.079)+'px'
+   if(el.y!==y||el.step!==step){
+    el.y=y;el.step=step;el.style.top=y+'px';el.style.height=Math.round(step*(i+1))-y+'px'
    }
-   if(el.revision!==revision)updateRow(i,el,reduce.matches?0:performance.now()/1000)
+   el.inView=top+y<innerHeight&&top+y+step>0
+   if(el.revision!==revision){
+    const group=layout.seats.slice(i*cols,i*cols+cols)
+    const vacancies=group.map(task=>task==='empty').join('')
+    if(vacancies!==el.mask){
+     const empty=el.vacancies.getContext('2d')
+     empty.clearRect(0,0,w,48)
+     for(let c=0;c<cols;c++)if(group[c]==='empty')drawMate(empty,18+c*52,1,37+(i*cols+c)*13,'empty',0)
+     el.mask=vacancies
+    }
+    const tasks=group.join(',')
+    if(el.tasks!==tasks){
+     el.busy=group.some(task=>task!=='empty')
+     paint(i,el,reduce.matches?0:performance.now()/1000)
+     el.tasks=tasks
+    }
+    el.revision=revision
+   }
   }
-  if(!reduce.matches&&count&&(!style||style==='pixel')&&[...visible.values()].some(el=>el.busy)){
+  if(!reduce.matches&&count&&[...visible.values()].some(el=>el.busy&&el.inView)){
    if(!clock)clock=setInterval(animate,350)
   }else{clearInterval(clock);clock=0}
  }
- function queue(){if(open&&!pending)pending=requestAnimationFrame(render)}
- window.addEventListener('scroll',queue,{passive:true})
- window.addEventListener('resize',queue)
- window.addEventListener('roomstyle',queue)
+ function queue(){if(open&&!document.hidden&&!pending)pending=requestAnimationFrame(render)}
+ window.addEventListener('scroll',queue,{passive:true});window.addEventListener('resize',queue)
  if(typeof ResizeObserver==='function')new ResizeObserver(queue).observe(zone)
  reduce.addEventListener?.('change',queue)
- document.addEventListener('visibilitychange',()=>{if(document.hidden){clear();if(flag)flag.hidden=true}else queue()})
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();else queue()})
+ function label(){
+  const line=count==null?'Reconnecting':count.toLocaleString('en-US')+' online'
+  if(occupancy)occupancy.textContent=line
+  zone.setAttribute('aria-label','Study room · '+line+(count&&seed?' · Your seat is marked YOU':''))
+ }
+ label()
  return {
-  setActive(on){
-   open=!!on;zone.hidden=!open
-   if(open)queue();else clear()
-  },
+  setActive(on){open=!!on;zone.hidden=!open;if(open)queue();else clear()},
   async setSeat(id){
    if(!id||seed===id)return
-   seed=id;ownBook=undefined;layout=null;queue()
+   seed=id;ownBook=undefined;layout=null;label();queue()
    // Same visual choice as the service. This never leaves the device.
    try{
     const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
@@ -2000,9 +1948,12 @@ function setupSeats(){
    }catch{}
   },
   setOnline(n,r){
+   if(!Number.isSafeInteger(n)||n<0)n=null
+   if(n===null||!Number.isSafeInteger(r)||r<0||r>n)r=null
    if(n===count&&r===readers)return
+   const changed=n!==count
    count=n;readers=r;layout=null
-   zone.setAttribute('aria-label',n==null?'Study room · Reconnecting':'Study room · '+n.toLocaleString('en-US')+' online'+(n?' · Your seat is marked YOU':''))
+   if(changed)label()
    queue()
   }
  }
@@ -2431,13 +2382,20 @@ function setupRegularClock(){
   const sig=[mode,target,personal,active,status].join('/')
   if(signature!==sig){
    digits='';signature=sig
-   for(const b of choices)b.setAttribute('aria-pressed',String(b.dataset.window===mode))
+   for(const b of choices)b.setAttribute('aria-pressed',String(!room.classList?.contains('custom')&&b.dataset.window===mode))
    const label=$('regularLabel')
    label.textContent=target?(active?'Codex reset':personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):active?(status==='Synced'?'No reset time for this window':status):'Waiting for a reset sample'
    $('myWindow').hidden=!!active
    label.title=target?stamp(target):''
    $('myWindow').textContent=personal?'Edit my time':'Set my time'
   }
+  const hours=target?Math.floor(Math.max(0,target-now())/3600000):0
+  const days=Math.floor(hours/24),rest=hours%24
+  const words=[days?days+(days===1?' day':' days'):'',rest?rest+(rest===1?' hour':' hours'):''].filter(Boolean).join(' ')||'under 1 hour'
+  const message=target?'Reset in '+words:'No reset estimate'
+  const windowLabel=mode==='weekly'?'Weekly':'5h'
+  if($('focusReset')&&$('focusReset').textContent!==message)$('focusReset').textContent=message
+  if($('focusWindow')&&$('focusWindow').textContent!==windowLabel)$('focusWindow').textContent=windowLabel
   if(!target){
    if(digits!=='empty'){
     digits='empty';face.setAttribute('data-digits','--:--:--');face.textContent='— — : — — : — —';face.setAttribute('aria-label','No estimate available')
@@ -2450,7 +2408,9 @@ function setupRegularClock(){
   if(digits!==time){
    digits=time
    face.setAttribute('data-digits',time)
-   face.innerHTML=pixels(time)
+   if(mode==='weekly'&&!personal){
+    if(face.textContent!==words)face.textContent=words
+   }else face.innerHTML=pixels(time)
    face.setAttribute('aria-label',time+(personal?' until your reset':' until the estimated reset'))
   }
  }
@@ -2492,7 +2452,7 @@ function setupRegularClock(){
  })
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!room.hidden)draw()})
  setInterval(()=>{if(!document.hidden)draw()},1000)
- return {receive,draw}
+ return {receive,draw,selection:()=>mode,cycle(){mode=mode==='weekly'?'fiveHour':'weekly';save();draw()}}
 }
 
 // A read-only handle to the helper's small timestamp file. Do not accept

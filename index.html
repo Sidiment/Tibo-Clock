@@ -5,7 +5,7 @@
 <title>Tibo Time · Codex reset tracker</title>
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=21">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=22">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -14,37 +14,22 @@
 <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
 <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.4"/></symbol>
 </svg>
-<header class="wrap"><a class="logo" href="./"><svg class="mark" viewBox="0 0 32 28" shape-rendering="crispEdges"><path fill="#301d31" d="M10 2h12v2h4v3h2v8h3v9h-3v2H4v-2H1v-9h3V7h2V4h4z"/><path fill="#f44a35" d="M10 5h12v2h3v8H7V7h3z"/><path fill="#a83037" d="M7 12h18v4H7z"/><path fill="#fff6d0" d="M4 17h24v4H4zM10 7h7v2h-5v2h-2z"/><path fill="#c6a09c" d="M6 21h20v2H6z"/></svg>Tibo Time</a>
+<header class="wrap"><a id="normalBrand" class="logo for-normal" href="./"><svg class="mark" viewBox="0 0 32 28" shape-rendering="crispEdges"><path fill="#301d31" d="M10 2h12v2h4v3h2v8h3v9h-3v2H4v-2H1v-9h3V7h2V4h4z"/><path fill="#f44a35" d="M10 5h12v2h3v8H7V7h3z"/><path fill="#a83037" d="M7 12h18v4H7z"/><path fill="#fff6d0" d="M4 17h24v4H4zM10 7h7v2h-5v2h-2z"/><path fill="#c6a09c" d="M6 21h20v2H6z"/></svg>Tibo Time</a>
+<div id="regularTools" class="for-normal">
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
-<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow the creator of Tibo Time on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg><span>Follow<span class="fullHandle"> @TobyZhao999</span><span class="shortHandle"> Toby</span></span></a>
+<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
+</div>
+<div id="deskBrand" class="for-focus" role="heading" aria-level="1" inert aria-hidden="true"><s aria-hidden="true">Tibo Time</s><span>Tea Time</span></div>
+<div id="studyTools" class="for-focus" inert aria-hidden="true">
+ <span id="occupancy"></span>
+ <button id="scenery" type="button" aria-label="Show classroom background" aria-pressed="false" title="Show classroom background"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m3 18 5-5 3 3 5-6 5 6"/></svg><span>Background</span></button>
+ <button id="dayNight" aria-label="Light mode" title="Light mode" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg></button>
+ <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
+</div>
+
 </header>
-<nav id="focusBar" aria-label="Study room">
- <a class="teaWord" href="#tea" title="Return to Tibo Time">
-  <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13h20v5c0 5-3 8-8 8h-4c-5 0-8-3-8-8zM24 14h2a4 4 0 0 1 0 8h-3M2 29h24M9 9c2-3-3-3-1-6m7 6c2-3-3-3-1-6m7 6c2-3-3-3-1-6"/></svg>
-  Tea Time
- </a>
- <div id="roomStyles" role="group" aria-label="Room style">
-  <a href="#chalk" data-room="chalk">Chalk</a>
-  <a href="#type" data-room="type">Terminal</a>
-  <a href="#pixel" data-room="pixel">Pixel</a>
- </div>
- <div class="roomTools">
-  <button id="portrait" title="Show Tibo" aria-label="Show Tibo">
-   <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9" r="1.6"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>
-  </button>
-  <button id="dayNight" title="Light mode" aria-label="Light mode">
-   <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg>
-   <svg viewBox="0 0 24 24"><path d="M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg>
-  </button>
-  <button id="goWide" title="Full screen" aria-label="Full screen">
-   <svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
-   <svg viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg>
-  </button>
-  <a href="#tea" title="Exit focus mode" aria-label="Exit focus mode"><svg viewBox="0 0 24 24"><path d="m5 5 14 14M5 19 19 5"/></svg></a>
- </div>
-</nav>
 <main class="wrap">
 <section id="hero">
 <div class="copy">
@@ -56,7 +41,7 @@
 </section>
 <section id="cafe" aria-labelledby="cafeTitle" hidden>
  <div class="cafe-copy">
-  <div class="cafe-sign">
+  <div id="normalCopy" class="cafe-sign for-normal">
    <svg class="cafe-cup" viewBox="0 0 48 42" shape-rendering="crispEdges" aria-hidden="true">
     <ellipse cx="23" cy="38" rx="18" ry="2" fill="#8d3d473b"/>
     <path fill="#392031" d="M15 2h5v4h2v5h2v4h10v2h2v4h-2v6h-1v5h-1v5h-2v2H16v-2h-2v-5h-1v-5h-1v-6h-2v-4h2v-2h8v-3h-2V8h-2V5h-1z"/>
@@ -76,30 +61,49 @@
    <div id="windowOptions" role="group" aria-label="Reset window">
     <button type="button" data-window="fiveHour" aria-pressed="true">5h</button>
     <button type="button" data-window="weekly" aria-pressed="false">Weekly</button>
+    <button id="timerChoice" type="button" aria-pressed="false" aria-controls="timerPanel" title="Personal timer">Timer</button>
    </div>
   </div>
+  <div id="clockStack">
+  <div id="regularPanel">
   <div id="regularClock" role="timer" aria-live="off">Syncing…</div>
   <button type="button" id="regularInfo" aria-haspopup="dialog"><span id="regularLabel">Checking reset window…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
   <div class="clock-links"><button type="button" id="syncUsage" aria-haspopup="dialog">Auto-sync</button><button id="myWindow" type="button" aria-haspopup="dialog">Set my time</button></div>
+  </div>
+<div id="timerPanel" aria-hidden="true" inert>
+ <div class="pomoPeriods" role="group" aria-label="Pomodoro session">
+  <button id="pomoWork" type="button" aria-pressed="true">Work</button>
+  <button id="pomoBreak" type="button" aria-pressed="false">Break</button>
  </div>
-<a href="#chalk" id="startFocus" title="Immersive study room"><svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>Focus mode</a>
-<pre id="lampLeft" class="lamp" aria-hidden="true">     │
-     │
-    ┌┴┐
-  ╭─┴─┴─╮
- ╱_______╲
-     ◡</pre>
-<pre id="lampRight" class="lamp" aria-hidden="true">     │
-     │
-    ┌┴┐
-  ╭─┴─┴─╮
- ╱_______╲
-     ◡</pre>
-<pre class="boardCat" aria-hidden="true">         z
-   /\_/\   ᶻ
- _( -.- )____
-(___U_U_____)</pre>
-<div id="boardPortrait" role="img" aria-label="Tibo at sunset"></div>
+ <button id="editDuration" type="button" title="Edit duration" aria-haspopup="dialog">
+  <span id="pomoTime" role="timer" aria-live="off">25:00</span>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 15 12-12 5 5L9 20l-6 1zM13 6l5 5"/></svg>
+ </button>
+ <div class="pomoActions">
+  <button type="button" id="pomoPlay">Start</button>
+  <button type="button" id="pomoRestart" title="Reset timer" aria-label="Reset timer"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6"/></svg></button>
+ </div>
+ <span id="pomoHint" role="status"></span>
+ <div class="pomoTrack" aria-hidden="true"><i id="pomoProgress"></i></div>
+</div>
+  </div>
+ </div>
+<div id="focusBoard" class="for-focus" inert aria-hidden="true">
+ <div class="boardTitle">
+  <svg viewBox="0 0 18 17" shape-rendering="crispEdges" aria-hidden="true">
+   <path fill="#bb5548" d="M4 4h10v1h2v2h1v6h-2v2h-3v1H6v-1H3v-2H1V7h1V5h2z"/>
+   <path fill="#ef806b" d="M4 4h10v1h1v2h1v4h-2v2H5v-1H3V6h1z"/>
+   <path fill="#ffdcc2" d="M5 6h3v1H6v2H4V7h1z"/>
+   <path fill="#a4c58b" d="M5 2h3v1h2V1h2v2h3v1h-3v1h-2v1H8V5H6V4H4V3h1z"/>
+  </svg>Pomodoro
+ </div>
+ <button id="focusEstimate" type="button" title="Switch reset window"><span id="focusWindow">5h</span><span id="focusReset"></span></button>
+</div>
+<button type="button" id="startFocus" aria-pressed="false" title="Focus mode" aria-controls="focusBoard">
+ <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
+ <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg>
+ <span>Focus mode</span>
+</button>
 </section>
 <button type="button" id="musicToggle" aria-controls="station" aria-expanded="false" aria-label="Play Lo-fi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg><span>Lo-fi</span></button>
 <aside id="station" aria-label="Tea Time radio">
@@ -145,10 +149,9 @@
   </button>
   <button id="cafeApple" type="button" title="Apple Background Sounds" aria-label="Apple Background Sounds" aria-haspopup="dialog" hidden>Apple <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg></button>
  </div>
-<button type="button" id="locate" disabled aria-label="Find my seat" title="Find my seat"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M2 12h3m14 0h3M12 2v3m0 14v3"/></svg></button>
 </aside>
 <section id="studyZone" role="img" aria-label="Study room · Connecting" hidden>
- <canvas id="studyWall" width="344" height="60" aria-hidden="true"></canvas>
+ <div class="wallWrap"><div><canvas id="studyWall" width="344" height="60" aria-hidden="true"></canvas></div></div><div class="wallGap"></div>
  <div id="studyFloor" aria-hidden="true"><span id="youTag" hidden>YOU</span></div>
 </section>
 <section id="poll" aria-labelledby="voteTitle" hidden></section>
@@ -159,6 +162,16 @@
 <div id="list" aria-live="polite"></div><button hidden id="more">Show more</button></section>
 </main>
 <footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI</span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
+<dialog id="durationDialog" aria-labelledby="durationTitle">
+ <form id="durationForm" method="dialog">
+  <h2 id="durationTitle">Work duration</h2>
+  <label for="minutes">Minutes</label>
+  <input type="number" inputmode="numeric" id="minutes" min="1" max="180" step="1" required autocomplete="off" aria-describedby="durationHelp durationError">
+  <small id="durationHelp">1–180 minutes. A new duration resets this timer.</small>
+  <p id="durationError" role="alert"></p>
+  <div><button type="button" id="durationCancel">Cancel</button><button type="submit">Save</button></div>
+ </form>
+</dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=20"></script>
+<script type="module" src="app.mjs?v=21"></script>
 </body></html>
