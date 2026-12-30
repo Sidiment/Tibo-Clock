@@ -490,16 +490,21 @@ const roundKey=n=>historyPrefix+String(n).padStart(16,'0')
 const lifeKey=prefix+'lifecycle'
 const firstState={phase:'celebrate',phaseUntil:Date.parse('2026-12-30T02:30:00Z'),
   reactionPoll:'rollout-2138086935554113935',last:Date.parse('2026-12-30T01:37:03.827Z')}
+const firstDeadline=Date.parse('2026-12-30T02:00:00Z')
+const reportsFrom=state=>state.reportsFrom??(state.reactionPoll===firstState.reactionPoll?firstDeadline:0)
 const lifeSQL=`(SELECT v FROM tibo_time WHERE k='${lifeKey}')`
 const roundSQL=`COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='${prefix}round'),1)`
 const archiveKeySQL=`'${historyPrefix}'||printf('%016d',${roundSQL})`
 const startSQL=`COALESCE((SELECT v FROM tibo_time WHERE k='${prefix}opened'),'${firstStart}')`
 const reactionSQL=`('poll:' || json_extract(${lifeSQL},'$.reactionPoll') || ':')`
-const minuteSQL=`(${reactionSQL}||'minute:')`
-const heatSQL=`(SELECT json_group_array(json_array(ms,n)) FROM (
+function histogramSQL(name,prefix) {
+  const minuteSQL=`(${reactionSQL}||'${prefix}:')`
+  return `(SELECT json_group_array(json_array(ms,n)) FROM (
   SELECT CAST(substr(k,length(${minuteSQL})+1) AS INTEGER) AS ms, CAST(v AS INTEGER) AS n
   FROM tibo_time WHERE k>=${minuteSQL} AND k<${minuteSQL}||'~'
-    AND CAST(v AS INTEGER)>0 ORDER BY k)) AS heat`
+    AND CAST(v AS INTEGER)>0 ORDER BY k)) AS ${name}`
+}
+const heatSQL=histogramSQL('heat','minute')+','+histogramSQL('prayers','prayer')
 const counters=choices.map(c=>"COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='"+prefix+c+"'),0) AS n_"+c).join(',')
 const roundColumns=`${roundSQL} AS generation,${startSQL} AS started,${counters}`
 const columns=`${roundColumns},${lifeSQL} AS life,
@@ -544,7 +549,7 @@ function aggregate(row) {
   return {poll,round:+row.generation,counts,total:counts.now+counts.wait+counts.skip,
     roundStartedAt:r?.startAt||row.started,history:JSON.parse(row.history||'[]'),
     closed:phase!=='vote',phase,phaseUntil:phase==='coffee'?0:state.phaseUntil,
-    reactionPoll:state.reactionPoll,heat:JSON.parse(row.heat||'[]'),
+    reportsFrom:reportsFrom(state),reactionPoll:state.reactionPoll,heat:JSON.parse(row.heat||'[]'),prayers:JSON.parse(row.prayers||'[]'),
     reactions:{got:Number(row.n_got),waiting:Number(row.n_waiting)}}
 }
 // Only chronological, actionable signals change state. History estimates never do.
@@ -592,14 +597,15 @@ async function lifecycle(db,writes,feed) {
     state.last=e.time
     if(e.kind==='vote'){
       if(state.phase!=='vote')open=true
-      Object.assign(state,{phase:'vote',phaseUntil:e.until,reactionPoll:''})
+      Object.assign(state,{phase:'vote',phaseUntil:e.until,reactionPoll:'',reportsFrom:0})
     }else if(e.kind==='cancel'){
       if(state.phase==='vote')archive('cancelled')
       state.phase='coffee'
       state.phaseUntil=0
     }else{
       if(state.phase==='vote')archive('rollout')
-      if(state.phase!=='celebrate')state.reactionPoll='rollout-'+e.id
+      if(state.phase!=='celebrate'){state.reactionPoll='rollout-'+e.id;state.reportsFrom=0}
+      if(e.target)state.reportsFrom=e.target
       const latest=Math.max(e.time,e.target||0)+1800000
       state.phaseUntil=state.phase==='celebrate'?Math.max(state.phaseUntil,latest):latest
       state.phase='celebrate'
@@ -675,11 +681,17 @@ async function cast(db,item) {
   const counter=voting?prefix:'poll:'+scope+':'
   const now=Date.now()
   // Values interpolated here have strict decimal / integer checks in ballot().
-  const guard=`(json_extract(${lifeSQL},'$.phase')='${voting?'vote':'celebrate'}'
+  const gate=vote==='got'?`COALESCE(json_extract(${lifeSQL},'$.reportsFrom'),${scope===firstState.reactionPoll?firstDeadline:0})<=${now} AND `:''
+  const validPhase=gate+`(json_extract(${lifeSQL},'$.phase')='${voting?'vote':'celebrate'}'
     AND json_extract(${lifeSQL},'$.phaseUntil')>${now} AND `+
     (voting?`${roundSQL}=${round}`:`json_extract(${lifeSQL},'$.reactionPoll')='${scope}'`)+')'
+  // A retry of the latest waiting batch must not undo a subsequent "Got mine".
+  // Only one receipt per anonymous ballot, never an event log of individual taps.
+  const receipt=vote==='waiting' && item.nonce?.toLowerCase()
+  const guard=receipt?validPhase+` AND NOT EXISTS (SELECT 1 FROM tibo_time
+    WHERE k='${key}:receipt' AND v='${receipt}')`:validPhase
   const writes=[
-    db.prepare(`SELECT ${guard} AS accepted`),
+    db.prepare(`SELECT ${validPhase} AS accepted`),
     db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?) AND ${guard}`)
       .bind(counter,key,vote),
     db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${guard}
@@ -699,11 +711,16 @@ async function cast(db,item) {
     )
     else writes.push(
       db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=(SELECT v FROM tibo_time WHERE k=?) AND ${guard}`).bind(minuteKey),
-      db.prepare(`DELETE FROM tibo_time WHERE k=? AND ${guard}`).bind(minuteKey)
+      db.prepare(`DELETE FROM tibo_time WHERE k=? AND ${guard}`).bind(minuteKey),
+      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
+        ON CONFLICT(k) DO UPDATE SET v=v+excluded.v`)
+        .bind(counter+'prayer:'+(Math.floor(now/60000)*60000),item.taps??1)
     )
   }
   writes.push(db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
     ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v`).bind(key,vote))
+  if(receipt)writes.push(db.prepare(`INSERT OR REPLACE INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}`)
+    .bind(key+':receipt',receipt))
   if(voting){
     const at=new Date(now).toISOString()
     const done=`${guard} AND EXISTS(SELECT 1 FROM tibo_time WHERE k=${archiveKeySQL})`
@@ -726,9 +743,11 @@ async function ballot(request) {
   }
   const item=JSON.parse(new TextDecoder().decode(buf.subarray(0,size)))
   const allowed=item?.poll===poll?choices:typeof item?.poll==='string'&&/^rollout-[1-9]\d{14,18}$/.test(item.poll)?reactions:[]
-  if (!allowed.includes(item?.vote) || typeof item.id!=='string' ||
+  const uuid=s=>typeof s==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s)
+  if (!allowed.includes(item?.vote) || !uuid(item.id) ||
+      (item.nonce!==undefined && !uuid(item.nonce)) ||
       (item.round!==undefined && (!Number.isSafeInteger(item.round) || item.round<1)) ||
-      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)) return null
+      (item.taps!==undefined && (!Number.isInteger(item.taps) || item.taps<1 || item.taps>15))) return null
   return item
 }
 export default {

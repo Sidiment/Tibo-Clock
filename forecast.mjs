@@ -1,4 +1,4 @@
-import { analyze } from './engine.mjs?v=5'
+import { analyze } from './engine.mjs?v=6'
 
 const minute = 60000
 const day = 1440 * minute

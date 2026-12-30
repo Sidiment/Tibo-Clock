@@ -1,5 +1,5 @@
-import {forecast} from './forecast.mjs?v=5'
-import {analyze} from './engine.mjs?v=5'
+import {forecast} from './forecast.mjs?v=6'
+import {analyze} from './engine.mjs?v=6'
 import {quick} from './quick.mjs'
 
 const $=id=>document.getElementById(id)
@@ -152,6 +152,7 @@ function sprite(step){
  if(level>0){plus(8,17+Math.floor(step/4)%3,cream);box(16,18,2,4,rust);box(19,19,2,2,rust)}
 }
 function play(ms){
+ if($('hero').hidden)return
  const interval=[150,99,69,46,31][level]
  if(!paused&&ms-prev>=interval){phase++;prev=ms}
  if(drawn!==phase){sprite(phase);drawn=phase}
@@ -190,21 +191,24 @@ function tick(){
 function render(){
  if(!data.posts.length)return
  pred=forecast(data)
- const rollout=data.posts.find(x=>x.analysis?.rollout)
+ const rollout=data.posts.find(x=>x.analysis?.rollout||x.analysis?.status==='confirmed')
  const seen=data.observations[0]
- if(pred.mode==='history'&&rollout&&seen&&Date.parse(seen.at)>=Date.parse(rollout.at)){
+ if(pred.mode==='history'&&seen&&(!rollout||Date.parse(seen.at)>=Date.parse(rollout.at))){
   pred={mode:'observed',target:0,observedAt:Date.parse(seen.at),post:rollout,sample:[seen],
     reason:'Time since a sample account received the reset. Individual accounts may update at different times. No new reset time has been announced.'}
+ }
+ if(pred.mode==='history'&&rollout?.analysis?.status==='confirmed'){
+  pred={mode:'confirmed',target:0,observedAt:Date.parse(rollout.at),post:rollout,sample:[],reason:rollout.analysis.reason}
  }
  const p=pred.post
  const live=pred.target>Date.now()
  const anytime=pred.mode==='anytime'
  const why='<button id="reason">Why? '+icon('arrow')+'</button>'
  const title=$('why').firstChild
- if(title)title.nodeValue=pred.observedAt?'Time since observed reset ':p?.analysis?.rollout&&live?'Rollout deadline ':'Next Codex reset '
+ if(title)title.nodeValue=pred.mode==='confirmed'?'Time since confirmation ':pred.observedAt?'Time since observed reset ':p?.analysis?.rollout&&live?'Rollout deadline ':'Next Codex reset '
  if(pred.observedAt){
-   $('evidence').textContent='Reset observed · '+rowFmt.format(pred.observedAt)
-   $('credit').innerHTML=original(rollout,'Tibo on X')+' · '+rowFmt.format(new Date(rollout.at))+why
+   $('evidence').textContent=(pred.mode==='confirmed'?'Tibo confirmed · ':'Reset observed · ')+rowFmt.format(pred.observedAt)
+   $('credit').innerHTML=original(rollout||seen,'Tibo on X')+' · '+rowFmt.format(new Date((rollout||seen).at))+why
  }else if(anytime&&p){
    const body=p.text||p.summary||'Open on X'
    $('evidence').innerHTML=original(p,(p.text?'“':'')+body.slice(0,36)+(body.length>36?'…':'')+(p.text?'”':''))
@@ -277,6 +281,7 @@ async function requestFeed(path,opts={}){
  return body
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
+const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
 async function refresh(manual=false){
@@ -329,14 +334,14 @@ async function refresh(manual=false){
   }
  }
 }
-$('sync').onclick=()=>{refresh(true);visitorCount()}
+$('sync').onclick=()=>{refresh(true);visitorCount();studyRoom?.update()}
 setInterval(tick,1000);setInterval(freshness,5000)
 // Distribute reads across the seconds following each even-minute cron tick.
 const period=120000
 const pollPhase=28000+Math.floor(Math.random()*16000)
 function poll(){
  setTimeout(()=>{
-  if(!document.hidden||alerts.enabled())refresh()
+  if(!document.hidden||alerts.enabled()||$('cafe')?.hasAttribute?.('data-playing'))refresh()
   poll()
  },period-(Date.now()-pollPhase)%period)
 }
@@ -344,131 +349,128 @@ poll()
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(Date.now()-checked>30000)refresh()}})
 refresh()
 
-// Votes closed when the rollout started. Reactions are a separate, reversible check-in.
+// Vote, reset check-in and read-only coffee recap share one live, server-owned round.
 function setupBallot(){
  const box=$('poll')
  if(!box||location.origin!=='https://sidiment.github.io'||!box.querySelectorAll)return
  const endpoint=new URL('/poll',cloudFeed)
- let latest,linked=false,previous=0
- const label=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
- const asked='2026-12-30T00:08:58.273Z'
+ const opts={credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'}
+ const names=['now','wait','skip'], titles=['Reset now','Give me time','Skip this one']
+ const count=n=>Number.isSafeInteger(n)&&n>=0, fmt=n=>n.toLocaleString('en-US')
+ const votes=n=>fmt(n)+(n===1?' vote':' votes')
+ const validRound=r=>count(r?.round)&&r.round>0&&names.every(k=>count(r.counts?.[k]))&&r.total===names.reduce((a,k)=>a+r.counts[k],0)
+ const valid=t=>t?.poll==='reset-v1'&&validRound(t)&&(t.phase==='vote'?!t.closed:
+  ['celebrate','coffee'].includes(t.phase)&&t.closed===true&&['got','waiting'].every(k=>count(t.reactions?.[k]))&&
+  (t.phase==='coffee'||typeof t.reactionPoll==='string'&&t.reactionPoll.length>0))
+ const read=k=>{try{return JSON.parse(localStorage.getItem(k))||{}}catch{return {}}}
+ const when=v=>Number.isFinite(Date.parse(v))?stamp(v):''
+ const one=sel=>box.querySelector(sel)
+ let latest,previous=0,saving=false,loading=false,linked=false,timer,buttons,key,results=false
+ let prayerTimer,prayerBusy=false,prayers=[]
+ const expired=t=>t.phase!=='coffee'&&t.phaseUntil>0&&Date.now()>=t.phaseUntil
+ const stored=()=>{const s=read(key);return !s.pending&&(latest.closed||s.round===latest.round)?s.vote:null}
+ async function get(q=''){
+  const r=await fetch(endpoint.href+q,{...opts,signal:AbortSignal.timeout(6500)})
+  if(!r.ok)throw Error()
+  return r.json()
+ }
+ function roundCard(r){
+  const breakdown=names.map((k,i)=>'<div class="goalRow"><b>'+titles[i]+'</b><span>'+fmt(r.counts[k])+' · '+
+   (r.total?100*r.counts[k]/r.total:0).toFixed(1)+'%</span></div>').join('')
+  return '<h3>Round '+r.round+' · '+votes(r.total)+'</h3><small>Voting closed · '+when(r.at)+'</small><div class="explain">'+breakdown+'</div>'
+ }
+ function resetCard(o){
+  const mins=Math.round((Date.parse(o.at)-Date.parse(o.priorAt))/60000)
+  const elapsed=mins>=0?(mins>=60?Math.floor(mins/60)+'h ':'')+mins%60+'m since the previous signal · ':''
+  return '<h3>Sample account reset</h3>'+(/^\d{15,19}$/.test(o.id)?original(o,stamp(o.at)):stamp(o.at))+
+    '<small>'+elapsed+(count(o.total)?votes(o.total)+' at detection':'')+(count(o.round)?' · Round '+o.round:'')+'</small>'
+ }
  async function showHistory(){
-  const r=latest?.history?.find(x=>x.round===1)
-  if(!r)return
-  const breakdown=['now','wait','skip'].map((k,i)=>'<div class="goalRow"><b>'+['Reset now','Give me time','Skip this one'][i]+'</b><span>'+r.counts[k]+' · '+(r.total?r.counts[k]*100/r.total:0).toFixed(1)+'%</span></div>').join('')
-  dialog('Round 1 · '+label(r.total),'<small>Voting closed · '+stamp(r.at)+'</small><div class="explain">'+breakdown+'</div>'+
-   '<h3>Reset timeline</h3>'+original({id:'2138064766333804799'},"Tibo’s question")+'<small>'+stamp(asked)+'</small>'+
-   original({id:'2138086935554113935'},'Rollout announced')+'<small>'+stamp('2026-12-30T01:37:03.827Z')+'</small>'+
-   '<div id="resetStamp">Checking for a reset…</div>'+
-   '<small>The heatmap shows when people tapped “Got mine!” One response per browser. You can change it. Individual accounts may update at different times.</small>')
-  const node=$('resetStamp')
-  try{
-   const res=await fetch(endpoint.href+'?resets=1',{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(6000)})
-   if(!res.ok)throw Error()
-   const {resets}=await res.json()
-   node.innerHTML=resets.map(o=>{
-    const minutes=Math.max(0,Math.round((Date.parse(o.at)-Date.parse(o.priorAt))/60000))
-    const wait=(minutes>=60?Math.floor(minutes/60)+'h ':'')+minutes%60+'m'
-    return '<h3>Sample account reset</h3>'+original(o,stamp(o.at))+'<small>'+wait+(o.priorAt===asked?' after Tibo’s question':' since the last reset')+' · '+label(o.total)+' at detection</small>'
-   }).join('')||'<small>Waiting for a sample account to report a reset.</small>'
-  }catch{node.textContent='Reset history unavailable.'}
- }
- const panel=setupCelebration(showHistory)
- function accept(t,started=Date.now()){
-  if(started<previous||!t?.closed||!t.reactions)return
-  latest=t;previous=started
-  panel.render(t,started)
-  if(!linked && /^#(rounds|round-1|review-round-1)$/.test(location.hash)&&!$('dialog').open){
-   linked=true
-   showHistory()
+  const t=latest
+  dialog('Rounds & resets','<div id="roundArchive"></div><button type="button" id="olderRounds" hidden>Older rounds</button>'+
+   '<h3>Reset history</h3><div id="resetArchive" role="status">Loading resets…</div>'+
+   '<small>Buttons count one current response per browser. The green row shows “Got mine!” reports. Each tap on “Still waiting” adds a prayer to the purple row.</small>')
+  const history=$('roundArchive'),older=$('olderRounds'),logs=$('resetArchive')
+  let before=Infinity
+  function append(list){
+   const rows=(list||[]).filter(r=>validRound(r)&&r.round<before)
+   if(rows.length)history.insertAdjacentHTML('beforeend',rows.map(roundCard).join(''))
+   else if(!history.innerHTML)history.textContent='No rounds have closed yet.'
+   before=rows.at(-1)?.round||0
+   older.hidden=before<=1
   }
- }
- async function reload(){
-  const start=Date.now()
-  try{
-   const res=await fetch(endpoint,{cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(6500)})
-   if(res.ok)accept(await res.json(),start)
-  }catch{}
-  if(!latest){
-   box.hidden=false
-   box.innerHTML='<button type="button" class="retryReports">Reload community reports ↻</button>'
-   box.querySelector('button').onclick=reload
+  append(t.history)
+  older.onclick=async()=>{
+   older.disabled=true
+   try{append((await get('?before='+before)).history);older.textContent='Older rounds'}
+   catch{older.textContent='Retry older rounds'}
+   finally{older.disabled=false}
   }
+  try{
+   const list=(await get('?resets=1')).resets
+   logs.innerHTML=list.filter(o=>when(o.at)).map(resetCard).join('')||'<small>No sample reset recorded yet.</small>'
+  }catch{logs.textContent='Reset history unavailable.'}
  }
- return {accept,missing(){if(!latest)reload()}}
-}
-
-// Bucket only real reports. Earlier and future time slots have no invented counts.
-function renderHeat(box,t){
- const track=box.querySelector('.heat')
- const map=new Map((Array.isArray(t.heat)?t.heat:[]).filter(r=>Array.isArray(r)&&Number.isSafeInteger(r[0])&&Number.isSafeInteger(r[1])&&r[1]>0))
- const first=Date.parse(t.history?.[0]?.at)
- if(!track||!Number.isFinite(first))return
- const min=60000, n=30, now=Date.now(), start=Math.floor(first/(5*min))*5*min
- const end=Math.max(now,...map.keys())
- const step=([1,2,5,10,15,30,60,120,240,480,720,1440].find(m=>start+n*m*min>end)||Math.ceil((end-start+1)/n/min))*min
- const values=Array(n).fill(0)
- for(const [time,count] of map){
-  const idx=Math.floor((time-start)/step)
-  if(idx>=0&&idx<n)values[idx]+=count
+ function mountVote(){
+  box.className='voting'
+  box.innerHTML="\n<div class=\"ballot-head\"><h2 id=\"voteTitle\">Should Tibo press the button?<button id=\"aboutPoll\" aria-label=\"About this poll\"><svg aria-hidden=\"true\"><use href=\"#info\"/></svg></button></h2>\n<span id=\"voteTotal\" role=\"status\">Loading votes…</span><button id=\"voteMode\" disabled>See results</button></div>\n<div class=\"choices\">\n<button data-choice=\"now\" data-line=\"I’m out of tokens.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#311b30\" d=\"M7 0h2v1h-2zM7 1h1v1h-1zM9 1h1v2h-1zM6 2h1v1h-1zM5 3h1v3h-1zM10 3h1v4h-1zM2 4h2v1h-2zM2 5h1v2h-1zM4 5h1v1h-1zM12 5h1v1h-1zM11 6h1v1h-1zM13 6h1v3h-1zM1 7h1v2h-1zM0 9h1v3h-1zM14 9h1v3h-1zM1 12h1v2h-1zM13 12h1v3h-1zM2 14h2v1h-2zM12 14h1v1h-1zM4 15h8v1h-8z\"/><path fill=\"#fc4030\" d=\"M8 1h1v2h-1zM7 2h1v3h-1zM6 3h1v3h-1zM9 3h1v4h-1zM13 3h1v2h-1zM3 5h1v3h-1zM4 6h2v1h-2zM12 6h1v4h-1zM2 7h1v3h-1zM4 7h1v1h-1zM10 7h2v1h-2zM1 9h1v3h-1zM13 9h1v3h-1zM2 12h1v1h-1zM12 12h1v1h-1zM3 13h1v1h-1zM11 13h1v1h-1zM5 14h1v1h-1zM10 14h1v1h-1z\"/><path fill=\"#ffab43\" d=\"M3 2h1v1h-1zM8 3h1v2h-1zM8 7h1v4h-1zM7 8h1v2h-1zM9 8h1v6h-1zM3 9h1v3h-1zM6 9h1v2h-1zM4 10h2v3h-2zM10 10h2v1h-2zM11 11h1v1h-1zM10 12h1v1h-1zM5 13h2v1h-2zM8 13h1v1h-1z\"/><path fill=\"#ff7925\" d=\"M7 5h2v2h-2zM6 6h1v3h-1zM5 7h1v3h-1zM7 7h1v1h-1zM9 7h1v1h-1zM3 8h2v1h-2zM10 8h2v2h-2zM4 9h1v1h-1zM2 10h1v2h-1zM12 10h1v2h-1zM10 11h1v1h-1zM3 12h1v1h-1zM11 12h1v1h-1zM4 13h1v1h-1zM10 13h1v1h-1zM6 14h4v1h-4z\"/><path fill=\"#fff6da\" d=\"M7 10h1v4h-1zM6 11h1v2h-1zM8 11h1v2h-1z\"/><path fill=\"#a83037\" d=\"M2 13h1v1h-1zM12 13h1v1h-1zM4 14h1v1h-1zM11 14h1v1h-1z\"/></svg><span><b>Reset now</b><small>I’m out of tokens.</small></span><strong></strong></button>\n<button data-choice=\"wait\" data-line=\"One last prompt…\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#95675f\" d=\"M4 0h1v4h-1zM8 0h1v4h-1zM3 1h1v1h-1zM7 1h1v1h-1zM5 2h1v1h-1zM9 2h1v1h-1z\"/><path fill=\"#311b30\" d=\"M1 5h10v1h-10zM0 6h1v6h-1zM11 6h1v7h-1zM12 7h3v1h-3zM15 8h1v3h-1zM14 11h1v1h-1zM1 12h1v2h-1zM10 12h1v1h-1zM12 12h2v1h-2zM9 13h1v1h-1zM2 14h7v1h-7z\"/><path fill=\"#fff6da\" d=\"M1 6h2v1h-2zM9 6h2v1h-2zM1 7h1v2h-1zM10 7h1v2h-1zM2 8h8v1h-8zM3 9h1v3h-1zM6 9h1v3h-1zM2 10h1v1h-1zM4 10h2v3h-2zM7 10h1v1h-1z\"/><path fill=\"#763e26\" d=\"M3 6h6v2h-6zM2 7h1v1h-1zM9 7h1v1h-1z\"/><path fill=\"#fc4030\" d=\"M12 8h1v1h-1zM1 9h2v1h-2zM4 9h2v1h-2zM7 9h3v1h-3zM1 10h1v2h-1zM8 10h2v2h-2zM2 11h1v2h-1zM7 11h1v2h-1zM12 11h1v1h-1zM3 12h1v1h-1zM6 12h1v1h-1zM8 12h1v1h-1z\"/><path fill=\"#a83037\" d=\"M13 8h2v1h-2zM10 9h1v3h-1zM14 9h1v2h-1zM13 11h1v1h-1zM9 12h1v1h-1zM2 13h7v1h-7z\"/></svg><span><b>Give me time</b><small>One last prompt…</small></span><strong></strong></button>\n<button data-choice=\"skip\" data-line=\"I’m good for now.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#fc4030\" d=\"M11 0h5v1h-5zM14 1h2v1h-2zM13 2h2v1h-2zM12 3h2v2h-2zM11 4h1v1h-1zM14 4h2v1h-2z\"/><path fill=\"#311b30\" d=\"M2 3h2v1h-2zM2 4h1v3h-1zM4 4h1v1h-1zM5 5h5v1h-5zM12 5h2v1h-2zM10 6h2v1h-2zM13 6h1v3h-1zM1 7h1v2h-1zM0 9h1v3h-1zM3 9h1v2h-1zM10 9h1v2h-1zM14 9h1v3h-1zM4 10h2v1h-2zM8 10h2v1h-2zM7 11h1v1h-1zM1 12h1v1h-1zM6 12h1v1h-1zM8 12h1v1h-1zM13 12h1v1h-1zM2 13h1v1h-1zM12 13h1v1h-1zM3 14h2v1h-2zM10 14h2v1h-2zM5 15h5v1h-5z\"/><path fill=\"#ffab43\" d=\"M3 4h1v1h-1zM4 5h1v1h-1zM7 6h3v1h-3zM12 6h1v1h-1zM2 7h1v1h-1zM9 7h2v1h-2zM10 8h3v1h-3z\"/><path fill=\"#ff927b\" d=\"M3 5h1v2h-1zM11 7h2v1h-2zM2 11h2v1h-2zM11 11h2v1h-2z\"/><path fill=\"#fff6da\" d=\"M4 6h3v4h-3zM3 7h1v2h-1zM7 7h2v3h-2zM2 8h1v3h-1zM9 8h1v2h-1zM1 9h1v3h-1zM11 9h3v2h-3zM6 10h2v1h-2zM4 11h3v1h-3zM8 11h3v1h-3zM13 11h1v1h-1zM2 12h4v1h-4zM7 12h1v3h-1zM9 12h4v1h-4zM3 13h4v1h-4zM8 13h4v1h-4zM5 14h2v1h-2zM8 14h2v1h-2z\"/></svg><span><b>Skip this one</b><small>I’m good for now.</small></span><strong></strong></button>\n</div>\n<div class=\"goal\" id=\"rounds\">\n<svg viewBox=\"0 0 17 17\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#351d30\" d=\"M2 1h2v1h11v7H9v2H4v5H2zM0 15h6v2H0z\"/><path fill=\"#f85635\" d=\"M4 3h9v4H7v2H4z\"/><path fill=\"#ffbb4e\" d=\"M4 3h2v6H4z\"/></svg>\n<p id=\"goalText\"><b id=\"roundNo\"></b> · Closes at rollout or <b>1,000 votes</b>. <button id=\"roundLog\">Rounds &amp; resets <svg aria-hidden=\"true\"><use href=\"#arrow\"/></svg></button></p>\n<div class=\"goalMeter\"><progress id=\"goalProgress\" max=\"1000\" aria-label=\"Votes toward 1,000\"></progress><b id=\"goalCount\"></b></div>\n</div>\n"
+  buttons=[...box.querySelectorAll('[data-choice]')]
+  results=names.includes(stored())
+  one('#roundLog').onclick=showHistory
+  one('#voteMode').onclick=()=>{results=!results;paint();if(results&&Date.now()-previous>5000)reload()}
+  one('#aboutPoll').onclick=()=>dialog('Community poll','<p>Vote once per browser. You can change your vote while this round is open.</p>'+
+    '<p>At 1,000 votes we save the tally and open a fresh round. When a reset rolls out, voting closes and the final tally stays in Rounds & resets.</p>'+
+    '<small>Votes do not trigger a reset. A random browser ID keeps your vote unique.</small>')
  }
- const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',...(step>=3600000?{month:'short',day:'numeric'}:{})})
- const last=Math.max(0,Math.min(n-1,Math.floor((end-start)/step)))
- const peak=Math.max(...values)
- const caption=box.querySelector('.heat-info')
- const detail=i=>{
-  const ms=start+i*step
-  return fmt.format(ms)+(step>min?' – '+fmt.format(ms+step-min):'')+' PT · '+
-   (ms+step<=first?'Before check-ins':i>last?'Upcoming':values[i]+' report'+(values[i]===1?'':'s'))
+ function mountReports(){
+  const coffee=latest.phase==='coffee'
+  box.className=coffee?'celebration recap':'celebration'
+  const head=coffee?'<details><summary><span id="voteTitle">'+(latest.reactionPoll?'Last reset':'Last poll')+'</span><span class="recap-count"></span></summary>':
+   '<div class="celebrate-head"><h2 id="voteTitle">Did you get your reset?</h2><a class="usage" target="_blank" rel="noopener noreferrer" href="https://chatgpt.com/codex/settings/usage">Check my usage ↗</a></div>'
+  box.innerHTML=head+
+   '<div class="reactions"><button type="button" class="reaction" data-vote="got" aria-pressed="false"><span>🎉 Got mine!</span><strong></strong></button>'+
+   '<button type="button" class="reaction" data-vote="waiting" aria-pressed="false" title="Tap again to send another prayer"><span>🙏 Still waiting</span><strong></strong></button></div>'+
+   '<div class="heat-panel"><div class="heat-head"><span class="heat-scale"></span><span class="heat-info"></span></div>'+
+   '<div class="heat-grid"><div class="heat-key"><span>Got mine</span><span>Prayers</span></div><div class="heat" role="slider" tabindex="0" aria-label="Got mine reports and repeat prayers over time" aria-valuemin="0" aria-valuemax="29"></div><div class="heat-labels"></div></div></div>'+
+   '<div class="final-tally"><button type="button" class="round-history"></button>'+
+   names.map((k,i)=>'<span>'+titles[i]+' <b data-final="'+k+'"></b></span>').join('')+
+   '<span class="closed-stamp"></span></div><small class="observed-stamp" hidden></small>'+(coffee?'</details>':'')
+  buttons=[...box.querySelectorAll('.reaction')]
+  if(!latest.reactionPoll){
+   one('.reactions').hidden=true
+   one('.heat-panel').hidden=true
+  }
+  one('.round-history').onclick=showHistory
  }
- const summary=peak?'Peak · '+detail(values.indexOf(peak)):'No reports yet'
- const show=i=>{
-  const v=Math.max(0,Math.min(n-1,i))
-  track.setAttribute('aria-valuenow',v)
-  track.setAttribute('aria-valuetext',detail(v))
-  for(const [j,b] of [...track.children].entries())b.classList.toggle('probe',j===v)
-  caption.textContent=detail(v)
- }
- const reset=()=>{
-  for(const b of track.children)b.classList.remove('probe')
-  caption.textContent=summary
- }
- track.innerHTML=values.map((v,i)=>{
-  const state=v?'hot'+Math.ceil(v*4/peak):start+(i+1)*step<=first?'before':i>last?'future':'zero'
-  return '<i class="'+state+(i===last?' current':'')+'" data-cell="'+i+'" title="'+esc(detail(i))+'"></i>'
- }).join('')
- track.setAttribute('aria-valuenow',last)
- track.setAttribute('aria-valuetext',detail(last))
- box.querySelector('.heat-labels').innerHTML=[0,10,20,29].map(i=>'<span>'+esc(fmt.format(start+i*step))+'</span>').join('')
- box.querySelector('.heat-scale').textContent=step===min?'Reports per minute · PT':'Reports per '+step/min+' min · PT'
- box.querySelector('.closed-stamp').textContent='Closed '+rowFmt.format(first)
- reset()
- track.onpointerover=track.onclick=e=>{if(e.target.dataset.cell!==undefined)show(+e.target.dataset.cell)}
- track.onpointerleave=e=>{if(e.pointerType==='mouse')reset()}
- track.onfocus=()=>show(+track.getAttribute('aria-valuenow'))
- track.onblur=reset
- track.onkeydown=e=>{
-  const i=+track.getAttribute('aria-valuenow'),x={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:n-1}[e.key]
-  if(x!==undefined){e.preventDefault();show(x)}
- }
-}
-
-// Independent of the original ballot. The closed tally remains a snapshot.
-function setupCelebration(showHistory){
- const box=$('poll'), poll='rollout-2138086935554113935', key='tibo-time-'+poll
- const endpoint=new URL('/poll',cloudFeed)
- const choices=['got','waiting'], count=n=>Number.isSafeInteger(n)&&n>=0
- const read=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
- const valid=t=>t?.closed===true&&t.poll==='reset-v1'&&choices.every(k=>count(t.reactions?.[k]))
- const format=n=>n.toLocaleString('en-US')
- let buttons, saving=false, previous=0, responses
  function paint(){
-  const saved=read()
+  if(!latest||!buttons)return
+  const t=latest, selected=stored()
+  if(!t.closed){
+   one('#voteTotal').textContent=saving?'Saving…':votes(t.total)
+   one('#voteMode').textContent=results?(selected?'Change vote':'Vote'):'See results'
+   one('#voteMode').disabled=saving
+   one('#roundNo').textContent='Round '+fmt(t.round)
+   one('#goalProgress').value=t.total
+   one('#goalCount').textContent=fmt(t.total)+' / 1,000'
+   box.classList.toggle('results',results)
+   const shares=names.map(k=>t.total?100*t.counts[k]/t.total:0)
+   const pct=shares.map(Math.floor)
+   const order=[0,1,2].sort((a,b)=>(shares[b]-pct[b])-(shares[a]-pct[a]))
+   if(t.total)for(let i=0,n=100-pct[0]-pct[1]-pct[2];i<n;i++)pct[order[i]]++
+   buttons.forEach((b,i)=>{
+    b.style.setProperty('--share',pct[i]+'%')
+    b.querySelector('small').textContent=results?votes(t.counts[b.dataset.choice]):b.dataset.line
+    b.querySelector('strong').textContent=pct[i]+'%'
+   })
+  }else{
+   if(t.phase==='coffee')one('.recap-count').textContent=t.reactionPoll?fmt(t.reactions.got)+' got it · '+fmt(t.reactions.waiting)+' waiting':votes(t.total)
+   one('.round-history').textContent='Round '+fmt(t.round)+' final · '+votes(t.total)+' ↗'
+   for(const k of names)one('[data-final="'+k+'"]').textContent=fmt(t.counts[k])
+   for(const b of buttons)b.querySelector('strong').textContent=fmt(t.reactions[b.dataset.vote])
+  }
   for(const b of buttons){
-   const vote=b.dataset.vote, n=b.querySelector('strong'), value=format(responses[vote])
-   if(n.textContent!==value)n.textContent=value
-   b.setAttribute('aria-pressed',String(!saved.pending&&saved.vote===vote))
-   b.disabled=saving
+   b.setAttribute('aria-pressed',String((b.dataset.vote||b.dataset.choice)===selected))
+   b.disabled=t.phase==='coffee'||(saving&&b.dataset.vote!=='waiting')||(b.dataset.vote==='got'&&selected==='got'&&!prayers.length)
   }
  }
  function burst(b){
@@ -490,58 +492,539 @@ function setupCelebration(showHistory){
    anim.onfinish=anim.oncancel=()=>particle.remove()
   }
  }
- async function cast(b){
-  const vote=b.dataset.vote, old=read()
-  if(old.vote===vote&&!old.pending)return
+
+ async function cast(b,t,k,taps){
+  if(latest.round!==t.round||latest.phase!==t.phase||key!==k||expired(t))return syncPhase()
+  const vote=b.dataset.vote||b.dataset.choice,old=read(k)
+
+  if(vote!=='waiting'&&stored()===vote){results=true;return}
+  const poll=t.closed?t.reactionPoll:t.poll
   let id
   try{
    id=old.id||crypto.randomUUID()
-   localStorage.setItem(key,JSON.stringify({id,vote:old.vote,pending:true}))
+   localStorage.setItem(k,JSON.stringify({...old,id,pending:true}))
   }catch{toast('Allow site storage to save your response.');return}
-  const r=await fetch(endpoint,{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
-   headers:{'Content-Type':'application/json'},body:JSON.stringify({poll,id,vote}),signal:AbortSignal.timeout(9000)})
-  const t=await r.json()
-  if(!r.ok||!valid(t))throw Error()
-  responses=t.reactions
-  renderHeat(box,t)
-  previous=Date.now()
-  localStorage.setItem(key,JSON.stringify({id,vote}))
-  toast(vote==='got'?'You’re back! Go ship something.':'Paws crossed for you!')
-  burst(b)
+  const body={poll,vote,id}
+  if(!t.closed)body.round=t.round
+  if(vote==='waiting'){body.taps=taps;body.nonce=crypto.randomUUID()}
+  const r=await fetch(endpoint,{...opts,method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(9000)})
+  const next=await r.json()
+  if((!r.ok&&r.status!==409)||!valid(next))throw Error()
+  if(r.ok)localStorage.setItem(k,JSON.stringify({id,vote,round:t.round}))
+  else localStorage.setItem(k,JSON.stringify({...old,id}))
+  if(r.ok&&!t.closed&&t.round===next.round)results=true
+  accept(next,Date.now(),true)
+  if(!r.ok){toast(vote==='got'&&next.phase==='celebrate'?'FAKE NEWS?! 👀 Too early. Not counted!':'This round has closed. Your response was not counted.');return}
+  if(t.closed){
+   if(vote==='got'&&latest.phase==='celebrate'){
+    toast('You’re back! Go ship something.')
+    burst(b)
+   }
+  }else if(t.round!==next.round||next.closed)toast('Vote saved! Round '+t.round+' is closed.')
+  else{
+   toast(({now:'Vote saved. Paws on the button!',wait:'Vote saved. One last prompt…',skip:'Vote saved. Enjoy the catnap.'})[vote])
+   if(!paused&&!matchMedia('(prefers-reduced-motion:reduce)').matches){
+    const motion={now:[0,-9,0,-5,0],wait:[0,-4,0],skip:[0,4,0]}[vote]
+    canvas.animate?.(motion.map(y=>({transform:'translateY('+y+'px)'})),{duration:470,easing:'ease-out'})
+   }
+  }
  }
- async function choose(b){
-  if(saving)return
+ // Coalesce taps for one rollout. Keep a later switch to ‘Got mine’ in order.
+ function schedulePrayer(){
+  if(prayerTimer||prayerBusy||!prayers.length)return
+  const job=prayers[0]
+  const wait=job.taps?Math.min(1200,Math.max(0,(latest.phaseUntil||Infinity)-Date.now()-250)):0
+  prayerTimer=setTimeout(async()=>{
+   prayerTimer=null
+   if(!prayers.length)return
+   if(saving){prayerTimer=setTimeout(()=>{prayerTimer=null;schedulePrayer()},100);return}
+   const job=prayers[0],n=Math.min(15,job.taps)
+   job.taps-=n
+   if(!job.taps)prayers.shift()
+   prayerBusy=true
+   try{await submit(job.b,n)}
+   finally{prayerBusy=false;schedulePrayer()}
+  },wait)
+ }
+ function choose(b){
+  if(latest.phase==='coffee'||!buttons.includes(b))return
+  if(expired(latest))return syncPhase()
+  if(b.dataset.vote==='got' && Date.now()<(latest.reportsFrom??(pred?.mode==='by'?pred.target:0))){
+   toast('FAKE NEWS?! 👀 Too early. Not counted!')
+   if(!paused&&!matchMedia('(prefers-reduced-motion:reduce)').matches)
+    b.animate?.([0,-5,5,-3,3,0].map(x=>({transform:'translateX('+x+'px)'})),{duration:320})
+   return
+  }
+  if(b.dataset.vote==='waiting'){
+   burst(b)
+   const last=prayers.at(-1)
+   if(last?.b===b)last.taps++
+   else prayers.push({b,taps:1})
+   schedulePrayer();paint()
+   return
+  }
+  if(b.dataset.vote==='got'&&prayers.length){
+   if(prayers.at(-1).b!==b)prayers.push({b,taps:0})
+   return
+  }
+  return submit(b)
+ }
+ async function submit(b,taps){
+  if(saving||latest.phase==='coffee'||!buttons.includes(b))return
   saving=true;paint()
+  const t=latest,k=key
   try{
-   if(navigator.locks)await navigator.locks.request(key,()=>cast(b))
-   else await cast(b)
+   if(navigator.locks)await navigator.locks.request(k,()=>cast(b,t,k,taps))
+   else await cast(b,t,k,taps)
   }catch{toast('Could not confirm your response. Try again.')}
   finally{saving=false;paint()}
  }
- function render(t,started=Date.now()){
-  if(saving||started<previous||!valid(t))return
-  if(!buttons){
-   if(!count(t.total)||!['now','wait','skip'].every(k=>count(t.counts?.[k]))||
-      t.counts.now+t.counts.wait+t.counts.skip!==t.total)return
-   box.className='celebration'
-   box.innerHTML='<div class="celebrate-head"><h2 id="voteTitle">Did you get your reset?</h2>'+
-    '<a class="usage" target="_blank" rel="noopener noreferrer" href="https://chatgpt.com/codex/settings/usage">Check my usage ↗</a></div>'+
-    '<div class="reactions"><button type="button" class="reaction" data-vote="got" aria-pressed="false"><span>🎉 Got mine!</span><strong></strong></button>'+
-    '<button type="button" class="reaction" data-vote="waiting" aria-pressed="false"><span>🙏 Still waiting</span><strong></strong></button></div>'+
-    '<div class="heat-panel"><div class="heat-head"><span class="heat-scale"></span><span class="heat-info"></span></div>'+
-    '<div class="heat" role="slider" tabindex="0" aria-label="Got mine reports over time" aria-valuemin="0" aria-valuemax="29"></div><div class="heat-labels"></div></div>'+
-    '<div class="final-tally"><button type="button" class="round-history">Round 1 final · '+format(t.total)+(t.total===1?' vote':' votes')+' ↗</button>'+
-    '<span>Reset now <b>'+format(t.counts.now)+'</b></span><span>Give me time <b>'+format(t.counts.wait)+'</b></span>'+
-    '<span>Skip this one <b>'+format(t.counts.skip)+'</b></span><span class="closed-stamp"></span></div>'
-   buttons=[...box.querySelectorAll('.reaction')]
-   for(const b of buttons)b.onclick=()=>choose(b)
-   box.querySelector('.round-history').onclick=()=>showHistory()
-   window.addEventListener('storage',e=>{if(e.key===key&&!saving)paint()})
+ function observedTime(t){
+  const start=Date.parse(t.roundStartedAt||t.history?.[0]?.startAt)
+  const sample=typeof data!=='undefined'&&data.observations?.find(o=>Date.parse(o.at)>=start)
+  const observed=when(t.observedAt||t.history?.[0]?.observedAt||sample?.at)
+  const node=one('.observed-stamp')
+  node.hidden=!observed
+  if(observed)node.textContent='Sample reset · '+observed
+ }
+ function activate(t){
+  const changed=!latest||latest.phase!==t.phase||latest.round!==t.round||t.closed&&latest.reactionPoll!==t.reactionPoll
+  latest=t
+  if(changed){
+   clearTimeout(prayerTimer);prayerTimer=null;prayers=[]
+   key='tibo-time-'+(t.closed?t.reactionPoll:t.poll)
+   if(t.closed)mountReports()
+   else mountVote()
+   for(const b of buttons)if(t.phase!=='coffee')b.onclick=()=>choose(b)
    box.hidden=false
   }
-  previous=started;responses=t.reactions;paint();renderHeat(box,t)
+  paint()
+  if(t.closed){
+   if(t.reactionPoll)renderHeat(box,t)
+   else{
+    const closed=t.history?.find(r=>r.round===t.round)
+    one('.closed-stamp').textContent=when(closed?.at)?'Closed '+rowFmt.format(Date.parse(closed.at)):'Voting closed'
+   }
+   observedTime(t)
+  }
+  clearTimeout(timer)
+  if(t.phase!=='coffee'&&t.phaseUntil>0)timer=setTimeout(syncPhase,Math.min(2147483647,Math.max(0,t.phaseUntil-Date.now())))
+  if(changed)setSitePhase(t.phase,t)
  }
- return {render}
+ function atExpiry(t){
+  return {...t,phase:'coffee',closed:true,phaseUntil:0,localExpiry:true,reactions:t.reactions||{got:0,waiting:0}}
+ }
+ function syncPhase(){
+  if(latest&&expired(latest))activate(atExpiry(latest))
+  if(latest?.closed)observedTime(latest)
+ }
+ function accept(t,started=Date.now(),fromPost=false){
+  if(!valid(t)||started<previous||latest&&t.round<latest.round)return
+  if(latest&&t.round===latest.round){
+   if(latest.closed&&!t.closed&&(!latest.localExpiry||expired(t)))return
+   if(saving&&!fromPost&&latest.phase===t.phase)return
+   if(latest.phase==='coffee'&&t.phase==='celebrate'&&t.reactionPoll===latest.reactionPoll&&expired(t))t={...t,phase:'coffee',phaseUntil:0}
+  }
+  previous=started
+  activate(expired(t)?atExpiry(t):t)
+  if(!linked&&/^#(rounds|round-\d+)$/.test(location.hash)&&!$('dialog').open){
+   linked=true;showHistory()
+  }
+ }
+ async function reload(){
+  if(loading)return
+  loading=true
+  const started=Date.now()
+  try{accept(await get(),started)}catch{}
+  finally{loading=false}
+  if(!latest){
+   box.hidden=false
+   box.innerHTML='<button type="button" class="retryReports" id="voteTitle">Reload community poll ↻</button>'
+   one('button').onclick=reload
+  }
+ }
+ window.addEventListener('storage',e=>{
+  if(latest&&e.key===key&&!saving&&!read(key).pending){
+   if(!latest.closed)results=!!stored()
+   paint();reload()
+  }
+ })
+ return {accept,missing(){if(!latest)reload();else syncPhase()},syncPhase}
+}
+
+function renderHeat(box,t){
+ const track=box.querySelector('.heat')
+ const buckets=a=>new Map((Array.isArray(a)?a:[]).filter(r=>Array.isArray(r)&&Number.isSafeInteger(r[0])&&Number.isSafeInteger(r[1])&&r[1]>0))
+ const map=buckets(t.heat), prayers=buckets(t.prayers)
+ const first=Date.parse(t.history?.[0]?.at)
+ if(!track||!Number.isFinite(first))return
+ const min=60000, n=30, now=t.phase==='coffee'?Math.max(first+min,...map.keys()):Date.now(), start=Math.floor(first/(5*min))*5*min
+ const end=Math.max(t.phase==='coffee'?first:now,...map.keys(),...prayers.keys())
+ const step=([1,2,5,10,15,30,60,120,240,480,720,1440].find(m=>start+n*m*min>end)||Math.ceil((end-start+1)/n/min))*min
+ const group=m=>{
+  const counts=Array(n).fill(0)
+  for(const [time,count] of m){
+   const idx=Math.floor((time-start)/step)
+   if(idx>=0&&idx<n)counts[idx]+=count
+  }
+  return counts
+ }
+ const values=group(map), taps=group(prayers)
+ const fmt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',...(step>=3600000?{month:'short',day:'numeric'}:{})})
+ const last=Math.max(0,Math.min(n-1,Math.floor((end-start)/step)))
+ const peak=Math.max(...values),most=Math.max(...taps)
+ const caption=box.querySelector('.heat-info')
+ const detail=i=>{
+  const ms=start+i*step
+  return fmt.format(ms)+(step>min?' – '+fmt.format(ms+step-min):'')+' PT · '+
+   (ms+step<=first?'Before check-ins':i>last?'Upcoming':values[i]+' got it · '+(taps[i]?taps[i]+' prayer'+(taps[i]===1?'':'s'):'— prayers'))
+ }
+ const sum=taps.reduce((a,b)=>a+b,0)
+ const summary=sum.toLocaleString('en-US')+' prayer'+(sum===1?'':'s')+(t.phase==='coffee'?'':' · Tap Still waiting to send more')
+ const show=i=>{
+  const v=Math.max(0,Math.min(n-1,i))
+  track.setAttribute('aria-valuenow',v)
+  track.setAttribute('aria-valuetext',detail(v))
+  for(const [j,b] of [...track.children].entries())b.classList.toggle('probe',j%n===v)
+  caption.textContent=detail(v)
+ }
+ const reset=()=>{
+  for(const b of track.children)b.classList.remove('probe')
+  caption.textContent=summary
+ }
+ const row=(series,high,kind)=>series.map((v,i)=>{
+  const state=v?'hot'+Math.ceil(v*4/high):start+(i+1)*step<=first?'before':i>last?'future':'zero'
+  return '<i class="'+kind+' '+state+(i===last&&t.phase!=='coffee'?' current':'')+'" data-cell="'+i+'" title="'+esc(detail(i))+'"></i>'
+ }).join('')
+ track.innerHTML=row(values,peak,'received')+row(taps,most,'prayer')
+ track.setAttribute('aria-valuenow',last)
+ track.setAttribute('aria-valuetext',detail(last))
+ box.querySelector('.heat-labels').innerHTML=[0,10,20,29].map(i=>'<span>'+esc(fmt.format(start+i*step))+'</span>').join('')
+ box.querySelector('.heat-scale').textContent=step===min?'Per minute · PT':'Per '+step/min+' min · PT'
+ box.querySelector('.closed-stamp').textContent='Closed '+rowFmt.format(first)
+ reset()
+ track.onpointerover=track.onclick=e=>{if(e.target.dataset.cell!==undefined)show(+e.target.dataset.cell)}
+ track.onpointerleave=e=>{if(e.pointerType==='mouse')reset()}
+ track.onfocus=()=>show(+track.getAttribute('aria-valuenow'))
+ track.onblur=reset
+ track.onkeydown=e=>{
+  const i=+track.getAttribute('aria-valuenow'),x={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:n-1}[e.key]
+  if(x!==undefined){e.preventDefault();show(x)}
+ }
+}
+
+
+
+function setupStudyRoom(){
+ const view=$('cafe')
+ if(!view?.toggleAttribute||!$('cafeVolume')?.setAttribute)return null
+ const cafe=setupCafe(), presence=setupPresence(cafe)
+ const toggle=$('roomLink'), stream=$('stream'),showFeed=$('feedButton')
+ let phase=null,open=false,preview=location.hash==='#tea',showPosts=false
+ function switchView(){
+  const active=phase==='coffee'||preview
+  if(open!==active){
+   open=active
+   if(active)showPosts=false
+   $('hero').hidden=active
+   document.title=active?'Tea Time · Tibo Time':'Tibo Time · Codex reset tracker'
+   cafe.setActive(active)
+   presence.setActive(active)
+   document.body.classList.toggle('in-cafe',active)
+   if(!active&&!paused)requestAnimationFrame(play)
+   if(preview||location.hash==='#reset')window.scrollTo({top:0,behavior:'instant'})
+  }
+  showFeed.hidden=!active
+  stream.hidden=active&&!showPosts
+  showFeed.textContent=showPosts?'Hide posts':'Tibo’s latest posts'
+  showFeed.setAttribute('aria-expanded',String(!stream.hidden))
+  $('poll').hidden=active&&phase!=='coffee'||!phase
+  toggle.hidden=phase==='coffee'
+  toggle.textContent=active?'Back to reset':'Tea Time'
+  toggle.href=active?'#reset':'#tea'
+ }
+ showFeed.onclick=()=>{showPosts=!showPosts;switchView()}
+ window.addEventListener('hashchange',()=>{
+  preview=location.hash==='#tea'
+  switchView()
+ })
+ if(preview)switchView()
+ return {
+  set(next){
+   const signalChanged=phase!==null&&next!==phase
+   if(signalChanged&&preview){
+    preview=false
+    history.replaceState(null,'',location.pathname+location.search)
+   }
+   phase=next
+   switchView()
+  },update:presence.update
+ }
+}
+function setSitePhase(phase,t){
+ studyRoom?.set(phase)
+}
+
+// This ID is independent of the visitor counter and the reset ballots.
+function setupPresence(cafe){
+ const key='tibo.cafe.session.v1'
+ const get=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
+ let active=false,busy=false,since=0,tabId=null
+ function listening(){return $('cafe')?.hasAttribute('data-playing')}
+ async function update(){
+  if(!active||busy||(document.hidden&&!listening())||Date.now()-since<45000)return
+  busy=true
+  const beat=async()=>{
+   const memo=get(), now=Date.now()
+   if(memo.at<=now&&memo.at>now-65000&&Number.isSafeInteger(memo.online)&&memo.online>0){
+    if(active)cafe.setOnline(memo.online)
+    return
+   }
+   const id=(memo.at<=now&&memo.at>now-180000?memo.id:null)||tabId||crypto.randomUUID()
+   tabId=id
+   const result=await fetch(new URL('/presence',cloudFeed),{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
+     headers:{'Content-Type':'application/json'},body:JSON.stringify({id}),signal:AbortSignal.timeout(7000)})
+   if(!result.ok)throw Error()
+   const {online}=await result.json()
+   if(!Number.isSafeInteger(online)||online<1)throw Error()
+   since=now
+   if(active)cafe.setOnline(online)
+   try{localStorage.setItem(key,JSON.stringify({id,at:now,online}))}catch{}
+  }
+  try{
+   if(navigator.locks)await navigator.locks.request(key,beat)
+   else await beat()
+  }catch{if(active)cafe.setOnline(null)}
+  finally{busy=false}
+ }
+ window.addEventListener('storage',e=>{if(active&&e.key===key)update()})
+ document.addEventListener('visibilitychange',update)
+ let timer
+ return {setActive(on){
+  if(active===on)return
+  active=on
+  if(active){since=0;update();timer=setInterval(update,85000)}
+  else{clearInterval(timer);tabId=null}
+ },update}
+}
+
+// Tea Time's live station. Render the next phrase ahead of playback so the
+// main thread's frame rate never controls the beat. All sounds are made here.
+function teaInstruments(){
+ const rate=24000, beat=.8, pi=Math.PI*2, rnd=Math.random
+ const cache=new Map()
+ const make=(time,f)=>{
+  const a=new Float32Array(Math.round(time*rate))
+  for(let j=0;j<a.length;j++)a[j]=f(j/rate,j)
+  return a
+ }
+ function note(k,voice){
+  const key=voice+':'+k
+  if(cache.has(key))return cache.get(key)
+  const hz=440*Math.pow(2,(k-69)/12),bass=voice==='bass',bell=voice==='bell'
+  const wave=make(bass?2:3.6,t=>{
+   const p=pi*hz*t, x=p+.035*Math.sin(pi*4.2*t)
+   if(bass)return (1-Math.exp(-t*130))*Math.exp(-t*1.55)*(.8*Math.sin(x)+.24*Math.sin(2*x)+.11*Math.sin(3*x)*Math.exp(-t*9))
+   const attack=1-Math.exp(-t*(bell?85:63)), envelope=attack*Math.exp(-t*(bell?1.95:1.3))
+   const tine=Math.sin(x+.42*Math.sin(2*x)*Math.exp(-t*4))
+   return envelope*(.63*tine+.27*Math.sin(p*1.003)+.11*Math.sin(2*x)*Math.exp(-2*t)+
+    (bell?.15:.055)*Math.sin(3.99*p)*Math.exp(-4*t)+.038*Math.sin(7*p)*Math.exp(-16*t))
+  })
+  cache.set(key,wave)
+  return wave
+ }
+ let low=0,high=0
+ const kick=make(.42,t=>Math.sin(pi*(48*t+1.04*(1-Math.exp(-t*72))))*Math.exp(-t*12)*(1-Math.exp(-540*t)))
+ const snare=make(.28,t=>{
+  const x=rnd()*2-1;low+=.4*(x-low);high+=.11*(x-high)
+  return (1-Math.exp(-t*440))*(1.45*(low-high)*Math.exp(-t*17)+.35*Math.sin(pi*187*t)*Math.exp(-t*28))
+ })
+ const hat=make(.135,t=>{
+  const x=rnd()*2-1;low+=.85*(x-low)
+  return (x-low)*2.8*Math.exp(-t*38)
+ })
+ // Each voicing has a separate bass note and a small pool for sparse answers.
+ const bars=[
+  [36,[52,55,59,62],[67,71,74,76]], [40,[50,55,59,66],[66,69,71,74]],
+  [33,[48,55,59,64],[64,67,71,72]], [31,[47,50,55,62],[62,66,67,71]],
+  [29,[48,52,55,57],[64,67,69,72]], [33,[48,52,55,59],[67,71,72,76]],
+  [38,[53,57,60,64],[64,65,69,72]], [31,[47,53,57,64],[62,65,69,71]],
+  [36,[52,59,62,67],[64,67,71,74]], [35,[50,55,59,64],[64,67,71,74]],
+  [33,[52,55,60,64],[67,69,72,76]], [31,[50,55,59,62],[62,67,71,74]],
+  [29,[48,52,57,60],[64,67,69,72]], [40,[50,55,59,64],[64,66,67,71]],
+  [38,[53,57,60,64],[65,69,72,76]], [31,[48,53,57,62],[62,65,67,69]]
+ ]
+ let index=0
+ const duration=16*beat
+ function phrase(){
+  const a=new Float32Array(Math.round((duration+3.6)*rate))
+  const mix=(wave,start,gain,hold=4)=>{
+   const from=Math.max(0,Math.round(start*rate)), length=Math.min(wave.length,Math.round(hold*rate),a.length-from)
+   const fade=Math.min(Math.round(.065*rate),length>>2)
+   for(let i=0;i<length;i++)a[from+i]+=wave[i]*gain*Math.min(1,(length-i)/fade)
+  }
+  for(let bar=0;bar<4;bar++){
+   const m=index++%bars.length,[root,chord,accents]=bars[m],base=4*beat*bar
+   const hit=(pos,delay=0)=>base+pos*beat+delay
+   const quiet=m===8||m===9||m===14
+   for(let j=0;j<4;j++){
+    mix(note(chord[j],'keys'),hit(0,j*.016),.118-j*.008,2.8)
+    if(m%4!==2)mix(note(chord[j],'keys'),hit(m%2?2.55:2.05,j*.01),.041,.78)
+   }
+   mix(note(root,'bass'),hit(0,.014),.23,1.46)
+   mix(note(root+(m%3===1?7:12),'bass'),hit(2.02),.14,.83)
+   if(!quiet&&rnd()<.58)mix(note(bars[(m+1)%bars.length][0]-1,'bass'),hit(3.57),.08,.28)
+   if(!quiet||m===9)for(const k of (m%2?[0,1.56,2.56]:[0,2.01]))mix(kick,hit(k),k===0?.40:.28)
+   if(!quiet)for(const k of [1,3])mix(snare,hit(k,.02+rnd()*.013),.144)
+   for(let i=0;i<8;i++)if(!quiet||i%2===0)mix(hat,hit(i*.5+(i%2?.06:0),rnd()*.009),(i%2?.024:.042)*(.75+rnd()*.45))
+   const phrases=[[.57,1.56,2.02],[1.04,2.56],[.56,1.05,1.56,3.03],[2.56,3.06],[]]
+   const pattern=phrases[m%4===3?4:Math.floor(rnd()*5)]
+   let j=Math.floor(rnd()*4)
+   for(const off of pattern){
+    const v=.056+rnd()*.028
+    const tone=note(accents[j],'bell')
+    mix(tone,hit(off,.02),v,1.4);mix(tone,hit(off,.62),v*.23,1.15)
+    j=(j+(rnd()>.58?1:3))%4
+   }
+  }
+  return a
+ }
+ return {phrase,rate,duration,noise:()=>make(7,()=>.19*(rnd()*2-1))}
+}
+function setupCafe(){
+ const box=$('cafe'),count=$('cafeCount'),btn=$('cafePlay'),status=$('cafeStatus'),slider=$('cafeVolume'),mute=$('cafeMute')
+ const modes={lofi:$('cafeLofi'),noise:$('cafeNoise')}
+ const key='tibo-time.radio.'
+ function read(k){try{return localStorage.getItem(key+k)}catch{return null}}
+ function save(k,v){try{localStorage.setItem(key+k,String(v))}catch{}}
+ let active=false,paused=read('paused')==='true',playing=false,last=30,mode=read('mode')==='noise'?'noise':'lofi'
+ let ctx,master,bank,channel,filter,sources=[],timer,next=0,generation=0
+ function ramp(node,value,sec=.06){
+  node.gain.cancelScheduledValues(ctx.currentTime)
+  node.gain.setTargetAtTime(value,ctx.currentTime,sec)
+ }
+ function volume(n){
+  slider.value=String(n)
+  if(n>0)last=n
+  if(master)ramp(master,n/100)
+  mute.toggleAttribute('data-muted',n===0)
+  mute.title=n?'Mute':'Unmute'
+  mute.setAttribute('aria-label',mute.title)
+ }
+ function paint(value,msg){
+  playing=value
+  const what=mode==='lofi'?'Lo-fi':'White noise'
+  box.toggleAttribute('data-playing',value)
+  for(const [m,b] of Object.entries(modes))b.setAttribute('aria-pressed',String(mode===m))
+  btn.title=(value?'Pause ':'Play ')+what
+  btn.setAttribute('aria-label',btn.title)
+  status.textContent=msg||what+(value?' playing':' paused')
+ }
+ function release(){
+  clearInterval(timer)
+  if(!channel)return
+  const old=channel
+  ramp(old,0,.035)
+  for(const s of sources){try{s.stop(ctx.currentTime+.24)}catch{}}
+  sources=[];channel=null
+  setTimeout(()=>old.disconnect(),320)
+ }
+ function stop(){
+  const ticket=++generation
+  release();paint(false)
+  if(ctx)setTimeout(()=>{if(generation===ticket&&!playing)ctx.suspend().catch(()=>{})},320)
+ }
+ function add(a,time,loop=false){
+  const b=ctx.createBuffer(1,a.length,bank.rate)
+  b.copyToChannel(a,0)
+  const src=ctx.createBufferSource();src.buffer=b;src.loop=loop
+  src.connect(channel);sources.push(src)
+  src.onended=()=>{src.disconnect();sources=sources.filter(s=>s!==src)}
+  src.start(time)
+ }
+ function fill(){
+  if(!channel||mode!=='lofi'||ctx.state!=='running')return
+  if(next<ctx.currentTime)next=ctx.currentTime+.12
+  while(next<ctx.currentTime+68){
+   const a=bank.phrase()
+   if(next<ctx.currentTime)next=ctx.currentTime+.03
+   add(a,next)
+   next+=bank.duration
+  }
+ }
+ function start(){
+  if(!active||paused||playing||!ctx||ctx.state!=='running')return
+  if(!bank)bank=teaInstruments()
+  release()
+  channel=ctx.createGain();channel.gain.value=0
+  channel.connect(mode==='lofi'?filter:master)
+  ramp(channel,mode==='lofi'?.94:.64,.11)
+  if(mode==='noise')add(bank.noise(),ctx.currentTime,true)
+  else{
+   const a=bank.phrase()
+   next=ctx.currentTime+.04
+   add(a,next);next+=bank.duration
+   timer=setInterval(fill,4000)
+  }
+  paint(true)
+ }
+ function play(){
+  try{
+   if(!ctx){
+    ctx=new (window.AudioContext||window.webkitAudioContext)()
+    master=ctx.createGain();master.gain.value=+slider.value/100
+    const limiter=ctx.createDynamicsCompressor()
+    limiter.threshold.value=-9;limiter.ratio.value=4;limiter.release.value=.28
+    master.connect(limiter);limiter.connect(ctx.destination)
+    filter=ctx.createBiquadFilter();filter.type='lowpass';filter.frequency.value=5900;filter.Q.value=.45
+    filter.connect(master)
+    ctx.onstatechange=()=>{
+     if(ctx.state==='running')start()
+     else if(playing){release();paint(false)}
+    }
+   }
+   const ticket=++generation
+   if(ctx.state==='running')start()
+   else{
+    paint(false,'Press play to start')
+    ctx.resume().then(()=>{if(ticket===generation)start()}).catch(()=>{if(ticket===generation)paint(false,'Press play to start')})
+   }
+  }catch{paint(false,'Audio unavailable');toast('Audio unavailable in this browser.')}
+ }
+ const saved=Number(read('volume')??30)
+ volume(Number.isFinite(saved)&&saved>=0&&saved<=100?saved:30)
+ paint(false)
+ slider.oninput=()=>{volume(+slider.value);save('volume',slider.value)}
+ mute.onclick=()=>{volume(+slider.value===0?last:0);save('volume',slider.value)}
+ btn.onclick=()=>{
+  if(!active)return
+  paused=playing;save('paused',paused)
+  if(paused)stop();else play()
+ }
+ for(const [m,b] of Object.entries(modes))b.onclick=()=>{
+  if(!active)return
+  if(playing&&mode===m)return
+  mode=m;paused=false;save('mode',mode);save('paused',false)
+  release();paint(false);play()
+ }
+ const hint=show=>count.setAttribute('aria-expanded',String(show))
+ count.onclick=()=>hint(count.getAttribute('aria-expanded')!=='true')
+ count.onblur=()=>hint(false)
+ count.onkeydown=e=>{if(e.key==='Escape')hint(false)}
+ return {
+  setActive(on){
+   box.hidden=!on
+   if(active===!!on)return
+   active=!!on
+   if(!active){stop();hint(false)}
+   else if(!paused)play()
+  },
+  setOnline(n){
+   const known=Number.isSafeInteger(n)&&n>=0
+   count.toggleAttribute('data-live',known)
+   count.querySelector('span').textContent=known?(n===1?'1 person here':n.toLocaleString('en-US')+' studying together'):'Count unavailable'
+  }
+ }
 }
 
 // Desktop notifications while a tab is open. Permission alone is not an opt-in.

@@ -27,6 +27,7 @@ function local(ms) {
   return p.year+'-'+p.month+'-'+p.day+'T'+p.hour+':'+p.minute
 }
 function clock(s, at) {
+  s = s.replace(/\bpacific(?: standard| daylight)?(?: time)?\b/ig,'PT')
   const stamp = Date.parse(at)
   if (!Number.isFinite(stamp)) return {}
   const today = local(stamp).slice(0,10)
@@ -78,13 +79,21 @@ export function analyze(post) {
   // Short rollout notices can quote an earlier signal without repeating “reset”.
   const inResetThread = [post.parentId,post.rootId,post.parent?.id,post.root?.id]
     .some(id=>id && curated.get(String(id))?.[0]==='reset')
-  if (!unrelated && (inResetThread || (reset.test(own) && quota.test(own))) &&
+  const resetReply=inResetThread||[post.parent,post.root].some(p=>
+    p?.author?.toLowerCase()==='thsottiaux' && reset.test(p.text) && quota.test(p.text) && !/password|manual|banked|local|factory/i.test(p.text))
+  if(resetReply && /^(?:(?:at|by|around|before) )?\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:pst|pdt|pt|pacific(?: time)?)(?: it is| works)?[!.]*$/i.test(own)){
+    const when=clock(own,post.at)
+    if(when.target)return result('reset','forecast','Tibo supplied a time in a reset conversation.',when)
+  }
+  if (!unrelated && (resetReply || (reset.test(own) && quota.test(own))) &&
       /\b(?:will be propagated|will finish rolling out|will have rolled out|will reach everyone)\s+by\b/i.test(own) &&
       !/\?|^RT\b|["“”]|\b(?:if|not|no|maybe|might|could|hope|unlikely|delayed|cancelled|canceled|banked|manual)\b/i.test(own)) {
     const when = clock(own,post.at)
     if (when.timing==='by' && Date.parse(when.target)>Date.parse(post.at))
       return result('reset','forecast','Tibo gave a rollout deadline. Individual accounts may update earlier.',{...when,rollout:true})
   }
+  if(!unrelated && /^(?:the )?(?:codex |usage |rate )?(?:limits? |quota )?reset (?:is )?(?:rolling out|going out|underway)(?: now)?[!.]*$/i.test(own))
+    return result('reset','confirmed','Tibo says the reset rollout has begun. Check your own usage.')
   if (reset.test(s) && !unrelated) {
     if (!own || /^RT\b/i.test(own)) return discussion('A summary or repost alone can’t confirm a new reset.')
     if (/\b(cancel(?:led|ed|ling|ing)?|called off|postponed?|delayed|scratch that|nevermind|never mind|won't happen|won't be|no longer|not happening|no reset|false alarm|just kidding|joking|kidding|jk)\b/i.test(own))
@@ -110,7 +119,8 @@ export function analyze(post) {
       }
       if (/^(?:it'?s |ok(?:ay)?[,. ]+)?time (?:for (?:a |another )?|to )reset[.! ]*$/i.test(line))
         return result('reset','imminent','Tibo hinted that a reset is imminent without specifying a time.')
-      if (/\b(?:(?:i|we)(?:'ll| will| are going to|'re going to) (?:\w+ ){0,3}(?:a |another )?reset|(?:usage |rate )?limits? will (?:be )?reset|reset (?:is |will be )?(?:lands?|landing|coming|scheduled|happening|will land|will happen|will go live|going out|goes live)|(?:^|another |next |a )reset (?:tomorrow|today|tonight|by|at|before|around))\b/i.test(line)) {
+      if (/^(?:(?:the |next )?(?:codex |usage |limits? )?reset(?: is| will be)? (?:at|by|before|around|today|tomorrow|tonight)\b)/i.test(line) ||
+          /\b(?:(?:i|we)(?:'ll| will| are going to|'re going to) (?:\w+ ){0,3}(?:a |another )?reset|(?:usage |rate )?limits? will (?:be )?reset|reset (?:is |will be )?(?:lands?|landing|coming|scheduled|happening|will land|will happen|will go live|going out|goes live)|(?:^|another |next |a )reset (?:tomorrow|today|tonight|by|at|before|around))\b/i.test(line)) {
         const when = clock(line,post.at)
         return result('reset','forecast',when.target ? 'Tibo announced a reset time. Check your account for delivery.' :
           when.day ? 'Tibo gave a date but no exact time.' : 'Tibo announced a reset without specifying when.',when)
