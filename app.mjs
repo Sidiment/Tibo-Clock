@@ -257,7 +257,7 @@ async function refresh(manual=false){
  busy=true;$('sync').disabled=true;$('sync').querySelector('span').textContent='Checking…'
  const ids=new Set(data.posts.map(p=>p.id))
  const prior=latestScan()
- let success=false
+ let success=false,backup=null
  attempts=[]
  try{
   workerCheck=0
@@ -269,7 +269,7 @@ async function refresh(manual=false){
     if(age>=-60000&&age<300000&&!cloud.stale&&cloud.sources.some(s=>s.ok&&s.name!=='GitHub Pages')){
      absorb(cloud)
      workerCheck=t;attempts=cloud.sources;success=true
-    }
+    }else if(Number.isFinite(t)&&age>=-60000)backup=cloud
    }catch(e){console.warn('Cloudflare unavailable',e)}
   }
   if(!success){
@@ -278,6 +278,8 @@ async function refresh(manual=false){
     isLocal=saved.local===true&&['127.0.0.1','localhost'].includes(location.hostname)
     if(!data.updatedAt||Date.parse(saved.updatedAt)>=Date.parse(data.updatedAt))absorb(saved)
    }catch(e){console.warn('Saved feed unavailable',e)}
+   // A stale but intact D1 snapshot is preferable to an empty page on first load.
+   if(backup&&!data.posts.length)absorb(backup)
   }
   if(manual||!success){
    const d=isLocal?await requestFeed('./api/refresh',{method:'POST',signal:AbortSignal.timeout(105000)}):await quick(data.posts)
