@@ -5,7 +5,7 @@
 <title>Tibo Time · Codex reset tracker</title>
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=22">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=23">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -19,6 +19,9 @@
 <button id="fresh" title="Source status"><i></i><span>Checking X feeds…</span></button>
 <button id="alerts" title="Desktop alerts"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 1.5 5 2.5 7H3c1-2 2.5-3 2.5-7ZM10 20a2.3 2.3 0 0 0 4 0M12 2v1"/></svg><span>Alerts</span></button>
 <button id="sync"><svg><use href="#refresh"/></svg><span>Refresh</span></button>
+<button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
+</button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
 </div>
 <div id="deskBrand" class="for-focus" role="heading" aria-level="1" inert aria-hidden="true"><s aria-hidden="true">Tibo Time</s><span>Tea Time</span></div>
@@ -26,10 +29,36 @@
  <span id="occupancy"></span>
  <button id="scenery" type="button" aria-label="Show classroom background" aria-pressed="false" title="Show classroom background"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="3.5" width="19" height="17" rx="3"/><circle cx="8.5" cy="9" r="1.6"/><path d="m3 18 5-5 3 3 5-6 5 6"/></svg><span>Background</span></button>
  <button id="dayNight" aria-label="Light mode" title="Light mode" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.3"/><path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 11 11Z"/></svg></button>
- <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
+ <button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
+</button>
+<a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow me on X, @TobyZhao999" title="Follow @TobyZhao999 on X">Follow me</a>
 </div>
 
 </header>
+<aside id="chat" aria-label="Tea chat" hidden>
+ <div class="chatHead">
+  <strong>Tea chat</strong><span>Anonymous</span>
+  <button id="closeChat" type="button" title="Close chat" aria-label="Close chat">
+   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg>
+  </button>
+ </div>
+ <div id="chatBody">
+  <div id="emptyChat">
+   <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13h20v5c0 5-3 8-8 8h-4c-5 0-8-3-8-8zm20 1h2a4 4 0 0 1 0 8h-3M2 29h24M9 9c2-3-3-3-1-6m7 6c2-3-3-3-1-6m7 6c2-3-3-3-1-6"/></svg>
+   <strong id="chatWelcome">Connecting…</strong>
+   <p id="chatDescription">Messages are public for up to 30 minutes.</p>
+  </div>
+  <div id="messages" role="region" aria-live="off" aria-label="Messages"></div>
+ </div>
+ <div class="chatAlias"><span id="myName">Anonymous guest</span><button type="button" id="unmuteGuests" hidden>Unmute all</button></div>
+ <form id="post" autocomplete="off">
+  <input type="text" id="note" autocomplete="off" placeholder="Write anonymously…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
+  <button id="send" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 8-8 8 8m-8-8v16"/></svg></button>
+ </form>
+ <div id="hint"><span id="chatStatus">Public · up to 30 min</span><span id="remaining">0/180</span></div>
+</aside>
+
 <main class="wrap">
 <section id="hero">
 <div class="copy">
@@ -173,5 +202,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=21"></script>
+<script type="module" src="app.mjs?v=22"></script>
 </body></html>

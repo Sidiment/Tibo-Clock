@@ -784,9 +784,10 @@ async function ballot(request) {
   return item
 }
 export default {
-  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB)]) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB)]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
+    if(path==='/chat')return teaChat.fetch(request,env.DB)
     if(path==='/presence')return presence(request,env.DB)
     const isPoll=path==='/poll'
     const responseHeaders=isPoll?{...headers,'Access-Control-Allow-Methods':'GET, HEAD, POST, OPTIONS',
@@ -951,3 +952,123 @@ async function expirePresence(db){
  try{await db.prepare('DELETE FROM tibo_presence WHERE seen<=?').bind(Date.now()-activeWindow).run()}
  catch(e){if(!String(e).includes('no such table'))console.warn('Presence cleanup delayed')}
 }
+
+// Anonymous Tea chat. Each visit gets an independent in-memory UUIDv4.
+// GET /chat?after=<last message id> | POST /chat JSON {token,text}.
+// Successful replies: {messages:[{id,name,text,at}], serverNow, name?}.
+// Times are Unix ms. POST returns the sender's public name. Messages are ordered
+// by ascending ID. The client should expire its view using serverNow as well.
+const teaChat=(()=>{
+const origin=host
+const ttl=30*60*1000, cooldown=4000, burst=8, limit=40
+const schema=`CREATE TABLE IF NOT EXISTS tibo_chat (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, actor TEXT NOT NULL,
+ name TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL
+)`
+const headers={
+ 'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+ 'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600',
+ 'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff',
+ 'Cache-Control':'no-store','Vary':'Origin'
+}
+const reply=(status,value,more)=>new Response(value==null?null:JSON.stringify(value),{status,headers:{...headers,...more}})
+const fail=(status,error)=>reply(status,{error})
+const missing=error=>String(error).includes('no such table: tibo_chat')
+const purge=(db,now)=>db.prepare('DELETE FROM tibo_chat WHERE at<=?').bind(now-ttl)
+// Call from a periodic scheduled event to sweep during idle periods too.
+async function sweepChat(db){
+ try{await purge(db,Date.now()).run()}catch(e){if(!missing(e))console.warn('Chat cleanup delayed')}
+}
+
+async function identity(token){
+ // Only a domain-separated digest is retained for the lifetime of a message.
+ const raw=new TextEncoder().encode('tibo-time:chat:v1:'+token.toLowerCase())
+ const bytes=new Uint8Array(await crypto.subtle.digest('SHA-256',raw))
+ const colors='Mint Plum Cedar Honey Maple Indigo Moss Amber Coral Lime Peach Willow Rose Blue Jade Silver'.split(' ')
+ const animals='Otter Panda Shiba Gecko Robin Owl Cat Fox Koala Hare Finch Fawn Wren Duck Tiger Badger'.split(' ')
+ const name=colors[bytes[0]>>4]+' '+animals[bytes[0]&15]+' '+String((bytes[1]*256+bytes[2])%10000).padStart(4,'0')
+ return {name,actor:btoa(String.fromCharCode(...bytes.subarray(3)))}
+}
+async function input(request){
+ // Bounded even for chunked JSON including escaped surrogate pairs.
+ const reader=request.body.getReader(), raw=new Uint8Array(3072)
+ let size=0
+ for(;;){
+  const {value,done}=await reader.read()
+  if(done)break
+  if(size+value.length>raw.length){await reader.cancel();return null}
+  raw.set(value,size);size+=value.length
+ }
+ const item=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(raw.subarray(0,size)))
+ if(!item||typeof item.token!=='string'||typeof item.text!=='string'||Object.keys(item).length!==2||
+  !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.token))return null
+ const text=item.text.normalize('NFC')
+ // ZWJ can join emoji. Reject control, bidi and other invisible formatting,
+ // markup and empty strings. Neither raw markup nor an HTML renderer is needed.
+ if([...item.text].length>180||[...text].length>180||
+    /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text.replaceAll('\u200d',''))||
+    !/[^\s\p{Cf}\p{M}]/u.test(text)||/<[A-Za-z/!?]/.test(text)||
+    text.toLowerCase().includes(item.token.toLowerCase()))return null
+ return {text:text.trim(),token:item.token}
+}
+
+async function chat(request,db){
+ const url=new URL(request.url), method=request.method
+ if(url.pathname!=='/chat')return fail(404,'Not found')
+ if(request.headers.get('Origin')!==origin)return fail(403,'Origin not allowed')
+ if(method==='OPTIONS')return reply(204)
+ const post=method==='POST'
+ if(!post&&method!=='GET')return fail(405,'Method not allowed')
+ const cursor=url.searchParams.get('after')||'0'
+ if([...url.searchParams.keys()].some(key=>post||key!=='after')||url.searchParams.getAll('after').length>1||
+    !/^(0|[1-9]\d{0,15})$/.test(cursor)||!Number.isSafeInteger(+cursor))return fail(400,'Invalid cursor')
+ if(!db)return fail(503,'Chat unavailable')
+ try{
+  let sender,text
+  if(post){
+   if(request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return fail(415,'Expected JSON')
+   if(!request.body||Number(request.headers.get('Content-Length'))>3072)return fail(400,'Invalid message')
+   const data=await input(request).catch(()=>null)
+   if(!data)return fail(400,'Send one line of plain text up to 180 characters.')
+   sender=await identity(data.token)
+   text=data.text
+  }
+  const now=Date.now()
+  const batch=()=>{
+   // A normal read is a single SELECT. Expiration is enforced even between
+   // cron ticks or if cleanup is delayed. Every post also removes stale rows.
+   const statements=[]
+   if(post){
+    statements.push(purge(db,now))
+    // Both checks and the write run in ONE D1 batch transaction. Eight
+    // messages per four seconds room-wide means the 40-row tail always
+    // preserves all entries needed for per-token and global cooldowns.
+    const gate=`SELECT max(
+     coalesce((SELECT MAX(at) FROM tibo_chat WHERE actor=?),-${cooldown}),
+     coalesce((SELECT at FROM tibo_chat ORDER BY at DESC LIMIT 1 OFFSET ${burst-1}),-${cooldown})
+    )+${cooldown} AS ready`
+    statements.push(db.prepare(gate).bind(sender.actor),
+     db.prepare(`INSERT INTO tibo_chat(actor,name,text,at)
+      SELECT ?,?,?,? WHERE (${gate})<=?`).bind(sender.actor,sender.name,text,now,sender.actor,now),
+     db.prepare(`DELETE FROM tibo_chat WHERE id<=
+      (SELECT id FROM tibo_chat ORDER BY id DESC LIMIT 1 OFFSET ${limit})`))
+   }
+   statements.push(db.prepare('SELECT id,name,text,at FROM tibo_chat WHERE id>? AND at>? ORDER BY id').bind(+cursor,now-ttl))
+   return db.batch(statements)
+  }
+  let rows
+  try{rows=await batch()}catch(e){
+   if(!missing(e))throw e
+   await db.prepare(schema).run()
+   rows=await batch()
+  }
+  if(post){
+   const retryAfterMs=rows[1].results[0].ready-now
+   if(retryAfterMs>0)return reply(429,{error:'Slow down',retryAfterMs},{'Retry-After':String(Math.ceil(retryAfterMs/1000))})
+  }
+  return reply(200,{messages:rows.at(-1).results,serverNow:now,name:sender?.name})
+ }catch{return fail(503,'Chat unavailable')}
+}
+
+return {fetch:chat,sweep:sweepChat}
+})()

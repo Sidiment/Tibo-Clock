@@ -2585,3 +2585,177 @@ function setupResetSync(redraw){
 
 // Match the downloadable script to this release, including when offline.
 function syncHelperSource(){return "#!/usr/bin/env node\n// Tibo Time \u2022 optional local Codex reset clock. Node 20+, no dependencies.\n// Run in a private, non-synced folder: node tibo-sync.mjs\n// Uses the signed-in Codex CLI over stdio. No browser credentials, network\n// listener, model turns, or reset redemptions. Codex contacts its own service.\n// https://developers.openai.com/codex/app-server/\nimport {\n  constants as F, closeSync, existsSync, fchmodSync, fstatSync, ftruncateSync,\n  lstatSync, openSync, readSync, writeSync\n} from 'node:fs'\nimport {spawn, spawnSync} from 'node:child_process'\nimport {delimiter, join} from 'node:path'\nimport {createInterface} from 'node:readline'\n\nconst file = 'tibo-reset.json'\nconst format = 'tibo-reset-v1'\nconst windowsOS = process.platform === 'win32'\nconst usage = `Tibo Time \u2022 local reset sync (Node 20+)\n1. Install Codex CLI and sign in with ChatGPT using codex login.\n2. In a private, non-synced folder run: node tibo-sync.mjs\n3. Choose tibo-reset.json in Tibo Time. Leave this terminal running.\nCodex checks your limits every two minutes and on changes. The file contains\nonly reset timestamps, update time and a format marker. No uploads by this helper.\nPress Ctrl+C to stop. Delete tibo-reset.json when you no longer need it.`\nif (process.argv.length > 2 || Number(process.versions.node.split('.')[0]) < 20) {\n  console.log(usage)\n  process.exit(['--help','-h'].includes(process.argv[2]) ? 0 : 1)\n}\n\nfunction cli() {\n  if (!windowsOS) return ['codex']\n  // Avoid cmd.exe, command interpolation, and shell search of the working folder.\n  for (const dir of process.env.PATH.split(delimiter)) {\n    if (!dir) continue\n    const exe = join(dir, 'codex.exe')\n    if (existsSync(exe)) return [exe]\n    const js = join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')\n    if (existsSync(js)) return [process.execPath, js]\n  }\n  throw Error()\n}\n\n// On Windows chmod(0600) does not install an owner-only ACL.\nfunction restrictWindowsFile() {\n  const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')\n  const result = spawnSync(shell, ['-NoLogo','-NoProfile','-NonInteractive','-Command',`\n    $ErrorActionPreference = 'Stop'\n    $f = Get-Item -Force -LiteralPath '.\\\\tibo-reset.json'\n    if ($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 1 }\n    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User\n    $acl = Get-Acl -LiteralPath $f.FullName\n    if (-not $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($sid)) { exit 1 }\n    $acl.SetAccessRuleProtection($true, $false)\n    foreach ($r in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($r) }\n    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))\n    Set-Acl -LiteralPath $f.FullName -AclObject $acl\n  `], {stdio:'ignore', windowsHide:true, timeout:10000})\n  if (result.status !== 0) throw Error()\n}\n\nconst timestamp = n => Number.isSafeInteger(n) && n > 0 && n <= 8640000000000000\nfunction ownSnapshot(text) {\n  const item = JSON.parse(text)\n  const keys = obj => Object.keys(obj).sort().join(',')\n  return keys(item) === 'format,updatedAt,windows' && item.format === format &&\n    timestamp(item.updatedAt) && keys(item.windows) === 'fiveHour,weekly' &&\n    Object.values(item.windows).every(t => t === null || timestamp(t))\n}\nlet fd, previous\nfunction checkedFile() {\n  const disk = lstatSync(file, {bigint:true})\n  const open = fstatSync(fd, {bigint:true})\n  if (!disk.isFile() || disk.dev !== open.dev || disk.ino !== open.ino ||\n      open.nlink !== 1n || open.size > 1024n ||\n      (!windowsOS && open.uid !== BigInt(process.getuid()))) throw Error()\n  const buf = Buffer.alloc(Number(open.size))\n  if (readSync(fd, buf, 0, buf.length, 0) !== buf.length) throw Error()\n  return buf.toString()\n}\nfunction publish(windows) {\n  if (fd === undefined) {\n    const flags = F.O_RDWR | (F.O_NOFOLLOW || 0) | (F.O_NONBLOCK || 0)\n    let created = false\n    try {\n      fd = openSync(file, flags | F.O_CREAT | F.O_EXCL, 0o600)\n      created = true\n    } catch (e) {\n      if (e.code !== 'EEXIST' || !lstatSync(file).isFile()) throw e\n      fd = openSync(file, flags)\n    }\n    previous = checkedFile()\n    if (created ? previous !== '' : !ownSnapshot(previous)) throw Error()\n    if (windowsOS) restrictWindowsFile()\n    else fchmodSync(fd, 0o600)\n  }\n  if (checkedFile() !== previous) throw Error()\n  // Preserve the selected browser file handle. Fixed-width JSON keeps every\n  // subsequent update to one small write, even when a window disappears.\n  const text = JSON.stringify({format, updatedAt:Date.now(), windows}).padEnd(160) + '\\n'\n  if (writeSync(fd, text, 0, 'utf8') !== text.length) throw Error()\n  if (previous.length > text.length) ftruncateSync(fd, text.length)\n  previous = text\n}\n\nfunction limits(result) {\n  const item = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits\n  if (!item || typeof item !== 'object' || (item.limitId && item.limitId !== 'codex') ||\n      !('primary' in item || 'secondary' in item)) return null\n  const windows = {fiveHour:null, weekly:null}\n  for (const w of [item.primary, item.secondary]) {\n    if (!timestamp(w?.resetsAt) || !timestamp(w.resetsAt * 1000)) continue\n    const ms = w.resetsAt * 1000\n    if (ms <= Date.now()) continue\n    if (w.windowDurationMins === 300) windows.fiveHour = ms\n    if (w.windowDurationMins === 10080) windows.weekly = ms\n  }\n  return windows\n}\n\nlet child, interval, timeout, pending = 1, seq = 1, stopped = false, status = ''\nfunction notice(message) {\n  if (message !== status) console.log(message)\n  status = message\n}\nfunction stop(error) {\n  if (stopped) return\n  stopped = true\n  clearInterval(interval)\n  clearTimeout(timeout)\n  if (fd !== undefined) closeSync(fd)\n  if (error) { console.error(error); process.exitCode = 1 }\n  else console.log('Sync stopped. The last local snapshot remains in tibo-reset.json if created.')\n  if (child) {\n    child.stdin.end()\n    setTimeout(() => child.kill(), 2000).unref()\n  }\n}\nconst unavailable = 'Codex unavailable. Check that Codex CLI is installed and signed in, then restart.'\nconst retry = 'Limits unavailable. Check codex login. Retrying in two minutes.'\nfunction send(message) {\n  child.stdin.write(JSON.stringify(message) + '\\n')\n}\nfunction request() {\n  if (stopped || pending) return\n  pending = ++seq\n  send({method:'account/rateLimits/read', id:pending})\n  timeout = setTimeout(() => { pending = 0; notice(retry) }, 30000)\n}\nfunction receive(line) {\n  if (stopped) return\n  let m\n  try { m = JSON.parse(line) } catch { return }\n  if (!m || typeof m !== 'object') return\n  const update = m.method === 'account/rateLimits/updated'\n  if (!update) {\n    if (!pending || m.id !== pending || m.method) return\n    clearTimeout(timeout)\n    pending = 0\n    if (m.id === 1) {\n      if (!m.result || m.error) return stop(unavailable)\n      send({method:'initialized'})\n      request()\n      interval = setInterval(request, 120000)\n      return\n    }\n  } else if (seq === 1) return\n  const windows = limits(update ? m.params : m.result)\n  if (!windows) { if (!update) notice(retry); return }\n  try { publish(windows) }\n  catch { return stop('Cannot safely update tibo-reset.json. Use a private writable folder with no conflicting file, then restart.') }\n  notice(windows.fiveHour || windows.weekly\n    ? 'Sync active. Select tibo-reset.json in Tibo Time. Press Ctrl+C to stop.'\n    : 'Sync active. No upcoming 5-hour or weekly reset is available yet.')\n}\n\nconsole.log(usage)\ntry {\n  const [command, ...args] = cli()\n  child = spawn(command, [...args, 'app-server', '--listen', 'stdio://'], {\n    stdio:['pipe','pipe','ignore'], windowsHide:true\n  })\n  child.on('error', () => stop(unavailable))\n  child.on('exit', () => stop(unavailable))\n  child.stdin.on('error', () => stop(unavailable))\n  child.stdout.on('error', () => stop(unavailable))\n  for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig, () => stop())\n  createInterface({input:child.stdout, crlfDelay:Infinity}).on('line', receive)\n  timeout = setTimeout(() => stop(unavailable), 30000)\n  send({method:'initialize', id:1, params:{\n    clientInfo:{name:'tibo_time', title:'Tibo Time', version:'1.0.0'}\n  }})\n} catch { stop(unavailable) }\n"}
+
+// The chat has its own ephemeral identity. No votes, clock data or visitor IDs
+// are attached. A closed room has no subscription, heartbeat or notifications.
+function setupTeaChat(){
+ const panel=$('chat'),bubbles=[$('bubble'),$('focusBubble')]
+ if(!panel||!bubbles.every(Boolean))return
+ const input=$('note'),list=$('messages'),body=$('chatBody'),send=$('send')
+ const muted=new Set(),ttl=30*60*1000
+ let token='',name='',records=[],signature='',offset=0,ready=0
+ let poll=0,expiry=0,alarm=0,reading=null,sending=false,connected=false,failed=0,error=''
+ const active=()=>!panel.hidden&&!document.hidden
+ function state(){
+  clearTimeout(alarm)
+  if(!active())return
+  const raw=input.value.trim(),n=[...raw].length,wait=Math.max(0,ready-Date.now())
+  const invalid=n>180?'Please shorten your note.':
+   raw&&(!/[^\s\p{Cf}\p{M}]/u.test(raw)||/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(raw.replaceAll('\u200d',''))||/<[A-Za-z/!?]/.test(raw))?'Use plain text on one line.':''
+  send.disabled=!n||!!invalid||!!wait||sending||!token||!connected
+  $('remaining').textContent=n+'/180'
+  $('hint').classList.toggle('over',!!(invalid||error))
+  $('chatStatus').textContent=invalid||error||(sending?'Sending…':failed?'Reconnecting…':
+   !token?'Read only in this browser':!connected?'Connecting…':
+   wait?'Send again in '+Math.ceil(wait/1000)+'s':'Public · up to 30 min')
+  if(wait)alarm=setTimeout(state,Math.min(1000,wait+5))
+ }
+ function draw(force=false){
+  clearTimeout(expiry)
+  if(!active())return
+  const now=Date.now()+offset
+  records=records.filter(m=>m.at+ttl>now)
+  const rows=records.filter(m=>!muted.has(m.name))
+  if(records.length)expiry=setTimeout(()=>draw(),Math.max(5,Math.min(...records.map(m=>m.at))+ttl-now+5))
+  $('unmuteGuests').hidden=!muted.size
+  $('myName').textContent=name?'You · '+name:'Anonymous guest'
+  $('emptyChat').hidden=!!rows.length
+  $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'Say hi to the room'
+  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':'Messages are public for up to 30 minutes.'
+  const next=name+'|'+rows.map(m=>m.id).join(',')
+  if(!force&&signature===next)return
+  const toEnd=force||!list.children.length||body.scrollHeight-body.scrollTop-body.clientHeight<44
+  signature=next
+  list.replaceChildren()
+  for(const m of rows){
+   const article=document.createElement('article'),head=document.createElement('div')
+   const user=document.createElement('strong'),time=document.createElement('time'),text=document.createElement('p')
+   const own=m.name===name
+   head.className='byline'
+   user.textContent=m.name+(own?' · You':'')
+   user.classList.toggle('me',own)
+   time.textContent=new Date(m.at).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})
+   head.append(user,time)
+   if(!own){
+    const mute=document.createElement('button')
+    mute.textContent='Mute';mute.type='button'
+    mute.setAttribute('aria-label','Mute '+m.name)
+    mute.onclick=()=>{muted.add(m.name);draw();$('unmuteGuests').focus({preventScroll:true})}
+    head.append(mute)
+   }
+   text.textContent=m.text;text.dir='auto'
+   article.append(head,text);list.append(article)
+  }
+  if(toEnd)body.scrollTop=body.scrollHeight
+ }
+ function cancelRead(){
+  clearTimeout(poll)
+  reading?.abort()
+  reading=null
+ }
+ function stop(){
+  cancelRead();clearTimeout(expiry);clearTimeout(alarm)
+  records=[];signature='';list.replaceChildren();connected=false
+ }
+ // The server returns the entire 40-message tail after a send or read. Never
+ // retry a write automatically, even if the response was lost.
+ async function sync(text){
+  if(!active()||sending)return
+  const post=text!==undefined
+  cancelRead()
+  const task=new AbortController()
+  if(post){sending=true;error='';state()}else reading=task
+  const timeout=setTimeout(()=>task.abort(),9000)
+  try{
+   const options={credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:task.signal}
+   if(post)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,text:text.trim()})})
+   const res=await fetch(new URL('/chat',cloudFeed),options),data=await res.json()
+   if(!post&&reading!==task)return
+   if(post&&res.status===429){
+    ready=Date.now()+Math.min(60000,Math.max(1000,Number(data.retryAfterMs)||4000))
+    return
+   }
+   if(post&&res.status===400){error='Use one line of plain text.';return}
+   if(!res.ok||!Number.isSafeInteger(data.serverNow)||!Array.isArray(data.messages)||
+    !data.messages.every(m=>Number.isSafeInteger(m?.id)&&Number.isSafeInteger(m.at)&&typeof m.name==='string'&&typeof m.text==='string')||
+    (post&&typeof data.name!=='string'))throw Error('Chat unavailable')
+   if(post){
+    name=data.name
+    if(input.value===text)input.value=''
+    ready=Date.now()+4000
+   }
+   if(active()){
+    offset=data.serverNow-Date.now()
+    records=data.messages.slice(-40);failed=0;connected=true
+    draw(post)
+   }
+  }catch{
+   if(!post&&reading!==task)return
+   if(post)error='Send unconfirmed. Check before retrying.'
+   failed=Math.min(4,failed+1)
+   connected=false
+   draw()
+  }finally{
+   clearTimeout(timeout)
+   if(post)sending=false
+   else if(reading!==task)return
+   else reading=null
+   if(active()){
+    state()
+    const delay=failed?Math.min(120000,8000*2**(failed-1)):15000
+    poll=setTimeout(()=>sync(),delay+Math.round(Math.random()*1000))
+   }
+  }
+ }
+ function fit(){
+  if(!active())return
+  const viewport=window.visualViewport,h=viewport?.height||window.innerHeight
+  panel.style.setProperty('--chatH',h+'px')
+  panel.style.setProperty('--chatY',(viewport?.offsetTop||0)+'px')
+  panel.classList.toggle('short',h<420)
+ }
+ function resume(){
+  if(!active()){stop();return}
+  fit();draw();state()
+  if(!reading&&!sending)sync()
+ }
+ function toggle(on){
+  if(on===!panel.hidden)return
+  panel.hidden=!on
+  for(const bubble of bubbles){
+   bubble.setAttribute('aria-expanded',String(on))
+   bubble.setAttribute('aria-label',on?'Hide anonymous chat':'Open anonymous chat')
+  }
+  const handle=on?'addEventListener':'removeEventListener'
+  for(const event of ['resize','scroll'])window.visualViewport?.[handle](event,fit)
+  document[handle]('visibilitychange',resume)
+  window[handle]('pagehide',stop)
+  window[handle]('pageshow',resume)
+  if(on){
+   token||=globalThis.crypto?.randomUUID?.()||''
+   failed=0
+   resume()
+   if(matchMedia('(pointer: fine)').matches)input.focus({preventScroll:true})
+   else $('closeChat').focus({preventScroll:true})
+  }else{
+   stop()
+   bubbles[document.body.classList.contains('focus')?1:0].focus({preventScroll:true})
+  }
+ }
+ for(const bubble of bubbles)bubble.onclick=()=>toggle(panel.hidden)
+ $('closeChat').onclick=()=>toggle(false)
+ panel.onkeydown=e=>{
+  if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();toggle(false)}
+ }
+ $('unmuteGuests').onclick=()=>{muted.clear();draw(true);input.focus({preventScroll:true})}
+ input.oninput=()=>{error='';state()}
+ $('post').onsubmit=e=>{
+  e.preventDefault()
+  if(!active())return
+  state()
+  if(send.disabled)return
+  sync(input.value)
+  input.focus({preventScroll:true})
+ }
+}
+setupTeaChat()
