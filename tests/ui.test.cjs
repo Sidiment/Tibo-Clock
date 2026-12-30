@@ -238,3 +238,10 @@ test('First-party key login requires a saved key and clears the secret before sh
  assert(!record.guest);assert(!d('ttLog').hidden)
  assert.equal(d('ttKeyValue').value,'')
 })
+test('A first visit never displays a different guest number during assignment',()=>{
+ const m=make(),{d}=m
+ m.record.pendingName=true;m.record.name='tibo700';m.events.ttchange()
+ assert.equal(d('ttAlias').textContent,'Guest')
+ m.record.pendingName=false;m.record.name='tibo031';m.events.ttchange()
+ assert.equal(d('ttAlias').textContent,'tibo031')
+})

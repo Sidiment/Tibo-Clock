@@ -827,6 +827,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   }
   const localOnly=local()
   return {todayMs:t.ms,sessions:t.sessions,streak,yesterdayStreak,saved:guest?!!db:success,days,total,
+   pendingName:guest&&!localOnly&&connected()&&!meta.name&&!load(firstSync)&&!latest,
    guest,name:guest?name():meta.name||'Member',listed:!localOnly&&(meta.listed??guest),localOnly,online:success&&connected()&&!localOnly,
    rank:!localOnly&&meta.date===today?rank(meta.rank):null,overall:!localOnly&&meta.listed!==false?rank(meta.overall):null,
    yesterdayRank:localOnly?null:rank(meta.date===today?meta.yesterdayRank:meta.date===shift(today,-1)?meta.rank:null)}
@@ -1261,7 +1262,9 @@ function mountDaily(){
  const refresh=()=>Promise.resolve(log.refresh?.()).catch(()=>{})
  function label(now=Date.now(),force=false){
   if(force||!lastRead||now-lastRead>=15000||now<lastRead){
-   record=log.read(now);baseTime=record.todayMs;lastRead=now
+   record=log.read(now)
+   if(record.pendingName)record={...record,name:'Guest'}
+   baseTime=record.todayMs;lastRead=now
   }
   const elapsed=short(baseTime+(running?Math.max(0,now-lastRead):0))
   const name=record.name||'',place=rank(record.rank)
@@ -1302,7 +1305,7 @@ function mountDaily(){
   listed.disabled=busy||!editable
   if(!busy)listed.checked=!!record.listed
   set('ttListing','Show my nickname and focus time on public leaderboards')
-  set('ttPrivacy',local?'Your time stays on this device. You can still read the public boards.':record.online===false?
+  set('ttPrivacy',record.pendingName?'Connecting to your guest desk…':local?'Your time stays on this device. You can still read the public boards.':record.online===false?
    (guest?'Offline. This browser keeps your time.':'Waiting to sync your records…'):
    guest?'Guest history is tied to this browser. Verified totals are saved for rankings and your year in review.':'Only you can see your full history.')
   set('dailyStorage','How we count time · Midnight PT')
@@ -1520,12 +1523,15 @@ function mountDaily(){
    let note=rows.length?'Only verified focus time counts. Days reset at midnight PT.':'No focus times yet.'
    if(hall)note=rows.length?'First place for each completed day with public scores. Midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
    else if(record.localOnly||!record.listed)note+=' Your score is private.'
+   else if(!me&&period==='today'&&running)note+=' Your timer is running. Scores update about once a minute.'
+   else if(!me&&period==='today'&&record.todayMs>0)note='Only verified focus time counts. Older or offline time stays in My stats.'
    else if(!me&&period==='today')note+=' Start a work timer to join.'
+   else if(!me&&period==='all'&&record.total?.ms>0)note='Only verified focus time counts toward the all-time board.'
    else if(me&&period!=='yesterday'){
     const above=rows.filter(row=>row.ms>me.ms).at(-1)
     if(above&&above.rank===me.rank-1)note=Math.ceil((above.ms-me.ms+1)/60000)+' min to pass #'+above.rank+' at their current time.'
    }
-   if(!hall&&me&&period==='today'&&Math.abs(record.todayMs-me.ms)>60000)note+=' Your private log also includes unsynced time.'
+   if(!hall&&me&&period==='today'&&record.todayMs-me.ms>60000)note+=' My stats may also include older or unsynced time.'
    say(rankNote,note)
   }catch{
    if(ticket!==generation)return

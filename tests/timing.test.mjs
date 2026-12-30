@@ -445,3 +445,13 @@ test('a second tab reloads yearly volumes after compaction and forgets them afte
  assert.equal(b.year(2026).length,0)
  assert.equal(b.read().total.ms,0)
 })
+test('New guests wait for the verified number, returning guests and private journals show a stable name immediately',async()=>{
+ const db=memory(),a=client({db,handler:()=>({ok:true,name:'tibo517',guest:true})})
+ assert.equal(a.read().pendingName,true)
+ await settle()
+ assert.equal(a.read().pendingName,false);assert.equal(a.read().name,'tibo517')
+ const b=client({db})
+ assert.equal(b.read().pendingName,false);assert.equal(b.read().name,'tibo517')
+ const c=client({local:true})
+ assert.equal(c.read().pendingName,false)
+})
