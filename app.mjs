@@ -305,6 +305,7 @@ async function requestFeed(path,opts={}){
 }
 const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
 const regular=setupRegularClock()
+setupFocus()
 const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
@@ -778,7 +779,7 @@ function setupStudyRoom(){
  presence.setActive(true)
  cafe.watch?.(()=>{if(document.hidden)queueMicrotask(presence.update)})
  function switchView(){
-  const active=phase==='coffee'||preview
+  const active=phase==='coffee'||preview||!!(typeof focusStyle==='function'&&focusStyle())
   if(open!==active){
    open=active
    if(active)showPosts=false
@@ -803,7 +804,7 @@ function setupStudyRoom(){
   preview=location.hash==='#tea'
   switchView()
  })
- if(preview)switchView()
+ if(preview||typeof focusStyle==='function'&&focusStyle())switchView()
  return {
   set(next){
    const signalChanged=phase!==null&&next!==phase
@@ -838,6 +839,7 @@ function setupPresence(cafe){
  let id,epoch=0,controller,watch,timer,departing
  function show(n,readers){
   if(!live||!known(n))return
+  cafe.setSeat?.(id)
   cafe.setOnline(n,known(readers)&&readers<=n?readers:null)
   clearTimeout(watch)
   watch=setTimeout(()=>{if(live)cafe.setOnline(null,null)},55000)
@@ -1520,29 +1522,6 @@ function drawWall(ctx,w){
  r(cat+3,44,10,1,gold);r(cat+1,43,4,2,'#e8723d');r(cat+12,44,5,1,milk)
 }
 
-// Occupants are anonymous. The server only supplies two totals. Each desk gets
-// a stable appearance and a random rank, so one arrival won't shuffle the room.
-function seatLayout(online,readers,cols){
- const n=Number.isSafeInteger(online)&&online>0?Math.min(online,100000):0
- const hash=i=>{
-  i=Math.imul(i^(i>>>16),0x7feb352d)
-  i=Math.imul(i^(i>>>15),0x846ca68b)
-  return (i^(i>>>16))>>>0
- }
- const rows=Math.max(1,Math.ceil(n/cols)),seats=new Array(rows*cols).fill('empty')
- const occupied=[]
- for(let r=0;r<rows;r++){
-  const order=Array.from({length:cols},(_,j)=>r*cols+j)
-  order.sort((a,b)=>hash(a+31)-hash(b+31))
-  if(!r&&cols===3)order.unshift(...order.splice(order.indexOf(1),1))
-  occupied.push(...order.slice(0,Math.min(cols,n-r*cols)))
- }
- occupied.sort((a,b)=>hash(a+1073)-hash(b+1073))
- const books=Number.isSafeInteger(readers)&&readers>=0&&readers<=online?Math.round(readers*n/online)||0:null
- occupied.forEach((i,k)=>{seats[i]=(books===null?hash(i+53)%2:k<books)?'book':'laptop'})
- return {rows,seats}
-}
-
 function drawFloor(ctx,w,row,last){
  const r=(x,y,width,height,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,width,height)}
  let seed=(row+3)*7031
@@ -1588,47 +1567,386 @@ function drawFloor(ctx,w,row,last){
  if(last){r(0,46,w,1,'#b15d47');r(0,47,w,1,'#823f42')}
 }
 
-function setupSeats(){
- const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor')
- if(!wall?.getContext||!floor)return null
- const reduce=matchMedia('(prefers-reduced-motion: reduce)')
- let open=false,count=null,readers=null,layout,cols=0,w=0,clock=0,pending=0
- const visible=new Map()
- function paint(row,canvas,t){
-  const ctx=canvas.getContext('2d')
-  ctx.drawImage(canvas.floor,0,0)
-  for(let c=0;c<cols;c++){
-   const i=row*cols+c
-   drawMate(ctx,18+c*52,1,37+i*13,layout.seats[i],t)
+// Keep an independent, anonymous arrival order for each responsive layout.
+// One live room owns one makeSeating() instance. No IDs or seats leave the page.
+function makeSeating(){
+ const layouts=new Map()
+ return function seat(online,readers,cols,seed,ownBook){
+  const n=Number.isSafeInteger(online)&&online>0?Math.min(online,100000):0
+  let state=layouts.get(cols)
+  if(!state||n&&state.seed!==String(seed??'')){
+   const key=String(seed??'')
+   let h=2166136261
+   for(const c of key)h=Math.imul(h^c.charCodeAt(0),16777619)
+   const random=()=>{
+    h=(Math.imul(h,1664525)+1013904223)>>>0
+    return h/4294967296
+   }
+   state={seed:key,random,order:[],free:[],books:[],capacity:0}
+   layouts.set(cols,state)
+  }
+  const {random,order,free,books}=state
+  const expand=()=>{
+   const end=state.capacity+4*cols
+   while(state.capacity<end)free.push(state.capacity++)
+  }
+  if(!state.capacity)expand()
+  // Draw without replacement. The first guest is always you. Keep the queue
+  // on departures or a lost connection so returning counts restore that prefix.
+  while(order.length<n){
+   const k=Math.floor(random()*free.length)
+   order.push(free[k])
+   free[k]=free[free.length-1]
+   free.pop()
+   books.push(random()<.5)
+   if(order.length*5>=state.capacity*4)expand()
+  }
+  const seats=new Array(state.capacity).fill('empty')
+  const rows=state.capacity/cols
+  if(!n)return {rows,seats,you:-1}
+  const valid=Number.isSafeInteger(readers)&&readers>=0&&readers<=online
+  const total=n===online?readers:Math.round(readers*n/online)
+  let count=0
+  for(let j=0;j<n;j++){
+   const book=j===0&&typeof ownBook==='boolean'?ownBook:books[j]
+   seats[order[j]]=book?'book':'laptop'
+   if(book)count++
+  }
+  // Match the live aggregate from the back of the queue, preserving your
+  // activity unless it conflicts with an all-books or all-laptops room.
+  if(valid&&total!==count){
+   const from=count>total?'book':'laptop',to=count>total?'laptop':'book'
+   let delta=Math.abs(count-total)
+   for(let j=n-1;j>=0&&delta;j--){
+    const i=order[j]
+    if(seats[i]===from){seats[i]=to;delta--}
+   }
+  }
+  return {rows,seats,you:order[0]}
+ }
+}
+// A quiet desk seen over the reader's shoulders. One logical cell is 48 × 40.
+function drawBack(ctx,x,y,seed,activity,t=0,dark=false){
+ const ox=Math.round(x),oy=Math.round(y)
+ const r=(i,j,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(ox+i,oy+j,w,h)}
+ const empty=activity==='empty',reading=activity==='book',s=seed>>>0
+ const frame=Math.floor(t*6)+(s%37)
+ let z=Math.imul(s+47,0x9e3779b1)>>>0
+ const choose=n=>{z^=z<<13;z^=z>>>17;z^=z<<5;return (z>>>0)%n}
+ const edge=dark?'#534439':'#8d6952',wood=dark?'#855f47':'#b68861'
+ const oak=dark?'#aa7c54':'#c99c70',sun=dark?'#c69a67':'#deb987'
+ const cream=dark?'#dbcdb1':'#f6ead2',ink=dark?'#393536':'#594942'
+ const slate=dark?'#51595c':'#616c70',sage=dark?'#89a192':'#9cac98'
+ const [yarn,fold,thread]=[
+  ['#849888','#536d61','#a4b49b'],['#8599a8','#576e7e','#b1bfc1'],
+  ['#c38a50','#986143','#e3b677'],['#d2bd99','#a68b68','#eadabc'],
+  ['#a57563','#795348','#d19a78'],['#637c87','#465862','#9dada7']
+ ][choose(6)]
+ const [hair,low,shine]=[
+  ['#6d4b3a','#4b3731','#906549'],['#494443','#332f30','#66605a'],
+  ['#a05d3c','#754332','#c7824d'],['#c09261','#896343','#dcaf75'],
+  ['#817467','#5a4f48','#aa9980'],['#57403a','#3e312e','#815647']
+ ][choose(6)]
+ const cut=choose(5),phones=choose(3),band=phones===1?cream:slate
+ const hand=choose(2)?'#c08e66':'#dcb08a'
+ // Slender legs tucked under the desktop and its shallow lip.
+ for(const i of [5,40]){
+  r(i,17,3,13,edge);r(i,21,2,8,wood)
+ }
+ r(6,8,36,12,edge);r(5,10,38,10,wood);r(4,13,40,7,wood);r(3,16,42,5,edge)
+ r(6,8,36,3,oak);r(5,11,38,3,oak);r(4,14,40,3,oak)
+ r(3,17,42,2,oak);r(4,19,40,1,sun);r(5,20,38,1,wood)
+ r(8,10,5,1,sun);r(33,17,8,1,sun)
+ if(!empty){
+  if(reading){
+   // Open folio, right page slightly turned and a ribbon down the gutter.
+   r(12,7,23,7,wood);r(14,6,10,7,fold);r(24,6,10,7,fold)
+   r(14,5,9,7,cream);r(25,5,9,7,cream);r(23,6,2,6,sun)
+   r(15,7,6,1,'#c5ae8a');r(15,9,4,1,'#c5ae8a');r(26,7,7,1,'#c5ae8a');r(26,9,5,1,'#c5ae8a')
+   r(24,6,1,5,wood)
+   if(frame%45<4){r(29,4,3,7,sun);r(28,4,3,6,cream)}
+  }else{
+   // Laptop lid tilted away from the reader, with soft reflected text.
+   r(15,2,18,10,slate);r(16,1,16,1,slate);r(16,3,16,8,dark?'#2c3a3c':'#435357')
+   r(17,4,4,1,sun);r(22,4,5,1,'#b2c5bb');r(19,6,8,1,sage)
+   r(19,8,3,1,'#aab9bc');r(23,8,5,1,sun)
+   if(frame%7<4)r(29,8,1,1,cream)
+   r(14,12,20,3,slate);r(15,12,18,2,'#909c9d')
+  }
+  // Forearms reach forward above the table.
+  for(const i of [10,33]){
+   const lift=reading?0:+((frame+(i===10?0:1))%3===0)
+   const d=i===10?1:-1
+   r(i+1+d,13+lift,3,3,hand)
+   r(i+d,15+lift,5,3,thread);r(i,17+lift,5,4,yarn)
+   r(i,20,5,3,fold);r(i,19,5,3,yarn)
+   r(i===10?11:30,21,7,4,fold);r(i===10?12:29,20,7,4,yarn)
+  }
+  // Trousers and canvas shoes on either side of the chair.
+  for(const i of [12,31]){
+   r(i,26,5,6,slate);r(i,31,4,2,cream);r(i-1,32,6,2,fold);r(i-1,34,6,1,ink)
+  }
+  r(15,21,18,10,fold);r(16,20,16,9,yarn);r(17,27,14,1,thread);r(18,24,12,1,thread)
+  r(18,22,12,3,fold);r(20,25,8,1,fold)
+  // Back of the head. Occasional nods and a shifting loose curl.
+  const nod=reading?+(frame%40<6):+(frame%26<3)
+  const a=(i,j,w,h,c)=>r(i,j+nod,w,h,c)
+  if(cut===1){a(13,10,7,6,low);a(14,9,5,6,hair);a(13,11,7,3,hair);a(15,10,3,1,shine)}
+  if(cut===2){a(16,17,16,11,low);a(17,20,14,7,hair);a(18,27,3,2,low);a(25,27,4,2,low)}
+  a(19,10,10,14,low);a(17,12,14,11,low);a(16,14,16,7,low)
+  a(20,10,8,12,hair);a(18,11,12,10,hair);a(17,13,14,7,hair)
+  a(18,19,3,3,hair);a(21,20,3,3,hair);a(26,20,3,2,hair)
+  a(19,12,5,1,shine);a(18,13,2,1,shine);a(25,12,2,1,shine)
+  a(18,15,1,4,shine);a(19,18,1,2,shine);a(28,18,1,3,low)
+  if(cut===0){
+   a(23,9,3,2,hair);a(26,10,2,1,shine);a(16,13,3,2,hair);a(29,16,3,2,hair)
+  }else if(cut===3){
+   for(const [i,j] of [[16,12],[19,10],[23,9],[27,11],[29,13],[17,18],[21,19],[26,18]]){
+    a(i,j+1,4,3,hair);a(i+1,j,2,5,hair);if(j<=13)a(i+1,j,2,1,shine)
+   }
+  }else if(cut===4){
+   a(21,20,6,4,low);a(22,21,4,2,thread)
+   a(22,23,5,5,low);a(23,23,3,5,hair);a(24,27,4,2,hair);a(23,24,1,2,shine)
+  }
+  if(phones){
+   a(19,10,10,2,band);a(17,11,3,2,band);a(28,11,3,2,band)
+   a(16,13,2,4,band);a(30,13,2,4,band)
+   for(const i of [14,30]){
+    a(i+1,16,2,6,ink);a(i,17,4,4,ink);a(i+1,16,2,5,band)
+    a(i===14?14:32,17,2,3,band);a(i+1,17,1,2,sun)
+   }
   }
  }
+ // Low wooden chair with a bent rail, two rear legs and a muted cushion.
+ for(const i of [15,30]){
+  r(i,26,3,13,edge);r(i+1,29,1,9,oak)
+ }
+ r(15,31,18,4,edge);r(16,31,16,3,wood)
+ r(18,32,12,1,empty?oak:fold)
+ r(14,27,20,4,edge);r(15,26,18,4,wood);r(16,26,16,1,sun)
+ r(15,27,18,2,oak);r(16,28,1,1,edge);r(31,28,1,1,edge)
+}
+// The focus links reuse the live clock, player and presence stream.
+function focusStyle(){
+ return ['#chalk','#type','#pixel'].includes(location.hash)?location.hash.slice(1):''
+}
+function setupFocus(){
+ const bar=$('focusBar'),b=document.body
+ if(!bar?.querySelectorAll)return
+ const light=$('dayNight'),portrait=$('portrait'),wide=$('goWide'),start=$('startFocus')
+ const get=k=>{try{return localStorage.getItem('tea.focus.'+k)}catch{}}
+ const store=(k,v)=>{try{localStorage.setItem('tea.focus.'+k,v)}catch{}}
+ const label=(el,text)=>{el.title=text;el.setAttribute('aria-label',text)}
+ let day=get('light')==='1',photo=get('portrait')==='1'
+ let theme=focusStyle()
+ const color=document.querySelector('meta[name="theme-color"]')
+ function draw(){
+  if(theme){
+   b.dataset.room=theme
+   start.href='#'+theme
+   for(const a of bar.querySelectorAll('[data-room]'))a.setAttribute('aria-current',String(a.dataset.room===theme))
+  }else delete b.dataset.room
+  b.toggleAttribute('data-day',!!theme&&day)
+  b.toggleAttribute('data-photo',!!theme&&photo)
+  color?.setAttribute('content',theme?getComputedStyle(b).backgroundColor:'#fcfaf7')
+  label(light,day?'Dark mode':'Light mode')
+  label(portrait,photo?'Hide Tibo':'Show Tibo')
+  portrait.setAttribute('aria-pressed',String(photo))
+  const full=!!document.fullscreenElement||b.hasAttribute('data-wide')
+  label(wide,full?'Exit full screen':'Full screen')
+  wide.setAttribute('aria-pressed',String(full))
+  window.dispatchEvent(new Event('roomstyle'))
+ }
+ function restore(){
+  if(document.fullscreenElement===document.documentElement)document.exitFullscreen().catch(()=>{})
+  b.removeAttribute('data-wide')
+ }
+ light.onclick=()=>{day=!day;store('light',day?'1':'0');draw()}
+ portrait.onclick=()=>{photo=!photo;store('portrait',photo?'1':'0');draw()}
+ wide.onclick=async()=>{
+  if(document.fullscreenElement||b.hasAttribute('data-wide'))restore()
+  else try{await document.documentElement.requestFullscreen()}catch{b.setAttribute('data-wide','')}
+  draw()
+ }
+ document.addEventListener('fullscreenchange',draw)
+ document.addEventListener('keydown',e=>{
+  if(!theme||e.key!=='Escape'||$('dialog')?.open||document.fullscreenElement)return
+  if(b.hasAttribute('data-wide')){restore();draw()}
+ })
+ window.addEventListener('hashchange',()=>{
+  const next=focusStyle()
+  if(!theme&&!next)return
+  if(!next)restore()
+  if(!next||!theme)window.scrollTo({top:0,behavior:'instant'})
+  theme=next;draw()
+ })
+ draw()
+}
+// A 19-column miniature, built using text alone. The chair back occludes
+// the person's shirt and the screen is behind them, facing the viewer.
+function typeDesk(style,seed,task){
+ const ascii=style==='type',empty=task==='empty',read=task==='book'
+ const grid=Array.from({length:9},()=>Array.from({length:19},()=>[' ','']))
+ const put=(x,y,s,c='desk')=>{for(const ch of s)grid[y][x++]=[ch,c]}
+ const bs=String.fromCharCode(92)
+ if(ascii){
+  put(1,3,'_________________')
+  put(0,4,'|_________________|')
+  for(const x of [1,17])for(let y=5;y<=7;y++)put(x,y,'|')
+  if(!empty){
+   if(!read){put(2,0,'.----.','gear');put(2,1,'|>_  |','gear');put(2,2,"'----'",'gear');put(1,3,'/_____/','gear')}
+   else{put(2,2,'__,__','gear');put(1,3,'/_/__/','gear')}
+   put(14,2,'( )','mug');put(14,3,'[_]p','mug')
+   put(7,1,['.---.','  @  ',' _____',' ^ ^ '][seed%4],'hair')
+   put(6,2,[' /###'+bs,' /@@@'+bs,'(~~~~~)',' /^^^'+bs][seed%4],'hair')
+   put(6,3,['[#####]','(@@@@@)','[:::::]','[^^^^^]'][seed%4],'hair')
+   put(6,4,[' '+bs+'###/ ',' '+bs+'@@@/ ',' '+bs+':::/ ',' '+bs+'^^^/ '][seed%4],'hair')
+   put(5,5,'/       '+bs,'coat')
+  }
+  put(6,5,'.-----.','seat');put(6,6,'|_____|','seat')
+  put(6,7,'|     |','seat');put(6,8,"'     '",'seat')
+ }else{
+  put(1,3,'─────────────────')
+  put(0,4,'╰─────────────────╯')
+  for(const x of [1,17]){
+   put(x,4,x===1?'┬':'┬');put(x,5,'│');put(x,6,'│');put(x,7,'╵')
+  }
+  if(!empty){
+   if(!read){
+    put(1,0,'╭─────╮','gear');put(1,1,'│›_   │','gear');put(1,2,'╰─────╯','gear');put(1,3,'▀▀▀▀▀▀▀','gear')
+   }else{put(1,2,'╭──┬──╮','gear');put(1,3,'╰──┴──╯','gear')}
+   if(seed%4!==2){put(15,1,'∿','steam');put(14,2,'╭─╮','mug');put(14,3,'╰─╯ᵒ','mug')}
+   const cut=(seed>>>3)%5
+   const hair=[
+    ['       ','  ▄▄▄  ',' ▟███▙ ',' █████ ',' ▝███▘ '],
+    ['  ▗▄▖  ','  ▟█▙  ',' ▟███▙ ',' █████ ',' ▐███▌ '],
+    ['       ',' ▖▄▀▄▗ ',' ▟███▙ ',' █████ ',' ▝███▘ '],
+    ['       ','  ▄▄▄  ',' ▄███▄ ',' █████ ',' ▟███▙ '],
+    ['       ',' ▄▄▄▄▄ ',' █████ ',' █████ ',' ▝███▘ ']
+   ][cut]
+   hair.forEach((s,y)=>{for(let j=0;j<s.length;j++)if(s[j]!==' ')put(j+6,y,s[j],'hair')})
+   if(cut!==1&&cut!==3){
+    put(6,2,'╭','phones');put(12,2,'╮','phones')
+    put(6,3,'▐','phones');put(12,3,'▌','phones')
+    put(7,1,'╭───╮','phones')
+   }
+   put(5,4,'▗▄','coat');put(12,4,'▄▖','coat');put(5,5,'▐','coat');put(13,5,'▌','coat')
+   put(7,7,'▐   ▌','coat')
+  }
+  put(6,5,'╭─────╮','seat');put(6,6,'├─────┤','seat')
+  put(6,7,'│','seat');put(12,7,'│','seat');put(6,8,'╵','seat');put(12,8,'╵','seat')
+ }
+ const pre=document.createElement('pre')
+ pre.className='glyph-seat tone-'+(seed%5)
+ grid.forEach((line,j)=>{
+  let text='',last=''
+  function flush(){
+   if(!text)return
+   if(!last)pre.append(text)
+   else{
+    const span=document.createElement('span');span.className=last;span.textContent=text
+    pre.append(span)
+   }
+   text=''
+  }
+  for(const [ch,css] of line){if(css!==last){flush();last=css}text+=ch}
+  flush()
+  if(j<grid.length-1)pre.append('\n')
+ })
+ return pre
+}
+
+function setupSeats(){
+ const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor'),flag=$('youTag')
+ if(!wall?.getContext||!floor)return null
+ const locate=$('locate')
+ if(locate)locate.onclick=()=>{
+  if(!flag||flag.hidden)return
+  flag.scrollIntoView({behavior:reduce.matches?'instant':'smooth',block:'center'})
+  if(!reduce.matches)flag.animate?.([{scale:1},{scale:1.5},{scale:1}],{duration:680,iterations:2})
+ }
+ const reduce=matchMedia('(prefers-reduced-motion: reduce)'),seatPlan=makeSeating()
+ let open=false,count=null,readers=null,layout,cols=0,w=0,clock=0,pending=0,style='',day=false
+ let seed='',ownBook,revision=0
+ const visible=new Map()
+ function paint(row,el,t){
+  if(!style){
+   const ctx=el.getContext('2d')
+   ctx.drawImage(el.bg,0,0)
+   for(let c=0;c<cols;c++){
+    const i=row*cols+c
+    drawMate(ctx,18+c*52,1,37+i*13,layout.seats[i],t)
+   }
+  }else if(style==='pixel'){
+   for(let c=0;c<cols;c++){
+    const i=row*cols+c,canvas=el.children[c]
+    if(!canvas||canvas.empty)continue
+    const ctx=canvas.getContext('2d')
+    ctx.clearRect(0,0,48,40)
+    drawBack(ctx,0,0,37+i*13,layout.seats[i],t,!day)
+   }
+  }
+ }
+ function updateRow(row,el,t){
+  const group=layout.seats.slice(row*cols,(row+1)*cols)
+  el.busy=group.some(s=>s!=='empty')
+  if(style){
+   for(let c=0;c<cols;c++){
+    const i=row*cols+c,task=group[c],old=el.children[c],identity=37+i*13
+    if(old?.task===task){old.classList.toggle('mine',i===layout.you);continue}
+    let seat
+    if(style==='pixel'){
+     seat=document.createElement('canvas');seat.width=48;seat.height=40
+     drawBack(seat.getContext('2d'),0,0,identity,task,t,!day)
+    }else seat=typeDesk(style,identity,task)
+    seat.task=task;seat.empty=task==='empty'
+    seat.classList.toggle('vacant',seat.empty)
+    seat.classList.toggle('mine',i===layout.you)
+    if(old)old.replaceWith(seat);else el.append(seat)
+   }
+  }
+  paint(row,el,t)
+  el.revision=revision
+ }
  function animate(){
+  if(document.hidden||!open||!layout)return
   const t=performance.now()/1000
-  for(const [i,el] of visible)paint(i,el,t)
+  for(const [i,el] of visible)if(el.busy)paint(i,el,t)
  }
  function clear(){
   clearInterval(clock);clock=0
   for(const el of visible.values())el.remove()
   visible.clear()
  }
- // Only mount the rows near the viewport, even during large live events.
  function render(){
   pending=0
   if(!open||document.hidden){clear();return}
   const width=zone.clientWidth
   if(!width)return
-  const next=width>=850?6:width>=690?5:width>=490?4:3
-  if(!layout||cols!==next){
-   clear()
-   if(cols!==next){
-    cols=next;w=cols*52+32
+  const current=document.body?.dataset?.room||'',light=!!document.body?.hasAttribute?.('data-day')
+  const next=current?(width>=825?6:width>=675?5:width>=490?4:width>=313?3:2):(width>=850?6:width>=690?5:width>=490?4:3)
+  if(cols!==next||current!==style||light!==day){
+   clear();layout=null;style=current;day=light
+   cols=next;w=cols*52+32
+   if(!style){
     wall.width=w;wall.height=60
     drawWall(wall.getContext('2d'),w)
    }
-   layout=seatLayout(count,readers,cols)
+   floor.style.setProperty?.('--cols',cols)
   }
-  const step=width*48/w
+  if(!layout){layout=seatPlan(count,readers,cols,seed,ownBook);revision++}
+  const unit=width/cols,scale=style==='type'?.75:.82
+  const step=style?Math.round(Math.min(unit*scale,style==='type'?104:128)):width*48/w
   floor.style.height=Math.round(step*layout.rows)+'px'
+  if(flag){
+   flag.hidden=layout.you<0
+   if(locate)locate.disabled=flag.hidden
+   if(!flag.hidden){
+    const c=layout.you%cols,j=Math.floor(layout.you/cols)
+    flag.style.left=(style?unit*(c+.5):width*(42+52*c)/w)+'px'
+    flag.style.top=Math.round(j*step+(style?step*.14:step*.05))+'px'
+   }
+  }
   const top=floor.getBoundingClientRect().top
   const first=Math.max(0,Math.floor(-top/step)-1)
   const end=Math.min(layout.rows,Math.ceil((innerHeight-top)/step)+1)
@@ -1636,36 +1954,55 @@ function setupSeats(){
   for(let i=first;i<end;i++){
    let el=visible.get(i)
    if(!el){
-    el=document.createElement('canvas')
-    const bg=el.floor=document.createElement('canvas')
-    bg.width=el.width=w;bg.height=el.height=48
-    drawFloor(bg.getContext('2d'),w,i,i===layout.rows-1)
-    visible.set(i,el)
-    floor.append(el)
+    el=document.createElement(style?'div':'canvas')
+    if(style)el.className='focusRow'
+    else{
+     const bg=el.bg=document.createElement('canvas')
+     bg.width=el.width=w;bg.height=el.height=48
+     drawFloor(bg.getContext('2d'),w,i,false)
+    }
+    visible.set(i,el);floor.append(el)
    }
-   el.style.top=Math.round(step*i)+'px'
-   el.style.height=Math.round(step*(i+1))-Math.round(step*i)+'px'
-   paint(i,el,reduce.matches?0:performance.now()/1000)
+   const y=Math.round(step*i)
+   if(el.y!==y||el.unit!==unit){
+    el.y=y;el.unit=unit;el.style.top=y+'px'
+    el.style.height=Math.round(step*(i+1))-y+'px'
+    if(style)el.style.fontSize=Math.min(step*.084,unit*.079)+'px'
+   }
+   if(el.revision!==revision)updateRow(i,el,reduce.matches?0:performance.now()/1000)
   }
-  if(!reduce.matches&&visible.size&&count){
-   if(!clock)clock=setInterval(animate,1000/6)
+  if(!reduce.matches&&count&&(!style||style==='pixel')&&[...visible.values()].some(el=>el.busy)){
+   if(!clock)clock=setInterval(animate,350)
   }else{clearInterval(clock);clock=0}
  }
  function queue(){if(open&&!pending)pending=requestAnimationFrame(render)}
  window.addEventListener('scroll',queue,{passive:true})
  window.addEventListener('resize',queue)
+ window.addEventListener('roomstyle',queue)
  if(typeof ResizeObserver==='function')new ResizeObserver(queue).observe(zone)
  reduce.addEventListener?.('change',queue)
- document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();else queue()})
+ document.addEventListener('visibilitychange',()=>{if(document.hidden){clear();if(flag)flag.hidden=true}else queue()})
  return {
   setActive(on){
    open=!!on;zone.hidden=!open
    if(open)queue();else clear()
   },
+  async setSeat(id){
+   if(!id||seed===id)return
+   seed=id;ownBook=undefined;layout=null;queue()
+   // Same visual choice as the service. This never leaves the device.
+   try{
+    const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
+    if(seed!==id)return
+    const prefix=new Uint8Array(bytes)[0]>>2
+    ownBook=prefix<26||prefix>=52&&prefix<=57
+    layout=null;queue()
+   }catch{}
+  },
   setOnline(n,r){
    if(n===count&&r===readers)return
    count=n;readers=r;layout=null
-   zone.setAttribute('aria-label',n==null?'Study room · Reconnecting':'Study room · '+n.toLocaleString('en-US')+' online')
+   zone.setAttribute('aria-label',n==null?'Study room · Reconnecting':'Study room · '+n.toLocaleString('en-US')+' online'+(n?' · Your seat is marked YOU':''))
    queue()
   }
  }
@@ -1858,6 +2195,7 @@ function setupCafe(){
    expand(!!on)
    if(on&&!paused&&!playing)play()
   },
+  setSeat(id){seats?.setSeat?.(id)},
   setOnline(n,readers){
    seats?.setOnline(n,readers)
    const known=Number.isSafeInteger(n)&&n>=0
@@ -2102,7 +2440,7 @@ function setupRegularClock(){
   }
   if(!target){
    if(digits!=='empty'){
-    digits='empty';face.textContent='— — : — — : — —';face.setAttribute('aria-label','No estimate available')
+    digits='empty';face.setAttribute('data-digits','--:--:--');face.textContent='— — : — — : — —';face.setAttribute('aria-label','No estimate available')
    }
    if(!active&&!busy&&!document.hidden)sync()
    return
@@ -2111,6 +2449,7 @@ function setupRegularClock(){
   const time=[Math.floor(remaining/3600),Math.floor(remaining/60)%60,remaining%60].map(pad).join(':')
   if(digits!==time){
    digits=time
+   face.setAttribute('data-digits',time)
    face.innerHTML=pixels(time)
    face.setAttribute('aria-label',time+(personal?' until your reset':' until the estimated reset'))
   }
