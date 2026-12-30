@@ -1395,7 +1395,7 @@ function setupPresence(cafe){
  const endpoint=new URL('/presence',cloudFeed)
  const post={method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'}
  const room=$('cafe'),volume=$('cafeVolume'),mute=$('cafeMute')
- const listening=()=>$('station')?.hasAttribute?.('data-listening')||$('station')?.hasAttribute?.('data-yt-playing')||room?.hasAttribute('data-playing')&&(volume?.value==null||+volume.value>0)
+ const listening=()=>$('station')?.hasAttribute?.('data-listening')||$('station')?.hasAttribute?.('data-yt-playing')||(room?.hasAttribute('data-ambient')||room?.hasAttribute('data-playing'))&&(volume?.value==null||+volume.value>0)
  const fresh=(at,ms)=>at<=Date.now()&&at>Date.now()-ms
  const known=n=>Number.isSafeInteger(n)&&n>=0
  let active=false,live=false,away=false,offline=navigator.onLine===false,busy=false
@@ -1549,7 +1549,7 @@ function setupPresence(cafe){
  window.addEventListener('online',()=>{offline=false;update()})
  if(typeof MutationObserver!=='undefined'&&room){
   const observer=new MutationObserver(()=>{if(document.hidden)update()})
-  observer.observe(room,{attributes:true,attributeFilter:['data-playing']})
+  observer.observe(room,{attributes:true,attributeFilter:['data-playing','data-ambient']})
   if(mute)observer.observe(mute,{attributes:true,attributeFilter:['data-muted']})
  }
  volume?.addEventListener?.('input',()=>{if(document.hidden)update()})
@@ -2354,66 +2354,161 @@ function setupPomodoro(onChange){
  let freshInvite=!!invited
  const two=n=>String(n).padStart(2,'0')
  let mode='work',left=durations.work*60000,deadline=null,wake=null,paused=false,editing=null
- // One soft ceramic tap. The audio clock can reach the deadline even when
+ const field=byId('pomoCustom'),notice=byId('timerNotice'),nextButton=byId('pomoNext'),dismissButton=byId('pomoDismiss')
+ const originalTitle=document.title
+ const indicator=byId('timerChoice')
+ const seen=typeof teaNewFeature==='function'?teaNewFeature('timer-presets-v1',indicator,field?.parentElement):null
+ if(seen)indicator?.addEventListener?.('click',seen)
+ let announced=false,draft=false,invalid=false
+ function hideNotice(){
+  if(notice)notice.hidden=true
+  if(announced&&document.title==='Time’s up! · Tibo Time')document.title=originalTitle
+ }
+ function completion(done){
+  if(!done){
+   if(announced)hideNotice()
+   announced=false
+   return
+  }
+  if(announced||!notice)return
+  announced=true
+  const next=mode==='work'?'break':'work'
+  byId('timerSummary').textContent=durations[mode]+' min '+(mode==='work'?'focus':'break')+' complete'
+  nextButton.textContent='Start '+durations[next]+'m '+(next==='work'?'focus':'break')
+  notice.hidden=false
+  document.title='Time’s up! · Tibo Time'
+ }
+ if(dismissButton)dismissButton.onclick=hideNotice
+ if(nextButton)nextButton.onclick=()=>{
+  if(left!==0||deadline!==null)return
+  if(byId('timerPanel')?.getAttribute?.('aria-hidden')==='true')byId('timerChoice')?.click?.()
+  play.onclick()
+ }
+ // Two overlapping ceramic notes. The audio clock can reach the deadline even when
  // the browser throttles JS callbacks in a background tab.
  const chimeOption=byId('timerChime'),tryChime=byId('tryChime')
  const soundPref='tibo-time.timer-chime.v1'
  let chimeOn=true,alarm=null,audio=null,previewStop=null
  try{chimeOn=localStorage.getItem(soundPref)!=='off'}catch{}
+ // Keep the timer on the same output as the room. Never fall back to the
+ // default speaker if explicit output selection fails or is in progress.
+ let held=false,sink='',routing=null,armRev=0,previewRev=0
+ const taps=new Set()
  function context(){
+  if(held)return null
   const AC=window.AudioContext||window.webkitAudioContext
   if(!AC)return null
-  if(!audio||audio.state==='closed')audio=new AC()
+  if(!audio||audio.state==='closed'){
+   audio=new AC()
+   const ctx=audio
+   ctx.addEventListener?.('statechange',()=>{
+    if(audio!==ctx||held||ctx.state!=='running'||!alarm||deadline===null)return
+    // When an audio device slept, reconcile against the wall clock.
+    if(deadline<=Date.now())refresh()
+    else if(Math.abs(alarm.at-ctx.currentTime-(deadline-Date.now())/1000)>.25)arm()
+   })
+  }
   if(audio.state!=='running')audio.resume()?.catch(()=>{})
   return audio
+ }
+ function withOutput(ready,unavailable=()=>{}){
+  try{
+   const ctx=context()
+   if(!ctx){unavailable();return}
+   if(!sink||(ctx.sinkId===sink&&!routing)){ready(ctx);return}
+   if(!ctx.setSinkId){unavailable();return}
+   if(!routing||routing.ctx!==ctx){
+    const pending={ctx,promise:Promise.resolve(ctx.setSinkId(sink))}
+    routing=pending
+    const done=()=>{if(routing===pending)routing=null}
+    pending.promise.then(done,done)
+   }
+   routing.promise.then(()=>{
+    if(audio!==ctx||held)return
+    if(ctx.sinkId!==undefined&&ctx.sinkId!==sink){unavailable();return}
+    ready(ctx)
+   }).catch(()=>{if(audio===ctx&&!held)unavailable()})
+  }catch{unavailable()}
  }
  function tap(ctx,at){
   const mix=ctx.createGain()
   mix.connect(ctx.destination)
   const parts=[]
-  for(const [hz,level,decay] of [[659,.074,1.62],[1321,.017,.93],[2021,.006,.52]]){
+  function stop(){
+   if(!taps.delete(stop))return
+   mix.disconnect()
+   for(const o of parts){try{o.stop()}catch{}}
+  }
+  taps.add(stop)
+  for(const [hz,level,decay,offset] of [[659,.097,2.1,0],[1321,.019,1.1,0],[881,.104,2.5,.46],[1764,.016,1.15,.46]]){
+   const start=at+offset
    const o=ctx.createOscillator(),v=ctx.createGain()
    o.type='sine';o.frequency.value=hz
-   v.gain.setValueAtTime(0,at)
-   v.gain.linearRampToValueAtTime(level,at+.028)
-   v.gain.exponentialRampToValueAtTime(.00001,at+decay)
-   o.connect(v);v.connect(mix);o.start(at);o.stop(at+decay+.015)
+   v.gain.setValueAtTime(0,start)
+   v.gain.linearRampToValueAtTime(level,start+.028)
+   v.gain.exponentialRampToValueAtTime(.00001,start+decay)
+   o.connect(v);v.connect(mix);o.start(start);o.stop(start+decay+.015)
    parts.push(o)
   }
-  parts[0].onended=()=>mix.disconnect()
-  return ()=>{mix.disconnect();for(const o of parts){try{o.stop()}catch{}}}
+  let active=parts.length
+  for(const part of parts)part.onended=()=>{if(!--active&&taps.delete(stop))mix.disconnect()}
+  return stop
  }
  function disarm(){
+  armRev++
   const pending=alarm;alarm=null
   try{pending?.stop()}catch{}
  }
  function arm(){
   disarm()
-  if(!chimeOn||deadline===null)return
-  try{
-   const ctx=context()
-   if(!ctx)return
+  if(!chimeOn||held||deadline===null||deadline<=Date.now())return
+  const rev=armRev
+  withOutput(ctx=>{
+   if(rev!==armRev||deadline===null||deadline<=Date.now()||!chimeOn)return
    const at=ctx.currentTime+Math.max(.01,(deadline-Date.now())/1000)
    alarm={ctx,at,stop:tap(ctx,at)}
-  }catch{} // A muted or unsupported audio context never blocks the clock.
+  })
  }
  function finishSound(){
   const due=alarm
-  if(!due||due.ctx.currentTime>=due.at-.12){alarm=null;return}
-  // The wall clock advanced during device sleep. Avoid a second, late tap.
+  // Held or unresolved output at zero is a visual-only completion.
+  if(!due||held){disarm();return}
+  if(due.ctx.state==='running'&&due.ctx.currentTime>=due.at-.12){alarm=null;return}
   disarm()
   if(chimeOn&&Date.now()-deadline<30000)try{
    const ctx=context()
-   if(ctx)tap(ctx,ctx.currentTime+.025)
+   if(ctx&&ctx===due.ctx&&(!sink||sink===ctx.sinkId)){
+    const stop=tap(ctx,ctx.currentTime+.025)
+    setTimeout(stop,3500)
+   }
   }catch{}
  }
+ function silence(){
+  disarm()
+  previewRev++
+  previewStop=null
+  // Includes ringing tails and previews even after the deadline passed.
+  for(const stop of taps)stop()
+ }
+ window.addEventListener?.('tea-output-route',e=>{
+  const next=e.detail
+  if(typeof next?.held!=='boolean'||typeof next.sink!=='string')return
+  if(held===next.held&&sink===next.sink)return
+  silence()
+  held=next.held;sink=next.sink
+  const old=audio
+  audio=routing=null
+  try{old?.close?.()?.catch?.(()=>{})}catch{}
+  if(!held&&deadline!==null&&deadline>Date.now())arm()
+ })
  if(tryChime)tryChime.onclick=()=>{
-  try{
-   previewStop?.()
-   const ctx=context()
-   if(!ctx)throw Error()
-   previewStop=tap(ctx,ctx.currentTime+.025)
-  }catch{error.textContent='Sound is unavailable in this browser.'}
+  previewStop?.()
+  const rev=++previewRev
+  if(held){error.textContent='Reconnect your audio output to preview.';return}
+  if(input.getAttribute?.('aria-invalid')!=='true')error.textContent=''
+  withOutput(ctx=>{
+   if(rev===previewRev)previewStop=tap(ctx,ctx.currentTime+.025)
+  },()=>{if(rev===previewRev)error.textContent='Sound is unavailable on this output.'})
  }
  const remaining=now=>Math.max(0,Math.min(durations[mode]*60000,deadline-now))
  function refresh(){
@@ -2426,17 +2521,21 @@ function setupPomodoro(onChange){
   }
   const seconds=Math.ceil(left/1000),running=deadline!==null,done=left===0
   const digits=two(Math.floor(seconds/60))+':'+two(seconds%60)
-  const action=done?(mode==='work'?'Start break':'Start work'):running?'Pause':paused?'Resume':'Start'
-  const note=freshInvite&&mode==='work'?'Start when you’re ready.':done?(mode==='work'?'Work session complete.':'Break complete.'):''
+  const action=draft&&!invalid&&field.value.trim()?'Start':done?(mode==='work'?'Start break':'Start work'):running?'Pause':paused?'Resume':'Start'
+  const note=invalid?'Enter 1–180 whole minutes.':draft?'Press Enter or tap away to set minutes.':freshInvite&&mode==='work'?'Start when you’re ready.':done?(mode==='work'?'Work session complete.':'Break complete.'):''
   if(time.textContent!==digits)time.textContent=digits
   if(hint.textContent!==note)hint.textContent=note
   if(play.textContent!==action)play.textContent=action
   play.setAttribute('aria-label',action)
-  work.setAttribute('aria-pressed',String(mode==='work'))
-  rest.setAttribute('aria-pressed',String(mode==='break'))
+  const preset=minutes===(mode==='work'?25:5)
+  work.setAttribute('aria-pressed',String(mode==='work'&&preset))
+  rest.setAttribute('aria-pressed',String(mode==='break'&&preset))
+  if(field){
+   field.setAttribute('aria-label','Custom '+(mode==='work'?'focus':'break')+' minutes, 1 to 180')
+   if(!draft&&document.activeElement!==field)field.value=preset?'':String(minutes)
+  }
+  completion(done)
   edit.setAttribute('aria-label',digits+' · Edit '+mode+' duration')
-  work.title=durations.work+(durations.work===1?' minute':' minutes')+' of work'
-  rest.title=durations.break+(durations.break===1?' minute':' minutes')+' of rest'
   if(bar)bar.style.transform='scaleX('+(1-left/(minutes*60000))+')'
   // While hidden, a single callback settles the completed session.
   if(running)wake=setTimeout(refresh,document.hidden?left:(left-1)%1000+1)
@@ -2453,6 +2552,8 @@ function setupPomodoro(onChange){
   if(dialog.open)dialog.close()
  }
  function choose(next){
+  draft=invalid=false
+  field?.setAttribute('aria-invalid','false')
   disarm()
   dismiss()
   mode=next
@@ -2462,6 +2563,8 @@ function setupPomodoro(onChange){
   refresh()
  }
  play.onclick=()=>{
+  seen?.()
+  if(invalid&&deadline===null){field?.focus();return}
   const now=Date.now()
   if(deadline!==null){
    // If a delayed Pause lands after zero, never start the next session.
@@ -2486,8 +2589,56 @@ function setupPomodoro(onChange){
  }
  reset.setAttribute('aria-label','Reset timer')
  reset.onclick=()=>choose(mode)
- work.onclick=()=>{if(mode!=='work'||!left)choose('work')}
- rest.onclick=()=>{if(mode!=='break'||!left)choose('break')}
+ // Presets are absolute, including repeated taps while paused or running.
+ function setMinutes(next,value){
+  seen?.()
+  freshInvite=false
+  durations[next]=value
+  try{localStorage.setItem(key(next),String(value))}catch{}
+  choose(next)
+ }
+ work.onclick=()=>setMinutes('work',25)
+ rest.onclick=()=>setMinutes('break',5)
+ if(field){
+  const abandon=()=>{
+   draft=invalid=false
+   field.setAttribute('aria-invalid','false')
+   field.value=durations[mode]===(mode==='work'?25:5)?'':String(durations[mode])
+   refresh()
+  }
+  const commit=e=>{
+   if(!draft)return true
+   if(!field.value.trim()){abandon();return true}
+   const n=parse(field.value)
+   invalid=n===null
+   field.setAttribute('aria-invalid',String(invalid))
+   if(invalid){refresh();return false}
+   if(e?.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.timerSave()
+   setMinutes(mode,n)
+   field.value=n===(mode==='work'?25:5)?'':String(n)
+   return true
+  }
+  field.onfocus=()=>{seen?.();field.select?.()}
+  field.oninput=()=>{
+   draft=true
+   invalid=!!field.value.trim()&&parse(field.value)===null
+   field.setAttribute('aria-invalid',String(invalid))
+   refresh()
+  }
+  field.onkeydown=e=>{
+   if(e.key==='Escape'){
+    e.stopPropagation();e.preventDefault()
+    abandon();field.blur()
+   }else if(e.key==='Enter'){
+    e.preventDefault()
+    if(commit(e))field.blur()
+   }
+  }
+  field.onblur=e=>{
+   if([work,rest,reset,edit,nextButton].includes(e.relatedTarget))abandon()
+   else commit(e)
+  }
+ }
  function clearError(){
   error.textContent=''
   input.setAttribute('aria-invalid','false')
@@ -2519,7 +2670,7 @@ function setupPomodoro(onChange){
   if(chimeOption&&chimeOption.checked!==chimeOn){
    chimeOn=chimeOption.checked
    try{localStorage.setItem(soundPref,chimeOn?'on':'off')}catch{}
-   if(chimeOn&&deadline>Date.now())arm();else disarm()
+   if(chimeOn&&deadline>Date.now())arm();else silence()
   }
   if(value===durations[mode]){dismiss();refresh();return}
   freshInvite=false
@@ -2535,8 +2686,14 @@ function setupPomodoro(onChange){
  // Native close can arrive after the dialog was already opened again.
  dialog.onclose=()=>{if(!dialog.open&&editing!==null){editing=null;refresh()}}
  dialog.onkeydown=e=>{if(e.key==='Escape')e.stopPropagation()}
- document.addEventListener('visibilitychange',refresh)
- document.defaultView?.addEventListener('pageshow',refresh)
+ function returnToClock(){
+  if(!document.hidden&&!held&&chimeOn&&deadline!==null&&audio?.state!=='running'){
+   try{if(audio?.state==='closed')arm();else context()}catch{}
+  }
+  refresh()
+ }
+ document.addEventListener('visibilitychange',returnToClock)
+ document.defaultView?.addEventListener('pageshow',returnToClock)
  refresh()
  return {refresh}
 }
@@ -2722,6 +2879,169 @@ function makeSpeechLayer(floor,queue){
  return {update,clear,place,mute}
 }
 
+// A sock-footed tuxedo cat. Coordinates use the same 52 x 48 grid as the desks.
+function makeRoomCat(reduce){
+ const button=$('roomCat'),canvas=button?.querySelector?.('canvas')
+ if(!canvas?.getContext)return null
+ const ctx=canvas.getContext('2d'),status=$('roomCatStatus')
+ const seen=typeof teaNewFeature==='function'?teaNewFeature('room-cat-v1',button):null
+ let x=68,y=56,scale=0,n=0,lanes=0,width=0,view=true,active=false,focus=false,hover=false
+ let frame=0,wait=0,pose='',flip=false,keyboard=false
+ const running=()=>active&&scale&&view&&!document.hidden
+ const stop=()=>{cancelAnimationFrame(frame);clearTimeout(wait);frame=wait=0}
+ function position(jump=0){
+  // Use an integral CSS pixel for movement and no document layout reads.
+  button.style.transform='translate('+Math.round(x*scale)+'px,'+Math.round((y-jump)*scale)+'px) translate(-50%,-50%)'
+ }
+ function paint(mood,step=0){
+  const state=mood+step+flip
+  if(state===pose&&button.dataset.mood===mood)return
+  pose=state
+  button.dataset.mood=mood
+  const asleep=mood==='sleep',walk=mood==='trot',grump=mood==='huff',happy=mood==='love'
+  const ink='#2b2034',blue='#47415b',shine='#64607b',milk='#fff4d7',peach='#ff9990'
+  const p=(i,j,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(flip?24-i-w:i,j,w,h)}
+  ctx.clearRect(0,0,24,18)
+  p(4,15,17,2,'#44183158');p(2,15,21,1,'#4418313c')
+  const dy=asleep?4:walk&&step%2?-1:0
+  const b=(i,j,w,h,c)=>p(i,j+dy,w,h,c)
+  // White-tipped crooked tail, rounded body, alternating socks and neckerchief.
+  if(!asleep){
+   const lift=step%2
+   p(2,7+lift,3,6-lift,ink);p(1,4+lift,3,6,ink);p(2,3+lift,2,1,ink)
+   p(2,4+lift,1,3,milk);p(3,10,3,3,ink)
+  }
+  b(5,8,12,6,ink);b(4,10,14,4,ink);b(6,7,8,2,ink)
+  b(5,10,9,3,blue);b(6,9,7,2,blue);b(7,8,4,1,shine)
+  b(12,10,5,4,milk);b(12,11,5,2,'#ea5345');b(14,12,2,2,'#ffd964')
+  if(!asleep){
+   for(let k=0;k<2;k++){
+    const swing=walk?[0,1,0,-1][step]*(k?1:-1):0
+    const fx=6+8*k+swing,fy=walk&&((step+2*k)%4===1)?12:13
+    p(fx,fy,5,3,ink);p(fx+1,fy+1,3,1,milk)
+   }
+  }else{
+   p(4,13,16,3,ink);p(3,11,4,5,ink);p(4,12,2,3,blue)
+   p(5,14,7,1,blue);p(10,14,3,1,milk);p(15,14,4,1,milk)
+  }
+  // Triangular ears, a blaze, two amber eyes, one pink nose.
+  b(11,4,11,7,ink);b(10,6,13,4,ink);b(12,10,9,2,ink)
+  for(let j=0;j<2;j++){
+   const i=11+j*8
+   b(i,grump?3:1,3,4,ink);b(i+(j?-1:1),3,3,2,ink)
+   b(i+1,grump?4:3,1,2,peach)
+  }
+  b(12,5,9,4,blue);b(13,4,4,1,shine);b(16,7,1,3,milk)
+  for(const i of [13,19]){
+   if(asleep||happy||grump){
+    b(i-1,7,3,1,ink);if(happy)b(i,6,1,1,milk)
+    if(grump)b(i+(i<16?-1:1),6,1,1,'#ffc268')
+   }else{b(i-1,6,2,3,'#ffc568');b(i,6,1,2,ink);b(i-1,6,1,1,milk)}
+  }
+  b(13,9,7,1,milk);b(14,10,5,1,milk);b(16,9,1,1,peach)
+  b(10,9,2,1,'#b9a690');b(21,9,2,1,'#b9a690')
+ }
+ function nap(){
+  x=16;y=56;flip=false;position();paint('sleep')
+ }
+ function glide(tx,ty,speed,finish){
+  const sx=x,sy=y,ms=Math.max(220,1000*Math.hypot(tx-x,ty-y)/speed)
+  if(tx!==sx)flip=tx<sx
+  let start
+  function tick(now){
+   if(!running())return
+   start??=now
+   const t=Math.min(1,(now-start)/ms)
+   x=sx+(tx-sx)*t;y=sy+(ty-sy)*t
+   position();paint('trot',Math.floor((now-start)/(speed>70?72:110))%4)
+   if(t===1){frame=0;finish()}else frame=requestAnimationFrame(tick)
+  }
+  frame=requestAnimationFrame(tick)
+ }
+ function rest(sleep=false){
+  paint(sleep?'sleep':'sit')
+  if(!running()||focus||reduce.matches||hover||keyboard)return
+  wait=setTimeout(()=>{
+   wait=0
+   const edge=x===16||x===width-16
+   const climb=edge&&lanes>1&&Math.random()<.38
+   const dir=x<=16?1:x>=width-16?-1:Math.random()<.5?-1:1
+   const dest=climb?x:Math.max(16,Math.min(width-16,x+52*dir*(1+Math.floor(Math.random()*n))))
+   const destY=climb?(y===56?104:56):y
+   glide(dest,destY,Math.random()<.38?112:49,()=>rest(Math.random()<.31))
+  },sleep?12000+Math.random()*12500:2800+Math.random()*6400)
+ }
+ function reconcile(){
+  stop()
+  if(!scale)return
+  if(focus){
+   if(!running()||reduce.matches||x===16&&y===56)return nap()
+   // Reach an outer aisle before changing rows, so the cat never runs through a desk.
+   const home=()=>glide(16,56,148,nap)
+   if(y>56&&y<104&&x!==16)glide(x,56,148,home)
+   else if(y!==56&&x!==16)glide(16,y,148,home)
+   else home()
+   return
+  }
+  x=16+52*Math.max(0,Math.min(n,Math.round((x-16)/52)))
+  y=lanes>1&&y>80?104:56
+  position();rest()
+ }
+ function theme(){
+  const next=document.body.classList.contains('focus')
+  if(next===focus)return
+  focus=next;reconcile()
+ }
+ if(typeof MutationObserver==='function')new MutationObserver(theme).observe(document.body,{attributes:true,attributeFilter:['class']})
+ if(typeof IntersectionObserver==='function'){
+  new IntersectionObserver(entries=>{
+   const next=entries[entries.length-1].isIntersecting
+   if(next!==view){view=next;reconcile()}
+  }).observe(button)
+ }
+ document.addEventListener('visibilitychange',reconcile)
+ reduce.addEventListener?.('change',reconcile)
+ button.onpointerenter=e=>{if(e.pointerType==='mouse'&&!focus){hover=true;if(pose.startsWith('trot')){stop();position();paint('sit')}else if(pose.startsWith('sit')||pose.startsWith('sleep'))stop()}}
+ button.onpointerleave=()=>{if(hover){hover=false;if(!focus&&!frame&&!wait)reconcile()}}
+ button.onfocus=()=>{if(button.matches?.(':focus-visible')){keyboard=true;if(!focus)reconcile()}}
+ button.onblur=()=>{if(keyboard){keyboard=false;if(!focus)reconcile()}}
+ button.onclick=()=>{
+  if(!running())return
+  stop();seen?.()
+  if(focus){
+   nap();button.dataset.mood='love';status.textContent='The cat is fast asleep.'
+   wait=setTimeout(()=>{button.dataset.mood='sleep'},1300)
+   return
+  }
+  const fussy=Math.random()<.2
+  paint(fussy?'huff':'love')
+  status.textContent=fussy?'A tiny, grumpy meow!':'The cat is purring.'
+  window.dispatchEvent(new Event('tea-cat-pet'))
+  if(!reduce.matches){
+   let start
+   function hop(now){
+    start??=now
+    const t=Math.min(1,(now-start)/420)
+    position((fussy?3:6)*4*t*(1-t))
+    if(t<1)frame=requestAnimationFrame(hop)
+    else frame=0
+   }
+   frame=requestAnimationFrame(hop)
+  }
+  wait=setTimeout(reconcile,1450)
+ }
+ return {
+  active(on){active=on;reconcile()},
+  place(cssWidth,w,cols,rows){
+   if(width===w&&scale===cssWidth/w&&lanes===Math.min(rows-1,2))return
+   width=w;scale=cssWidth/w;n=cols;lanes=Math.min(rows-1,2)
+   button.style.setProperty('--cat-w',Math.round(Math.max(38,Math.min(79,24*scale)))+'px')
+   x=Math.min(x,w-16)
+   button.hidden=false;focus=document.body.classList.contains('focus');reconcile()
+  }
+ }
+}
+
 function setupSeats(){
  const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor'),flag=$('youTag')
  if(!zone||!wall?.getContext||!floor||!flag)return null
@@ -2730,6 +3050,7 @@ function setupSeats(){
  const reduce=matchMedia('(prefers-reduced-motion: reduce)'),plan=makeSeating()
  let count=null,readers=null,open=false,seed='',ownBook,layout,cols=0,w=0,clock=0,pending=0,revision=0,placedWidth=0,placedRevision=-1
  const visible=new Map()
+ const cat=typeof makeRoomCat==='function'?makeRoomCat(reduce):null
  const speech=makeSpeechLayer(floor,queue)
  roomSpeech.attach(speech)
  function paint(row,el,t){
@@ -2789,6 +3110,7 @@ function setupSeats(){
     flag.style.top=Math.round(j*step+step*.05)+'px'
    }
   }
+  cat?.place(width,w,cols,layout.rows)
   speech.place(layout,cols,width,w,step)
   // Overscan by the wall's height so collapse never leaves a gap.
   const top=floor.getBoundingClientRect().top
@@ -2798,7 +3120,7 @@ function setupSeats(){
   for(let i=first;i<end;i++){
    let el=visible.get(i)
    if(!el){
-    el=document.createElement('div');el.className='seatRow'
+    el=document.createElement('div');el.className='seatRow';el.setAttribute?.('aria-hidden','true')
     const bg=document.createElement('canvas'),ink=document.createElement('canvas')
     bg.className='wood';ink.className='mates'
     bg.width=ink.width=w;bg.height=ink.height=48
@@ -2846,7 +3168,7 @@ function setupSeats(){
  }
  label()
  return {
-  setActive(on){open=!!on;roomSpeech.active(open);zone.hidden=!open;if(open)queue();else clear()},
+  setActive(on){open=!!on;cat?.active(open);roomSpeech.active(open);zone.hidden=!open;if(open)queue();else clear()},
   async setSeat(id){
    if(!id||seed===id)return
    roomSpeech.seat(id)
@@ -2892,7 +3214,8 @@ function setupCafe(){
  const toggle=$('musicToggle'),station=$('station'),hide=$('musicMin')
  let inRoom=false,expanded=false,watch
  const active=true
- const inUse=()=>expanded||playing
+ let roomBed
+ const inUse=()=>expanded||playing||!!roomBed?.active
  function expand(next){
   expanded=next
   toggle.hidden=next
@@ -2913,6 +3236,7 @@ function setupCafe(){
   node.gain.setTargetAtTime(value,ctx.currentTime,sec)
  }
  function volume(n){
+  roomBed?.volume(n)
   slider.value=String(n)
   if(n>0)last=n
   if(master)ramp(master,n/100)
@@ -2922,16 +3246,18 @@ function setupCafe(){
  }
  function paint(value,msg){
   playing=value
+  const retry=!value&&recoverable&&!paused
+  station.toggleAttribute('data-audio-retry',retry)
   const what=mode==='lofi'?'Lo-fi':'Sounds'
   select.value=current[mode]
-  toggle.querySelector('span').textContent=what
-  toggle.setAttribute('aria-label',(value?'Open player · ':'Play ')+what)
+  toggle.querySelector('span').textContent=retry?'Resume':what
+  toggle.setAttribute('aria-label',(retry?'Resume ':value?'Open player · ':'Play ')+what)
   toggle.toggleAttribute('data-playing',value)
   watch?.(inUse())
   box.toggleAttribute('data-playing',value)
   $('station')?.toggleAttribute?.('data-playing',value)
   for(const [m,b] of Object.entries(modes))b.setAttribute('aria-pressed',String(mode===m))
-  btn.title=(value?'Pause ':'Play ')+what
+  btn.title=(retry?'Resume ':value?'Pause ':'Play ')+what
   btn.setAttribute('aria-label',btn.title)
   status.textContent=msg||(select.selectedOptions?.[0]?.textContent||what)+(value?' playing':' paused')
  }
@@ -2945,6 +3271,8 @@ function setupCafe(){
   setTimeout(()=>old.disconnect(),320)
  }
  function stop(){
+  recoverable=false
+  cancelRecovery()
   const ticket=++generation
   release();paint(false)
   if(ctx)setTimeout(()=>{if(generation===ticket&&!playing)ctx.suspend().catch(()=>{})},320)
@@ -2985,31 +3313,376 @@ function setupCafe(){
    add(a,next);next+=bank.duration
    timer=setInterval(fill,4000)
   }
+  recoverable=true
   paint(true)
  }
- function play(){
+ // Recover only a stream that was already running before the interruption.
+ // A blocked first visit, explicit pause or switch to an embed stays quiet.
+ let recoverable=false,waiting=false,wakeTimer,checkTimer,outlet,routed=false
+ function cancelRecovery(){
+  waiting=false
+  clearTimeout(wakeTimer);clearTimeout(checkTimer)
+ }
+ function discardContext(){
+  const old=ctx
+  if(!old)return
+  old.onstatechange=null
+  release()
+  try{master.disconnect();old.close?.().catch(()=>{})}catch{}
+  ctx=master=filter=outlet=null;playing=routed=false
+ }
+ function connected(){
+  if(paused||audioRoute.held||!routed||ctx?.state!=='running')return
+  waiting=false;clearTimeout(wakeTimer)
+  if(!channel)start()
+  else{
+   if(!playing)paint(true)
+   // The scheduler may have been frozen beyond its lookahead while locked.
+   if(mode==='lofi'&&next<ctx.currentTime)fill()
+  }
+ }
+ function play(rebuilt=false){
+  if(paused||audioRoute.held)return
+  cancelRecovery()
+  const ticket=++generation
   try{
+   if(ctx?.state==='closed')discardContext()
    if(!ctx){
     ctx=new (window.AudioContext||window.webkitAudioContext)()
     master=ctx.createGain();master.gain.value=+slider.value/100
     const limiter=ctx.createDynamicsCompressor()
     limiter.threshold.value=-9;limiter.ratio.value=4;limiter.release.value=.28
-    master.connect(limiter);limiter.connect(ctx.destination)
+    master.connect(limiter);outlet=limiter
     filter=ctx.createBiquadFilter();filter.type='lowpass';filter.frequency.value=5900;filter.Q.value=.45
     filter.connect(master)
+    const owner=ctx
+    owner.addEventListener?.('sinkchange',()=>{
+     if(owner===ctx&&routed&&audioRoute.sink&&owner.sinkId!==audioRoute.sink)audioRoute.lost()
+    })
     ctx.onstatechange=()=>{
-     if(ctx.state==='running')start()
-     else if(playing){release();paint(false)}
+     if(ctx!==owner||paused||audioRoute.held||!routed)return
+     if(owner.state==='running')connected()
+     else if(recoverable&&!waiting)play()
     }
    }
-   const ticket=++generation
-   if(ctx.state==='running')start()
-   else{
-    paint(false,'Press play to start')
-    ctx.resume().then(()=>{if(ticket===generation)start()}).catch(()=>{if(ticket===generation)paint(false,'Press play to start')})
+   const owner=ctx,valid=()=>ticket===generation&&owner===ctx&&!paused
+   function retry(){
+    if(!valid()||!waiting)return
+    waiting=false;clearTimeout(wakeTimer)
+    paint(false,recoverable?'Press play to resume':'Press play to start')
    }
-  }catch{paint(false,'Audio unavailable');toast('Audio unavailable in this browser.')}
+   function ready(){
+    if(!valid())return
+    if(owner.state!=='running'){retry();return}
+    connected()
+    // Some mobile audio engines report "running" after unlock while the
+    // render clock is stuck. Probe once per wake, never poll the output.
+    const at=owner.currentTime
+    checkTimer=setTimeout(()=>{
+     if(!valid()||!playing||owner.state!=='running'||owner.currentTime>at)return
+     discardContext()
+     if(rebuilt)paint(false,'Press play to resume')
+     else play(true)
+    },900)
+   }
+   function attach(){
+    if(!valid()||audioRoute.held)return
+    if(!routed){outlet.connect(owner.destination);routed=true}
+    if(owner.state==='running'){ready();return}
+    if(!recoverable)paint(false,'Press play to start')
+    waiting=true
+    wakeTimer=setTimeout(retry,1800)
+    owner.resume().then(ready,retry)
+   }
+   const target=audioRoute.sink
+   if(typeof owner.setSinkId==='function'&&(owner.sinkId||'')!==target){
+    waiting=true
+    owner.setSinkId(target).then(attach,()=>{if(valid())audioRoute.failed()})
+   }else attach()
+  }catch{
+   cancelRecovery();discardContext()
+   paint(false,recoverable?'Press play to resume':'Audio unavailable')
+   if(!recoverable)toast('Audio unavailable in this browser.')
+  }
  }
+ function wakeRadio(){
+  if(document.hidden)return
+  // A frozen page may miss the devicechange event while the screen is off.
+  audioRoute.check()
+  if(audioRoute.held||!recoverable||paused||waiting)return
+  play()
+ }
+ window.addEventListener('pageshow',wakeRadio)
+ window.addEventListener('focus',wakeRadio)
+ document.addEventListener('visibilitychange',wakeRadio)
+ document.addEventListener('resume',wakeRadio)
+ // Keep device details in this tab only. No microphone or camera access.
+ // A changed default or an unidentifiable output needs an explicit Resume.
+ const audioRoute=(()=>{
+  const devices=window.navigator?.mediaDevices,output=$('teaOutput')
+  const selectable=typeof devices?.selectAudioOutput==='function'&&
+   typeof (window.AudioContext||window.webkitAudioContext)?.prototype?.setSinkId==='function'
+  let prior=null,held=false,sink='',revision=0,debounce,notified=false
+  const observers=new Set()
+  const seen=selectable&&output&&typeof teaNewFeature==='function'?teaNewFeature('output-v1',output):null
+  async function scan(){
+   try{
+    const list=(await devices.enumerateDevices()).filter(d=>d.kind==='audiooutput')
+    const main=list.find(d=>d.deviceId==='default')||list[0]
+    const stable=id=>id&&!['default','communications'].includes(id)?id:''
+    const key=stable(main?.groupId)||stable(main?.label)||stable(main?.deviceId)
+    return {key,ids:list.map(d=>d.deviceId)}
+   }catch{return null}
+  }
+  function remember(){
+   const rev=++revision
+   clearTimeout(debounce)
+   if(devices?.enumerateDevices)scan().then(info=>{if(rev===revision)prior=info})
+  }
+  function notify(on){
+   held=on
+   if(!on)notified=false
+   if(output){
+    output.toggleAttribute('data-held',on)
+    output.title=on?'Reconnect audio output':'Choose audio output'
+    output.setAttribute('aria-label',output.title)
+   }
+   for(const fn of observers){try{fn({held,sink})}catch{}}
+  }
+  async function chooseOutput(){
+   if(!selectable)return
+   seen?.()
+   try{
+    const choice=await devices.selectAudioOutput(sink?{deviceId:sink}:{})
+    if(!choice?.deviceId)return
+    if(!held)notify(true)
+    sink=choice.deviceId==='default'?'':choice.deviceId
+    remember();notify(false)
+   }catch(e){if(e?.name!=='NotAllowedError'&&e?.name!=='AbortError')toast('Choose an output in your device settings.')}
+  }
+  if(output){
+   output.hidden=!selectable
+   output.onclick=chooseOutput
+  }
+  async function check(rev){
+   if(!held&&!sink&&!prior?.key)return
+   const now=await scan()
+   if(rev!==revision)return
+   const match=sink?now?.ids.includes(sink):prior?.key&&now?.key===prior.key&&
+    now.ids.length>=prior.ids.length
+   if(match){
+    prior=now
+    if(held)notify(false)
+    return
+   }
+   if(!held&&now)notify(true)
+   if(held&&!document.hidden&&recoverable&&!paused&&!notified){
+    notified=true
+    toast(sink?'Reconnect your headphones or choose an output.':'Audio paused. Check your output, then tap Resume.')
+   }
+  }
+  function changed(){
+   // Disconnect before awaiting the list so a fallback to speakers cannot
+   // continue playing while we negotiate the new output.
+   if(!held)notify(true)
+   const rev=++revision
+   clearTimeout(debounce)
+   debounce=setTimeout(()=>check(rev),280)
+  }
+  devices?.addEventListener?.('devicechange',changed)
+  if(devices?.addEventListener)remember()
+  return {
+   get held(){return held},get sink(){return sink},
+   accept(){
+    if(!held)return true
+    if(sink){chooseOutput();return false}
+    remember();notify(false);return true
+   },
+   watch(fn){observers.add(fn);fn({held,sink});return ()=>observers.delete(fn)},
+   failed(){if(!held)notify(true);toast('Check your audio output and try again.')},
+   lost:changed,check(){check(revision)}
+  }
+ })()
+ audioRoute.watch(({held})=>{
+  if(held){
+   ++generation;cancelRecovery()
+   if(outlet)outlet.disconnect()
+   routed=false
+   if(ctx?.state==='running')ctx.suspend().catch(()=>{})
+   if(recoverable&&!paused)paint(false,'Check your audio output and press play to resume')
+  }else if(recoverable&&!paused)play()
+ })
+ // A quiet reading room. Separate bus for the switch, shared mute, volume and device guard.
+ function roomSounds(){
+  const sw=$('roomSound'),name=$('roomSoundName')
+  if(!sw||!name)return null
+  const seen=typeof teaNewFeature==='function'?teaNewFeature('study-room-v1',sw):null
+  const AC=window.AudioContext||window.webkitAudioContext
+  let engine,bus,loop,buffer,pending=false,active=false,wanted=false,epoch=0
+  let lastPet=-Infinity,level=+slider.value||0,timeout
+  const tau=Math.PI*2, rand=Math.random
+  function show(){
+   active=!!(wanted&&loop&&engine?.state==='running'&&!audioRoute.held)
+   const retry=wanted&&!active&&!pending
+   name.textContent=retry?'Resume':'Ambient'
+   sw.setAttribute('aria-checked',String(active))
+   sw.setAttribute('aria-label',retry?'Resume classroom ambience':'Classroom ambience')
+   sw.toggleAttribute('data-retry',retry)
+   sw.title=retry?'Check your output, then resume':'Classroom ambience · pages and soft typing'
+   station.toggleAttribute('data-ambient',active)
+   box.toggleAttribute('data-ambient',active)
+   toggle.toggleAttribute('data-ambient',active)
+   watch?.(inUse())
+  }
+  function gain(){
+   if(!bus||!engine||engine.state==='closed')return
+   const t=engine.currentTime
+   bus.gain.cancelScheduledValues(t)
+   bus.gain.setTargetAtTime(level/100,t,.035)
+  }
+  // Crossfaded stereo air with distant keyboards and the occasional turn of a page.
+  // No metronome or regular repeating beat. Only allocate samples on first use.
+  function classroom(ac){
+   const hz=22050, n=hz*37, pad=Math.round(.42*hz)
+   const b=ac.createBuffer(2,n,hz)
+   const l=b.getChannelData(0),r=b.getChannelData(1)
+   let floor=0, air=0, pressure=0, left=0, right=0
+   for(let i=0;i<n+pad;i++){
+    const x=rand()-.5
+    floor+=.044*(x-floor);air+=.22*(x-air);pressure+=.019*(floor-pressure)
+    left+=.15*(rand()-.5-left);right+=.15*(rand()-.5-right)
+    const bed=.24*(floor-pressure)+.041*(air-floor)
+    const a=bed+.026*left, d=bed+.026*right
+    if(i<n){l[i]=a;r[i]=d}
+    else{
+     const j=i-n,t=j/pad*Math.PI/2
+     l[j]=a*Math.cos(t)+l[j]*Math.sin(t)
+     r[j]=d*Math.cos(t)+r[j]*Math.sin(t)
+    }
+   }
+   function moment(at,duration,pan,sample){
+    const start=Math.floor(at*hz), size=Math.floor(duration*hz)
+    for(let k=0;k<size;k++){
+     const i=(start+k)%n,v=sample(k/hz,k/size)
+     l[i]+=v*(1-pan);r[i]+=v*(1+pan)
+    }
+   }
+   for(const t of [1.35,9.1,23.2,32.8]){
+    const pan=rand()*.64-.32
+    let a=0,d=0
+    moment(t,.56+rand()*.24,pan,(s,u)=>{
+     a+=.59*(rand()-.5-a);d+=.28*(a-d)
+     const curl=Math.exp(-Math.pow((u-.26)*6,2))+.52*Math.exp(-Math.pow((u-.64)*8,2))
+     return .22*(a-d)*curl*(.82+.13*Math.sin(81*s)+.05*Math.cos(147*s))
+    })
+   }
+   for(const t of [4.4,12.4,17.1,26.2,29.7,35.2]){
+    const pan=rand()*.72-.36, count=3+Math.floor(rand()*7)
+    let at=t
+    for(let k=0;k<count;k++){
+     const h=370+rand()*180,v=.022+rand()*.022
+     let tap=0
+     moment(at,.09,pan,(s,u)=>{
+      tap+=.38*(rand()-.5-tap)
+      return v*Math.min(1,s*1100)*Math.exp(-65*s)*(1-u)*(Math.sin(tau*h*s)+.42*Math.sin(tau*h*2.6*s)+tap*3.2)
+     })
+     at+=.078+rand()**2*.28
+    }
+   }
+   return b
+  }
+  function cut(quick=true){
+   epoch++;clearTimeout(timeout);pending=false
+   const owner=engine,old=bus,source=loop
+   bus=loop=null
+   if(old&&owner){
+    try{
+     if(quick)old.disconnect()
+     else old.gain.setTargetAtTime(0,owner.currentTime,.024)
+     source?.stop(owner.currentTime+(quick?0:.14))
+    }catch{}
+    setTimeout(()=>{try{old.disconnect()}catch{}
+     if(engine===owner&&!loop&&!pending)owner.suspend?.().catch(()=>{})
+    },quick?0:175)
+   }
+   show()
+  }
+  function off(){wanted=false;cut(false)}
+  async function run(){
+   if(!wanted||audioRoute.held||pending)return
+   if(engine?.state==='running'&&loop){show();return}
+   const id=++epoch
+   pending=true;show()
+   const valid=()=>id===epoch&&wanted&&!audioRoute.held
+   try{
+    if(!engine||engine.state==='closed'){
+     engine=new AC()
+     const owner=engine
+     owner.onstatechange=()=>{
+      if(owner!==engine||!wanted||pending||audioRoute.held)return
+      if(owner.state==='closed'){cut();return}
+      show()
+      if(!active&&owner.state==='interrupted')run()
+     }
+    }
+    const ac=engine
+    timeout=setTimeout(()=>{if(valid()&&pending)cut()},2000)
+    const sink=audioRoute.sink
+    if((ac.sinkId||'')!==sink){await ac.setSinkId(sink);if(!valid())return}
+    if(ac.state!=='running')await ac.resume()
+    if(!valid())return
+    if(ac.state!=='running'){cut();return}
+    if(!loop){
+     buffer||=classroom(ac)
+     bus=ac.createGain();bus.gain.value=0;bus.connect(ac.destination)
+     loop=ac.createBufferSource()
+     loop.buffer=buffer;loop.loop=true;loop.connect(bus)
+     gain();loop.start()
+    }
+    pending=false;clearTimeout(timeout);show()
+   }catch{
+    if(!valid())return
+    wanted=false;cut()
+    toast('Classroom sound unavailable. Check your audio output.')
+   }
+  }
+  function pet(){
+   if(!active||!bus||level===0||audioRoute.held||document.hidden||document.body.classList.contains('focus'))return
+   const now=Date.now()
+   if(now-lastPet<2000)return
+   lastPet=now
+   // Short closed-mouth mrrp. A soft, slightly raspy falling chirp on a pet.
+   const hz=22050,b=engine.createBuffer(1,Math.floor(hz*.34),hz),ch=b.getChannelData(0)
+   let phase=0,fuzz=0
+   const base=225+rand()*28
+   for(let i=0;i<ch.length;i++){
+    const u=i/ch.length,t=i/hz
+    phase+=tau*(base+82*Math.sin(Math.PI*u*1.45)+5*Math.sin(151*t))/hz
+    fuzz+=.34*(rand()-.5-fuzz)
+    const hum=Math.sin(phase)+.48*Math.sin(2*phase)+.27*Math.sin(3*phase)+.16*Math.sin(4*phase)
+    ch[i]=.038*(hum+.54*fuzz)*Math.sin(Math.PI*u)**1.4*(.82+.18*Math.cos(tau*23*t))
+   }
+   const cat=engine.createBufferSource();cat.buffer=b;cat.connect(bus)
+   cat.onended=()=>cat.disconnect();cat.start()
+  }
+  sw.onclick=()=>{
+   seen?.()
+   if(active||pending){off();return}
+   if(audioRoute.held&&!audioRoute.accept())return
+   wanted=true;run()
+  }
+  window.addEventListener('tea-cat-pet',pet)
+  const wake=()=>{if(wanted&&!document.hidden&&!audioRoute.held)run()}
+  window.addEventListener('pageshow',wake)
+  window.addEventListener('focus',wake)
+  document.addEventListener('visibilitychange',wake)
+  audioRoute.watch(({held})=>{if(held)cut();else if(wanted)run()})
+  return {off,get active(){return active},volume(value){level=value;gain()}}
+ }
+ audioRoute.watch(({held,sink})=>{
+  if(typeof CustomEvent==='function')window.dispatchEvent?.(new CustomEvent('tea-output-route',{detail:{held,sink}}))
+ })
+ roomBed=roomSounds()
  const saved=Number(read('volume')??30)
  volume(Number.isFinite(saved)&&saved>=0&&saved<=100?saved:30)
  paint(false)
@@ -3017,12 +3690,16 @@ function setupCafe(){
  mute.onclick=()=>{volume(+slider.value===0?last:0);save('volume',slider.value)}
  btn.onclick=()=>{
   if(!active)return
+  if(!playing&&audioRoute.held){
+   if(!audioRoute.accept()||playing)return
+  }
   paused=playing;save('paused',paused)
   if(paused)stop();else play()
  }
  function choose(m,track=current[m]){
   if(!groups[m]?.includes(track)||playing&&mode===m&&current[m]===track)return
   if(m==='lofi'&&['porch','drift','lantern'].includes(track))tracksSeen?.()
+  if(audioRoute.held&&!audioRoute.accept())return
   mode=m;current[mode]=track;paused=false
   save('mode',mode);save(mode,track);save('paused',false)
   release();paint(false);play()
@@ -3051,11 +3728,13 @@ function setupCafe(){
  count.onkeydown=e=>{if(e.key==='Escape')hint(false)}
  toggle.onclick=()=>{
   expand(true)
+  if(roomBed?.active){$('roomSound').focus({preventScroll:true});return}
+  if(!playing&&audioRoute.held&&!audioRoute.accept())return
   if(!playing){paused=false;save('paused',false);play()}
   btn.focus({preventScroll:true})
  }
  let linkSeat=''
- const links=typeof setupTeaLinks==='function'?setupTeaLinks({station,expand,pauseLocal(){paused=true;stop()}}):null
+ const links=typeof setupTeaLinks==='function'?setupTeaLinks({station,expand,pauseLocal(){roomBed?.off();paused=true;stop()}}):null
  hide.onclick=()=>{hint(false);if(links?.minimize())return;links?.close();expand(false);toggle.focus({preventScroll:true})}
  station.onkeydown=e=>{if(e.key==='Escape'&&e.target!==select){if(station.hasAttribute?.('data-link'))$('linkBack').click();else hide.onclick()}}
  return {
@@ -3223,7 +3902,7 @@ function setupUsage(){
  }
  let converted=false
  let enabled=false,away=false,opened=false,section='',seen=false,playing=false,focusing=false,chat=false
- let linkVisible=false,pairedListening=false
+ let linkVisible=false,pairedListening=false,ambient=false
  let mark=Date.now(),idle=mark+90000,cycle=0,period=0,timerUntil=0,session=''
  const visible=()=>!away&&!document.hidden&&!document.prerendering
  const cafe=()=>document.body.classList.contains('in-cafe')
@@ -3250,6 +3929,7 @@ function setupUsage(){
      if(chat)add('chat_s',active/1000,section,hour)
     }
     if(linkVisible&&seen)add('link_s',(until-t)/1000,section,hour)
+    if(ambient)add('ambient_s',(until-t)/1000,section,hour)
     if(pairedListening)add('listen_s',(until-t)/1000,section,hour)
     if(playing)add('playback_s',(until-t)/1000,section,hour)
     if(timerUntil>t)add(session,(Math.min(until,timerUntil)-t)/1000,'tea',hour)
@@ -3261,6 +3941,7 @@ function setupUsage(){
   seen=visible()&&document.hasFocus()
   playing=$('cafe').hasAttribute('data-playing')
   linkVisible=$('station')?.hasAttribute?.('data-screen')
+  ambient=$('station')?.hasAttribute?.('data-ambient')
   pairedListening=$('station')?.hasAttribute?.('data-listening')
   focusing=document.body.classList.contains('focus')
   chat=!$('chat').hidden
@@ -3327,6 +4008,7 @@ function setupUsage(){
   sync:'refresh',alerts:'alerts',myWindow:'set_reset',regularInfo:'set_reset',syncUsage:'sync_usage',
   timerChoice:'timer_open',editDuration:'timer_edit',pomoRestart:'timer_reset',cafeLofi:'lofi',cafeNoise:'sounds',cafeNext:'track',
   pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',focusEstimate:'focus_switch',
+  roomCat:'cat_pet',demoChat:'chat_idea',teaOutput:'output_pick',pomoNext:'timer_next',pomoDismiss:'timer_dismiss',
   closeChat:'chat_close',unmuteGuests:'chat_unmute',cafeMute:'mute',musicMin:'player_close',cafeApple:'apple_sounds',cafeCount:'online_info',
   alertEnable:'alert_enable',alertOff:'alert_disable',alertTest:'alert_test',more:'post_more',sources:'sources',fresh:'sources',
   visitors:'visitors',why:'reset_info',reason:'reset_info',meme:'meme',roomLink:'room_switch',pickReset:'sync_pick',
@@ -3339,12 +4021,13 @@ function setupUsage(){
   const b=e.target.closest?.('button,a,summary')
   if(!b||b.disabled)return
   const id=b.id,k=actions.get(id)
-  if(k)add(k)
+  if(k){add(k);if(id==='pomoNext')add('timer_start');if(id==='demoChat'&&!chat)add('chat_open')}
   else if(id==='linkBack')add($('station').hasAttribute('data-screen')?'link_min':'link_return')
   else if(id==='listenTogether')add($('station').hasAttribute('data-listening')?'listen_leave':'listen_start')
   else if(id==='feedButton')add($('stream').hidden?'posts':'posts_close')
   else if(id==='startFocus')add(focusing?'focus_exit':'focus_enter')
   else if(id==='pomoPlay')add($('timerPanel').classList.contains('running')?'timer_pause':'timer_start')
+  else if(id==='roomSound')add(ambient?'ambient_off':'ambient_on')
   else if(id==='cafePlay')add(playing?'music_pause':'music_play')
   else if(id==='musicToggle'){add('player_open');if(!playing)add('music_play')}
   else if(id==='bubble'||id==='focusBubble')add(chat?'chat_close':'chat_open')
@@ -3375,7 +4058,7 @@ function setupUsage(){
   if(enabled&&visible()&&e.isTrusted&&Date.now()>idle-89000)sample(true)
  },{capture:true,passive:true})
  const observer=new MutationObserver(checkReady)
- if($('station'))observer.observe($('station'),{attributes:true,attributeFilter:['data-screen','data-listening']})
+ if($('station'))observer.observe($('station'),{attributes:true,attributeFilter:['data-screen','data-listening','data-ambient']})
  for(const [target,field] of [[document.body,'class'],[$('cafe'),'data-playing'],[$('chat'),'hidden'],[$('poll'),'hidden']])
   observer.observe(target,{attributes:true,attributeFilter:[field]})
  window.addEventListener('focus',()=>sample(true))
@@ -3740,6 +4423,9 @@ function setupTeaChat(){
  const speechBus=typeof roomSpeech==='undefined'?null:roomSpeech
  const panel=$('chat'),bubbles=[$('bubble'),$('focusBubble')]
  if(!panel||!bubbles.every(Boolean))return
+ const chatSeen=typeof teaNewFeature==='function'?teaNewFeature('study-suggestions-v1',...bubbles):null
+ const demo=$('demoChat')
+ if(demo)demo.onclick=()=>{toggle(true);input.focus({preventScroll:true})}
  const input=$('note'),list=$('messages'),body=$('chatBody'),send=$('send')
  const muted=new Set(),ttl=30*60*1000
  let token='',name='',records=[],signature='',offset=0,ready=0
@@ -3769,8 +4455,8 @@ function setupTeaChat(){
   $('unmuteGuests').hidden=!muted.size
   $('myName').textContent=name?'You · '+name:'Anonymous guest'
   $('emptyChat').hidden=!!rows.length
-  $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'Say hi to the room'
-  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':'Messages appear above your seat and stay in chat for up to 30 minutes.'
+  $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'What would you change?'
+  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':records.length?'Unmute guests to see their messages.':'Tibo Time is a demo. Tell me what would make studying here better, or just say hi.'
   const next=name+'|'+rows.map(m=>m.id).join(',')
   if(!force&&signature===next)return
   const toEnd=force||!list.children.length||body.scrollHeight-body.scrollTop-body.clientHeight<44
@@ -3873,6 +4559,7 @@ function setupTeaChat(){
  function toggle(on,restore=true){
   if(on===!panel.hidden)return
   panel.hidden=!on
+  if(on)chatSeen?.()
   for(const bubble of bubbles){
    bubble.setAttribute('aria-expanded',String(on))
    bubble.setAttribute('aria-label',on?'Hide anonymous chat':'Open anonymous chat')

@@ -1101,3 +1101,140 @@ body #station[data-link][data-mini]{width:min(282px,calc(100vw - 28px));padding:
 #guideOpen{width:100%;border-radius:13px;min-height:42px;font-weight:650;background:var(--guidebutton);color:var(--guidetext);margin-top:7px}
 #detail .teaGuide #seatLink{width:100%;font-size:14px;min-height:36px;margin:6px 0 0}
 @media(max-width:365px){#linkPanel .linkActions{gap:2px}#linkPanel .linkActions button{font-size:12px;padding-inline:5px}#linkPanel #listenHelp{min-width:26px}}
+
+#station #teaOutput{position:relative;width:25px;height:30px;flex:none;margin-left:auto}
+#station #teaOutput svg{width:17px;height:17px}
+#station #teaOutput[data-held]{color:#c45129}
+#station #teaOutput:not([hidden])+#cafeMute{margin-left:0}
+/* Only a previously playing, interrupted stream gets a visible retry. */
+#station[data-audio-retry] #cafePlay{width:72px;height:36px;border-radius:18px;background:#372335;color:#fffaf0}
+#station[data-audio-retry] #cafePlay::after{content:"Resume";font:650 12px/1 var(--ui)}
+#station[data-audio-retry] :is(#cafePlay svg,.cafe-eq){display:none}
+.focus #station[data-audio-retry] #cafePlay{background:var(--accent2);color:var(--contrast)}
+
+/* Fixed focus and break presets share a row with an editable minute value. */
+#timerPanel .pomoPeriods{align-items:center;gap:2px;position:relative;white-space:nowrap}
+#timerPanel .pomoPeriods button{min-width:40px;font-size:13px;padding-inline:6px;gap:3px}
+#pomoCustom{width:64px;height:30px;min-width:0;border-radius:9px;border:1px solid var(--line);background:var(--pill);color:var(--fg);font:600 16px/1 var(--ui);text-align:center;padding:0 3px;pointer-events:auto}
+#pomoCustom::placeholder{font-size:13px;font-weight:500;color:var(--low);opacity:1}
+#pomoCustom:not(:placeholder-shown),#pomoCustom:focus{background:var(--tint)}
+#pomoCustom[aria-invalid=true]{border-color:#c64e29;box-shadow:0 0 0 1px #c64e29}
+.focus #pomoCustom{border-radius:16px}
+body:not(.focus) #timerPanel{column-gap:clamp(6px,1cqw,10px)}
+.focus #timerPanel .pomoPeriods button{padding-inline:10px;min-width:76px}
+.focus #timerPanel .pomoPeriods{margin-top:3px}
+body:not(.focus) #timerPanel #pomoPlay{min-width:64px}
+body:not(.focus) #timerPanel #pomoHint{max-width:100%}
+#cafe.finished #pomoTime{color:#92331e}
+.focus #cafe.finished #timerPanel #pomoTime{color:var(--accent2)}
+@media(max-width:1050px){
+ body:not(.focus) #timerPanel .pomoPeriods button span{display:none}
+}
+@media(max-width:740px){
+ body:not(.focus) #timerPanel .pomoPeriods button{min-width:35px;padding-inline:4px;font-size:12px}
+ body:not(.focus) #pomoCustom{width:55px}
+ body:not(.focus) #pomoCustom::placeholder{font-size:12px}
+ body:not(.focus) #timerPanel #pomoPlay{min-width:58px;padding-inline:8px;font-size:12px}
+}
+@media(max-width:355px){
+ body:not(.focus) #timerPanel .pomoPeriods button{min-width:32px}
+ body:not(.focus) #timerPanel #pomoPlay{min-width:50px;padding-inline:5px}
+ body:not(.focus) #timerPanel .pomoActions{gap:4px}
+}
+@media(max-width:311px){
+ body:not(.focus) #timerPanel{display:flex;flex-direction:column;align-items:flex-start}
+ #timerPanel .pomoPeriods button span{display:none}
+ .focus #timerPanel .pomoPeriods button{min-width:42px}
+}
+/* Stays visible across clock changes and scroll, never captures focus. */
+#timerNotice{position:fixed;z-index:35;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;width:max-content;max-width:calc(100vw - 20px);padding:11px 10px 11px 18px;border-radius:19px;box-shadow:0 8px 32px #24142740,0 1px 3px #24142721;background:#ffe199;color:#302129;border:1px solid #a74a2324}
+#timerNotice strong,#timerNotice span{display:block;line-height:1.25}
+#timerNotice strong{font-size:19px;letter-spacing:-.5px}
+#timerNotice span{font-size:12px;margin-top:2px;color:#613722}
+#timerNotice button:focus-visible{outline-color:#452723}
+#pomoNext{font:650 13px/1.2 var(--ui);min-height:38px;border-radius:30px;background:#392536;color:white;padding:8px 14px;white-space:nowrap}
+#pomoDismiss{min-width:32px;height:36px;font:400 23px/1 var(--ui);border-radius:16px;color:inherit}
+#pomoDismiss:hover{background:#45272312}
+@media(max-width:400px){
+ #timerNotice{gap:5px;padding:10px 6px 10px 12px}
+ #timerNotice strong{font-size:17px}
+ #timerNotice span{font-size:11px}
+ #pomoNext{padding-inline:9px;font-size:12px}
+}
+@media(prefers-reduced-motion:no-preference){
+ #timerNotice{animation:timerArrive .3s ease-out}
+ @keyframes timerArrive{from{opacity:0;transform:translate(-50%,-10px)}}
+}
+#timerChoice{position:relative}
+#timerChoice[data-new]::after,.focus #timerPanel .pomoPeriods[data-new]::after{content:"";position:absolute;top:-1px;right:0;width:7px;height:7px;pointer-events:none;background:#ee4146;box-shadow:0 0 0 1.5px #fff6e9;border-radius:50%}
+.focus #timerPanel .pomoPeriods[data-new]::after{box-shadow:0 0 0 1.5px var(--board)}
+
+/* One independent sprite between the floorboards and the people. */
+#studyFloor{isolation:isolate}
+#studyFloor .seatRow .wood{z-index:-1}
+#studyFloor .seatRow,#studyFloor .seatRow canvas{pointer-events:none}
+#studyFloor #roomCat{position:absolute;left:0;top:0;display:grid;place-items:center;min-width:44px;min-height:44px;padding:0;background:transparent;border:0;border-radius:50%;touch-action:manipulation;cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent;line-height:1}
+#studyFloor #roomCat[hidden]{display:none}
+#studyFloor #roomCat canvas{position:static;height:auto;width:var(--cat-w,48px);pointer-events:none;image-rendering:pixelated}
+#roomCat:focus-visible{outline:2px dashed #fff1a7;outline-offset:1px;box-shadow:0 0 0 4px #4d283e}
+#roomCat[data-new]::after{content:"";position:absolute;right:1px;top:5%;width:6px;height:6px;background:#ef4540;border-radius:50%;box-shadow:0 0 0 1px #fff4df}
+.focus #roomCat[data-new]::after{display:none}
+#roomCat span{position:absolute;pointer-events:none;top:0;left:62%;height:1em;color:#fff6d0;font:bold 12px/1 ui-monospace,monospace;text-shadow:1px 1px #3f2141,-1px -1px #3f2141}
+#roomCat[data-mood=sleep] span:after{content:"zᶻ";letter-spacing:1px}
+#roomCat[data-mood=love] span:after{content:"♥";color:#ff5271;font:700 17px/1 system-ui;text-shadow:1px 1px #fff7df,-1px -1px #fff7df,1px -1px #fff7df,-1px 1px #fff7df,0 2px #5d2745}
+#roomCat[data-mood=huff] span:after{content:"?!";color:#ffdb77;font-size:14px}
+#roomCatStatus{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;pointer-events:none}
+
+/* Study sounds and feedback */
+#demoLine{display:none}
+.in-cafe:not(.focus) #demoLine{display:flex;align-items:baseline;justify-content:center;flex-wrap:wrap;gap:0 .45em;margin:-3px 8px 4px;font:500 13px/1.55 var(--ui);color:var(--mute)}
+#demoChat{font:600 13px/1.55 var(--ui);border-radius:6px;color:var(--accent);min-height:34px;text-decoration:underline;text-underline-offset:3px;text-decoration-color:#a0644e66}
+#demoChat:hover{text-decoration-color:currentColor}
+#chatNote{font:500 12px/1.45 var(--ui);color:var(--low);padding:9px 16px;background:var(--pill);margin:0}
+#chat.short #chatNote,#chat:has(#emptyChat:not([hidden])) #chatNote{display:none}
+#emptyChat p{max-width:249px}
+#chatWelcome{font-size:16px}
+#regularTools #bubble,#studyTools #focusBubble{position:relative}
+.teaBubble[data-new]::after{content:'';position:absolute;right:3px;top:4px;width:7px;height:7px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px #fcfaf7;pointer-events:none}
+.focus .teaBubble[data-new]::after{box-shadow:0 0 0 1.5px var(--paper)}
+#station #roomSound{position:absolute;top:48px;right:11px;display:flex;align-items:center;justify-content:center;gap:6px;padding:0 4px;height:34px;border-radius:10px;font:600 12px/1 var(--ui);color:inherit;z-index:5;letter-spacing:-.1px}
+#station #roomSound:hover{background:#9b746b15}
+#roomSound i{display:block;width:26px;height:16px;padding:2px;border-radius:15px;background:#96888b77;transition:background .18s}
+#roomSound i:before{display:block;content:"";width:12px;height:12px;border-radius:50%;background:white;box-shadow:0 1px 2px #0002;transition:transform .18s}
+#roomSound[aria-checked=true] i{background:#498368}
+#roomSound[aria-checked=true] i::before{transform:translateX(10px)}
+#station #roomSound[data-retry] i{background:#c07a50}
+#station #roomSound[data-new]::after{top:1px;right:0}
+#station[data-link] #roomSound{display:none}
+#station .cafe-eq{display:none}
+body:not(.focus) #station .cafe-modes button{padding-inline:8px}
+#station .cafe-radio{gap:7px}
+body:not(.focus) #station[data-audio-retry] .cafe-modes button{padding-inline:4px;font-size:12px}
+body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
+#station .station-top:has(#teaOutput:not([hidden])){gap:3px}
+#station #teaOutput{pointer-events:auto}
+#station .station-top:has(#teaOutput:not([hidden])) #cafeVolume{max-width:62px}
+#musicToggle[data-ambient]:not([data-playing])::before{content:'';width:7px;height:7px;border-radius:50%;background:#81efb5}
+#station #roomSound svg{display:none}
+.focus #station:not([data-link]){--strip:min(418px,calc(100vw - 24px));--route-space:0px;--pad-play:56px}
+.focus #station:not([data-link]):has(#teaOutput:not([hidden])){--route-space:28px}
+.focus #station:not([data-link])[data-audio-retry]{--pad-play:81px}
+.focus #station #roomSound{left:var(--pad-play);top:11px;right:auto;width:32px;border-radius:50%;color:var(--low)}
+.focus #station #roomSound svg{display:block;width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.focus #station #roomSound[aria-checked=true]{background:var(--mint);color:var(--contrast)}
+.focus #station #roomSound[data-retry]{outline:1px solid #c07a50}
+.focus #station #roomSound :is(i,span){display:none}
+.focus #station:not([data-link]) .station-tracks{left:calc(var(--pad-play) + 37px);right:calc(76px + var(--mix) + var(--route-space))}
+.focus #station:not([data-link]) #teaOutput{pointer-events:auto}
+.focus #station:not([data-link])[data-audio-retry] #cafePlay{margin-top:3px;width:68px}
+@media(max-width:410px){
+ .focus #station:not([data-link]){--mix:38px}
+ .focus #station #cafeNext{display:none}
+}
+@media(max-width:355px){
+ .focus #station:not([data-link]){--mix:0px}
+ .focus #station:not([data-link]) #cafeVolume{display:none}
+ body:not(.focus) #station .cafe-modes button{padding-inline:5px}
+}
+@media(max-width:320px){#station #roomSound{gap:4px;font-size:11px}#station #cafeVolume{max-width:44px}}
+@media(prefers-reduced-motion:reduce){#roomSound i,#roomSound i::before{transition:none}}

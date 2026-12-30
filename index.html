@@ -23,7 +23,7 @@
 <meta name="twitter:image" content="https://sidiment.github.io/Tibo-Clock/tibo.webp">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=29">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=30">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -50,7 +50,7 @@
 <button id="inviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
-<button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
+<button id="bubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat · Share an idea">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
@@ -63,7 +63,7 @@
  <button id="focusInviteSeat" type="button" aria-label="Invite a friend to sit and listen together" title="Invite a friend · Sit &amp; listen together">
 <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-1.5A4.5 4.5 0 0 1 7 14h4a4.5 4.5 0 0 1 4.5 4.5V20M19 7v6m-3-3h6"/></svg>
 </button>
-<button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat">
+<button id="focusBubble" type="button" class="teaBubble" aria-label="Open anonymous chat" aria-controls="chat" aria-expanded="false" title="Tea chat · Share an idea">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11a9 8 0 0 1-9 8 12 12 0 0 1-4.2-.8L3 20l1.4-4.8A7.8 7.8 0 0 1 3 11a9 8 0 0 1 18 0Z"/><path d="M8 11h.1m3.9 0h.1m3.9 0h.1" stroke-width="2.6"/></svg>
 </button>
 <a class="creator" href="https://x.com/intent/follow?screen_name=TobyZhao999" target="_blank" rel="noopener noreferrer" aria-label="Follow @TobyZhao999 on X" title="Follow @TobyZhao999 on X"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18.9 2H22l-7.4 8.5L23.3 22h-6.8l-5.4-7.1L4.9 22H1.8l7.9-9L1.3 2h7l4.9 6.5L18.9 2zm-1.2 18h1.8L7.3 3.9H5.4z"/></svg></a>
@@ -77,6 +77,7 @@
    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 5 14 14M5 19 19 5"/></svg>
   </button>
  </div>
+ <p id="chatNote">Tibo Time is a demo. Tell me what you’d change, or just say hi.</p>
  <div id="chatBody">
   <div id="emptyChat">
    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13h20v5c0 5-3 8-8 8h-4c-5 0-8-3-8-8zm20 1h2a4 4 0 0 1 0 8h-3M2 29h24M9 9c2-3-3-3-1-6m7 6c2-3-3-3-1-6m7 6c2-3-3-3-1-6"/></svg>
@@ -87,7 +88,7 @@
  </div>
  <div class="chatAlias"><span id="myName">Anonymous guest</span><button type="button" id="unmuteGuests" hidden>Unmute all</button></div>
  <form id="post" autocomplete="off">
-  <input type="text" id="note" autocomplete="off" placeholder="Write anonymously…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
+  <input type="text" id="note" autocomplete="off" placeholder="Say hi or suggest a change…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
   <button id="send" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 8-8 8 8m-8-8v16"/></svg></button>
  </form>
  <div id="hint"><span id="chatStatus">Public in room · up to 30 min</span><span id="remaining">0/180</span></div>
@@ -135,8 +136,9 @@
   </div>
 <div id="timerPanel" aria-hidden="true" inert>
  <div class="pomoPeriods" role="group" aria-label="Pomodoro session">
-  <button id="pomoWork" type="button" aria-pressed="true">Work</button>
-  <button id="pomoBreak" type="button" aria-pressed="false">Break</button>
+  <button id="pomoWork" type="button" aria-pressed="true" aria-label="25 minute focus timer" title="Reset to 25 minutes of focus">25m<span> Focus</span></button>
+  <button id="pomoBreak" type="button" aria-pressed="false" aria-label="5 minute break timer" title="Reset to a 5 minute break">5m<span> Break</span></button>
+  <input id="pomoCustom" type="text" inputmode="numeric" enterkeyhint="done" autocomplete="off" pattern="[0-9]{1,3}" placeholder="1–180" aria-label="Custom minutes, 1 to 180" aria-describedby="pomoHint" title="Set custom minutes from 1 to 180">
  </div>
  <button id="editDuration" type="button" title="Edit duration" aria-haspopup="dialog">
   <span id="pomoTime" role="timer" aria-live="off">25:00</span>
@@ -179,6 +181,7 @@
     <button id="cafeCount" aria-describedby="cafeHint" aria-expanded="false" type="button"><i aria-hidden="true"></i><span>Connecting…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
     <span role="tooltip" id="cafeHint">Active browsers, including background listeners. Updates every 10 seconds. Lost connections expire after 1 minute. Reading and typing are randomly assigned.</span>
   </div>
+   <button id="teaOutput" type="button" hidden aria-label="Choose audio output" title="Choose audio output"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 14v-2a9 9 0 1 1 18 0v2M3 13h4v8H5a2 2 0 0 1-2-2zM21 13h-4v8h2a2 2 0 0 0 2-2z"/></svg></button>
    <button id="cafeMute" type="button" aria-label="Mute" title="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path d="M16 9q3 3 0 6m3-9q6 6 0 12"/><path d="m16 10 5 5m0-5-5 5"/></svg></button>
    <input id="cafeVolume" type="range" aria-label="Volume" min="0" max="100" value="35" step="1">
    <button id="musicMin" type="button" aria-label="Minimize player" title="Minimize player"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
@@ -194,6 +197,10 @@
    <span id="cafeStatus" role="status"></span>
    <span class="cafe-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
   </div>
+  <button id="roomSound" type="button" role="switch" aria-checked="false" title="Classroom ambience · pages and soft typing" aria-label="Classroom ambience">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6q4-2 9 1 5-3 9-1v13q-5-2-9 1-4-3-9-1zM12 7v13M6 10l3 .5M15 10.5l3-.5"/></svg>
+    <span id="roomSoundName">Ambient</span><i aria-hidden="true"></i>
+  </button>
 <div class="station-tracks" role="group" aria-label="Track controls">
   <label class="track-menu" id="cafeTrackMenu">
    <select id="cafeTrack" aria-label="Choose a track">
@@ -250,10 +257,11 @@
  <button id="listenJoin" type="button">Friend is listening <strong>Join</strong></button>
  <button id="listenDismiss" type="button" aria-label="Dismiss listening invitation">×</button>
 </div>
-<section id="studyZone" role="img" aria-label="Study room · Connecting" hidden>
+<section id="studyZone" role="group" aria-label="Study room · Connecting" hidden>
  <div class="wallWrap"><div><canvas id="studyWall" width="344" height="60" aria-hidden="true"></canvas></div></div><div class="wallGap"></div>
- <div id="studyFloor" aria-hidden="true"><span id="youTag" hidden>YOU</span><span id="friendTag" hidden>FRIEND</span></div>
+ <div id="studyFloor"><button id="roomCat" type="button" aria-label="Pet the study cat" title="Pet the study cat" hidden><canvas width="24" height="18" aria-hidden="true"></canvas><span aria-hidden="true"></span></button><span id="roomCatStatus" role="status" aria-live="polite"></span><span id="youTag" hidden>YOU</span><span id="friendTag" hidden>FRIEND</span></div>
 </section>
+<div id="demoLine"><span>Tibo Time is a demo.</span><button id="demoChat" type="button" aria-controls="chat">What would you improve?</button></div>
 <section id="poll" aria-labelledby="voteTitle" hidden></section>
 <div class="study-nav"><a href="#tea" id="roomLink">Tea Time</a><button type="button" aria-controls="stream" id="feedButton" hidden>Tibo’s latest posts</button></div>
 <section class="stream" id="stream">
@@ -282,17 +290,22 @@
   <p>Post on X and Share card include a public room link and your focus total, without your pairing code or chat. The card shows the total when opened.</p>
  </details>
 </dialog>
+<aside id="timerNotice" aria-label="Timer complete" hidden>
+ <div role="alert" aria-atomic="true"><strong>Time’s up!</strong><span id="timerSummary"></span></div>
+ <button type="button" id="pomoNext">Start 5m break</button>
+ <button type="button" id="pomoDismiss" aria-label="Dismiss timer alert" title="Dismiss">×</button>
+</aside>
 <dialog id="durationDialog" aria-labelledby="durationTitle">
  <form id="durationForm" method="dialog">
   <h2 id="durationTitle">Work duration</h2>
   <label for="minutes">Minutes</label>
   <input type="number" inputmode="numeric" id="minutes" min="1" max="180" step="1" required autocomplete="off" aria-describedby="durationHelp durationError">
   <small id="durationHelp">1–180 minutes. A new duration resets this timer.</small>
-  <section class="timerAudio"><label><input id="timerChime" type="checkbox" checked> Soft chime at zero</label><button id="tryChime" type="button" aria-label="Preview timer chime">Preview</button></section>
+  <section class="timerAudio"><label><input id="timerChime" type="checkbox" checked> Two-tone chime at zero</label><button id="tryChime" type="button" aria-label="Preview timer chime">Preview</button></section>
   <p id="durationError" role="alert"></p>
   <div><button type="button" id="durationCancel">Cancel</button><button type="submit">Save</button></div>
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=30"></script>
+<script type="module" src="app.mjs?v=31"></script>
 </body></html>
