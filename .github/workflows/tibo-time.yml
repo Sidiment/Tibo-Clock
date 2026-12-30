@@ -32,7 +32,8 @@ jobs:
           key: tibo-mnli-linux-1
       - name: Install CPU inference dependencies
         continue-on-error: true
-        run: python3 -m pip install --only-binary=:all: numpy==2.2.6 onnxruntime==1.22.1 tokenizers==0.21.4
+        run: |
+          python3 -m pip install --only-binary=:all: numpy==2.2.6 onnxruntime==1.22.1 tokenizers==0.21.4
       - name: Collect posts and infer reset signals
         run: node update.mjs
         env:
