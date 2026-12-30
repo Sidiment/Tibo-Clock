@@ -838,39 +838,49 @@ export default {
   }
 }
 
-// Tibo Café. Only short-lived digests of random, independent browser IDs are stored.
+// GET /presence reads the room. POST JSON {id:<browser UUIDv4>} renews a
+// 60-second seat. For both, only {online,readers,windowSeconds:60} is returned.
+// POST Accept: application/x-ndjson streams this shape at 0,10,20,30 seconds.
+// POST JSON or text/plain {id,leave:true} releases that seat and returns 204.
+// Only a short-lived, independent digest and heartbeat time are stored. The
+// first Base64 digit gives each seat stable artwork, never inferred behavior.
 const presenceTable='CREATE TABLE IF NOT EXISTS tibo_presence (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)'
-const activeWindow=180000
+const activeWindow=60000
+const seatTotals=`SELECT COUNT(*) AS online,
+ COALESCE(SUM(substr(id,1,1) GLOB '[A-Z0-5]'),0) AS readers
+ FROM tibo_presence WHERE seen>?`
 // Share a short-lived room total across all open player streams. The count
 // query runs only when the saved sample has aged out.
 async function roomCount(db){
  const now=Date.now()
  const rows=await withSchema(db,()=>db.batch([
-  db.prepare(`INSERT OR REPLACE INTO tibo_time(k,v)
-    SELECT 'room:count',json_object('at',?,'online',(SELECT COUNT(*) FROM tibo_presence WHERE seen>?))
-    WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count' AND json_extract(v,'$.at')>?)`)
-    .bind(now,now-activeWindow,now-7000),
-  db.prepare("SELECT json_extract(v,'$.online') AS online FROM tibo_time WHERE k='room:count'")
+  db.prepare(`INSERT INTO tibo_time(k,v)
+    SELECT 'room:count',(SELECT json_object('at',?,'online',online,'readers',readers) FROM (${seatTotals}))
+    WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count'
+      AND json_extract(v,'$.at')>? AND json_type(v,'$.readers')='integer')
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
+    .bind(now,now-activeWindow,now-4000),
+  db.prepare("SELECT json_extract(v,'$.online') AS online,json_extract(v,'$.readers') AS readers FROM tibo_time WHERE k='room:count'")
  ]))
- return rows[1].results[0].online
+ return rows[1].results[0]
 }
-// Reuse each heartbeat for the next five updates. A disconnected stream never
+// Reuse each heartbeat for the next three updates. A disconnected stream never
 // renews the visitor's presence and does not require another client poll.
 function roomStream(db,initial,h){
  let timer,cancelled=false
  const encoder=new TextEncoder()
  const body=new ReadableStream({
   start(controller){
-   let left=6
-   function send(online){
+   let left=4
+   function send({online,readers}){
     if(cancelled)return
-    controller.enqueue(encoder.encode(JSON.stringify({online,windowSeconds:180})+'\n'))
+    controller.enqueue(encoder.encode(JSON.stringify({online,readers,windowSeconds:activeWindow/1000})+'\n'))
     if(--left===0){controller.close();return}
     timer=setTimeout(async()=>{
      if(cancelled)return
      try{send(await roomCount(db))}
      catch{if(!cancelled)controller.close()}
-    },15000)
+    },10000)
    }
    send(initial)
   },
@@ -890,7 +900,8 @@ async function presence(request,db){
  try{
   let hash=null
   if(post){
-   if(request.headers.get('Content-Type')?.split(';')[0]!=='application/json'||!request.body)return send(400,{error:'Expected browser ID'})
+   const type=request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+   if(!['application/json','text/plain'].includes(type)||!request.body)return send(400,{error:'Expected browser ID'})
    const reader=request.body.getReader()
    let bytes='', size=0
    for(;;){
@@ -900,27 +911,40 @@ async function presence(request,db){
     if(size>128){await reader.cancel();return send(413,{error:'Too large'})}
     bytes+=new TextDecoder().decode(value)
    }
-   let id
-   try{id=JSON.parse(bytes)?.id}catch{}
+   let body
+   try{body=JSON.parse(bytes)}catch{}
+   const id=body?.id
    if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id))
     return send(400,{error:'Expected browser ID'})
+   const leave=body.leave===true
+   if(leave?Object.keys(body).length!==2:type!=='application/json'||body.leave!==undefined)
+    return send(400,{error:'Invalid presence request'})
+   if(body.activity!==undefined&&!['book','laptop'].includes(body.activity))
+    return send(400,{error:'Invalid activity'})
    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
    hash=btoa(String.fromCharCode(...new Uint8Array(digest)))
+   if(leave){
+    try{await db.prepare('DELETE FROM tibo_presence WHERE id=?').bind(hash).run()}
+    catch(e){if(!String(e).includes('no such table'))throw e}
+    return send(204,null)
+   }
   }
   const query=async()=>{
    const statements=[]
-   if(hash)statements.push(db.prepare('INSERT INTO tibo_presence(id,seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?').bind(hash,now,now-30000))
-   statements.push(db.prepare('SELECT COUNT(*) AS online FROM tibo_presence WHERE seen>?').bind(since))
-   return (await db.batch(statements)).at(-1).results[0].online
+   if(hash)statements.push(db.prepare(`INSERT INTO tibo_presence(id,seen) VALUES(?,?)
+    ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?`)
+    .bind(hash,now,now-15000))
+   statements.push(db.prepare(seatTotals).bind(since))
+   return (await db.batch(statements)).at(-1).results[0]
   }
-  let online
-  try{online=await query()}catch(e){
+  let totals
+  try{totals=await query()}catch(e){
    if(!String(e).includes('no such table'))throw e
    await db.prepare(presenceTable).run()
-   online=await query()
+   totals=await query()
   }
-  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,online,h)
-  return send(200,{online,windowSeconds:180})
+  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h)
+  return send(200,{online:totals.online,readers:totals.readers,windowSeconds:activeWindow/1000})
  }catch{return send(503,{error:'Presence temporarily unavailable'})}
 }
 async function expirePresence(db){

@@ -508,3 +508,26 @@ body:has(#station[data-open]) #toast{bottom:calc(137px + env(safe-area-inset-bot
 .syncSteps code{background:#f8eee6;border-radius:5px;padding:2px 4px;overflow-wrap:anywhere}
 #getHelper{color:var(--accent);font-size:14px;font-weight:650}
 #syncNote:empty{display:none}
+
+.station-tracks{display:flex;align-items:center;gap:5px;margin-top:7px}
+.track-menu{position:relative;flex:1;min-width:0}
+.track-menu svg{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:14px;height:14px;pointer-events:none}
+#cafeTrack,.station-tracks button{height:32px;border-radius:10px;font:600 13px/1.2 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;cursor:pointer}
+#cafeTrack{display:block;width:100%;background:#693b460e;border:1px solid #693b4610;color:inherit;appearance:none;-webkit-appearance:none;padding:0 23px 0 10px;text-overflow:ellipsis}
+#cafeTrack:hover,.station-tracks button:hover{background:#693b4618}
+#cafeNext{width:34px;flex:none}
+#cafeApple{padding:0 5px;gap:2px;font-size:12px}
+#cafeApple svg{width:13px;height:13px}
+body:has(#station[data-open]){padding-bottom:calc(176px + env(safe-area-inset-bottom))}
+body:has(#station[data-open]) #toast{bottom:calc(176px + env(safe-area-inset-bottom))}
+@media(pointer:coarse){#cafeTrack,.station-tracks button{height:36px}#cafeTrack{font-size:15px}}
+
+.in-cafe #cafe{margin-bottom:14px}
+#studyZone{background:#cc7758;margin-bottom:24px;overflow:hidden;border-radius:20px}
+#studyZone canvas{width:100%;height:auto;display:block;image-rendering:pixelated}
+#studyFloor{position:relative;min-height:1px}
+#studyFloor canvas{position:absolute;top:0;left:0}
+@media(max-width:650px){
+ .in-cafe #cafe{margin-bottom:10px}
+ #studyZone{border-radius:16px;margin-bottom:18px}
+}

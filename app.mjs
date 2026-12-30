@@ -774,7 +774,9 @@ function setupStudyRoom(){
  const cafe=setupCafe(), presence=setupPresence(cafe)
  const toggle=$('roomLink'), stream=$('stream'),showFeed=$('feedButton')
  let phase=null,open=false,preview=location.hash==='#tea',showPosts=false
- cafe.watch?.(using=>presence.setActive(open||using))
+ // Count viewers on every page of the site, including background listeners.
+ presence.setActive(true)
+ cafe.watch?.(()=>{if(document.hidden)queueMicrotask(presence.update)})
  function switchView(){
   const active=phase==='coffee'||preview
   if(open!==active){
@@ -783,7 +785,6 @@ function setupStudyRoom(){
    $('hero').hidden=active
    document.title=active?'Tea Time · Tibo Time':'Tibo Time · Codex reset tracker'
    cafe.setActive(active)
-   presence.setActive(active||!!cafe.inUse?.())
    document.body.classList.toggle('in-cafe',active)
    if(!active&&!paused)requestAnimationFrame(play)
    if(preview||location.hash==='#reset')window.scrollTo({top:0,behavior:'instant'})
@@ -823,92 +824,167 @@ function setSitePhase(phase,t){
 // This ID is independent of the visitor counter and the reset ballots.
 // One heartbeat per browser, with server-pushed counts between heartbeats.
 function setupPresence(cafe){
- const key='tibo.cafe.session.v1'
- const get=()=>{try{return JSON.parse(localStorage.getItem(key))||{}}catch{return {}}}
- let active=false,busy=false,since=0,tabId=null,session=0,controller,watch,timer
- function listening(){return $('cafe')?.hasAttribute('data-playing')}
- function show(n){
-  if(!active||!Number.isSafeInteger(n)||n<0)return
-  cafe.setOnline(n)
+ const key='tibo.cafe.session.v1',prefix='tibo.cafe.lease.v1:',tab=crypto.randomUUID(),lease=prefix+tab
+ let fallback={}
+ const get=()=>{try{return JSON.parse(localStorage.getItem(key))||fallback}catch{return fallback}}
+ const save=m=>{fallback=m;try{localStorage.setItem(key,JSON.stringify(m))}catch{}}
+ const endpoint=new URL('/presence',cloudFeed)
+ const post={method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer'}
+ const room=$('cafe'),volume=$('cafeVolume'),mute=$('cafeMute')
+ const listening=()=>room?.hasAttribute('data-playing')&&(volume?.value==null||+volume.value>0)
+ const fresh=(at,ms)=>at<=Date.now()&&at>Date.now()-ms
+ const known=n=>Number.isSafeInteger(n)&&n>=0
+ let active=false,live=false,away=false,offline=navigator.onLine===false,busy=false
+ let id,epoch=0,controller,watch,timer,departing
+ function show(n,readers){
+  if(!live||!known(n))return
+  cafe.setOnline(n,known(readers)&&readers<=n?readers:null)
   clearTimeout(watch)
-  watch=setTimeout(()=>{if(active)cafe.setOnline(null)},112000)
+  watch=setTimeout(()=>{if(live)cafe.setOnline(null,null)},55000)
+ }
+ function schedule(ms){
+  clearTimeout(timer)
+  if(live)timer=setTimeout(update,Math.max(1,ms))
+ }
+ function renew(){
+  try{localStorage.setItem(lease,String(Date.now()))}catch{}
+ }
+ // Leases are per document, while registration and displayed counts are per browser.
+ function release(){
+  let other=false
+  try{
+   localStorage.removeItem(lease)
+   for(let i=localStorage.length-1;i>=0;i--){
+    const k=localStorage.key(i)
+    if(!k?.startsWith(prefix))continue
+    if(fresh(Number(localStorage.getItem(k)),60000))other=true
+    else localStorage.removeItem(k)
+   }
+  }catch{}
+  return other
+ }
+ function leave(){
+  live=false;epoch++;busy=false
+  clearTimeout(timer);clearTimeout(watch)
+  controller?.abort();controller=null
+  const other=release(),memo=get()
+  if(other){
+   // Hand off a live stream without dropping the shared seat.
+   if(memo.owner===tab)save({...memo,owner:null})
+   return
+  }
+  if(memo.left)return
+  const last=fresh(memo.at,60000)?memo.id:id
+  if(!last)return
+  save({id:last,at:Date.now(),left:true})
+  if(!offline)departing=fetch(endpoint,{...post,keepalive:true,headers:{'Content-Type':'text/plain;charset=UTF-8'},
+   body:JSON.stringify({id:last,leave:true}),signal:AbortSignal.timeout(5000)}).catch(()=>{})
  }
  async function update(){
-  if(!active||busy||(document.hidden&&!listening())||Date.now()-since<45000)return
+  if(!active||away||offline||(document.hidden&&!listening())){
+   if(live)leave()
+   if(active&&offline)cafe.setOnline(null,null)
+   return
+  }
+  if(!live){live=true;epoch++}
+  renew()
+  if(busy)return
   busy=true
-  const epoch=session
+  const session=epoch
   async function beat(){
-   if(!active||epoch!==session)return
-   const memo=get(), now=Date.now()
-   if(memo.at<=now&&memo.at>now-65000&&Number.isSafeInteger(memo.online)&&memo.online>0){
-    show(memo.online)
-    return
+   if(departing){await departing;departing=null}
+   if(!live||session!==epoch)return
+   const memo=get(),now=Date.now()
+   id=(!memo.left&&fresh(memo.at,60000)?memo.id:null)||id||crypto.randomUUID()
+   if(memo.owner&&fresh(memo.at,40000)){
+    if(known(memo.online)){
+     show(memo.online,memo.readers)
+     schedule(memo.at+40000-now)
+     return
+    }
+    if(memo.owner!==tab&&fresh(memo.at,10000)){schedule(memo.at+10000-now);return}
    }
-   const id=(memo.at<=now&&memo.at>now-180000?memo.id:null)||tabId||crypto.randomUUID()
-   tabId=id
    controller?.abort()
    const link=controller=new AbortController()
    const timeout=setTimeout(()=>link.abort(),9000)
+   const ticket={id,at:now,owner:tab}
+   save(ticket)
    let stream
-   const accept=online=>{
-    if(!active||epoch!==session||link.signal.aborted||!Number.isSafeInteger(online)||online<1)return
-    since=now
-    show(online)
-    try{localStorage.setItem(key,JSON.stringify({id,at:now,online}))}catch{}
+   const accept=frame=>{
+    if(!live||session!==epoch||link.signal.aborted)return
+    if(!known(frame?.online))throw Error()
+    const current=get()
+    if(current.owner&&current.owner!==tab&&current.at>=now){link.abort();return}
+    const {online,readers}=frame
+    show(online,readers)
+    save({...ticket,online,readers})
    }
    try{
-    const result=await fetch(new URL('/presence',cloudFeed),{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',
-     headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},body:JSON.stringify({id}),signal:link.signal})
+    const result=await fetch(endpoint,{...post,headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
+     body:JSON.stringify({id}),signal:link.signal})
     if(!result.ok)throw Error()
     if(!result.headers?.get('Content-Type')?.includes('application/x-ndjson')){
-     accept((await result.json()).online)
-     return
-    }
-    const reader=result.body.getReader(), decoder=new TextDecoder()
-    let pending=''
-    stream=async()=>{
-     while(!link.signal.aborted){
-      const part=await reader.read()
-      if(part.done)return false
-      pending+=decoder.decode(part.value,{stream:true})
-      if(pending.length>8192)throw Error()
-      if(!pending.includes('\n'))continue
-      const lines=pending.split('\n')
-      pending=lines.pop()
-      for(const line of lines)if(line)accept(JSON.parse(line).online)
-      return true
+     accept(await result.json())
+    }else{
+     const reader=result.body.getReader(),decoder=new TextDecoder()
+     let pending=''
+     stream=async()=>{
+      while(!link.signal.aborted){
+       const part=await reader.read()
+       if(part.done)return false
+       pending+=decoder.decode(part.value,{stream:true})
+       if(pending.length>8192)throw Error()
+       const lines=pending.split('\n')
+       pending=lines.pop()
+       let found=false
+       for(const line of lines)if(line.trim()){accept(JSON.parse(line));found=true}
+       if(found)return true
+      }
+      return false
      }
-     return false
+     if(!await stream())throw Error()
     }
-    if(!await stream())throw Error()
-   }finally{clearTimeout(timeout)}
-   // Release the cross-tab lock after registering. The connection stays open.
-   ;(async()=>{try{while(await stream()){}}catch{}finally{link.abort()}})()
+   }catch(e){link.abort();throw e}
+   finally{clearTimeout(timeout)}
+   if(!live||session!==epoch)return
+   schedule(now+40000-Date.now())
+   // The lock protects registration only, not the 10-second stream frames.
+   if(stream)(async()=>{try{while(await stream()){}}catch{}finally{link.abort()}})()
   }
   try{
    if(navigator.locks)await navigator.locks.request(key,beat)
    else await beat()
-  }catch{if(active&&epoch===session)cafe.setOnline(null)}
-  finally{if(epoch===session)busy=false}
+  }catch{
+   if(live&&session===epoch){
+    clearTimeout(watch);cafe.setOnline(null,null);schedule(12000)
+   }
+  }finally{if(session===epoch)busy=false}
  }
  window.addEventListener('storage',e=>{
-  if(!active||e.key!==key)return
+  if(!live||e.key!==key)return
   const memo=get()
-  if(memo.at>Date.now()-110000)show(memo.online)
+  if(!memo.owner){update();return}
+  if(fresh(memo.at,55000))show(memo.online,memo.readers)
  })
  document.addEventListener('visibilitychange',update)
- return {setActive(on){
-  if(active===on)return
-  active=on;session++;busy=false
-  if(active){since=0;update();timer=setInterval(update,85000)}
-  else{clearInterval(timer);clearTimeout(watch);controller?.abort();controller=null}
- },update}
+ window.addEventListener('pagehide',()=>{away=true;update()})
+ window.addEventListener('pageshow',()=>{away=false;update()})
+ window.addEventListener('offline',()=>{offline=true;update()})
+ window.addEventListener('online',()=>{offline=false;update()})
+ if(typeof MutationObserver!=='undefined'&&room){
+  const observer=new MutationObserver(()=>{if(document.hidden)update()})
+  observer.observe(room,{attributes:true,attributeFilter:['data-playing']})
+  if(mute)observer.observe(mute,{attributes:true,attributeFilter:['data-muted']})
+ }
+ volume?.addEventListener?.('input',()=>{if(document.hidden)update()})
+ return {setActive(on){if(active!==on){active=on;update()}},update}
 }
 
 // Tea Time's live station. Render the next phrase ahead of playback so the
 // main thread's frame rate never controls the beat. All sounds are made here.
-function teaInstruments(){
- const rate=24000, beat=.8, pi=Math.PI*2, rnd=Math.random
+function teaInstruments(song='sunset'){
+ const night=song==='midnight', terrace=song==='terrace'
+ const rate=24000, beat=night?.96:terrace?.64:.8, pi=Math.PI*2, rnd=Math.random
  const cache=new Map()
  const make=(time,f)=>{
   const a=new Float32Array(Math.round(time*rate))
@@ -922,6 +998,23 @@ function teaInstruments(){
   const wave=make(bass?2:3.6,t=>{
    const p=pi*hz*t, x=p+.035*Math.sin(pi*4.2*t)
    if(bass)return (1-Math.exp(-t*130))*Math.exp(-t*1.55)*(.8*Math.sin(x)+.24*Math.sin(2*x)+.11*Math.sin(3*x)*Math.exp(-t*9))
+   if(voice==='felt'){
+    // Close felt hammers, a slightly detuned string pair and a soft third partial.
+    const env=(1-Math.exp(-t*49))*Math.exp(-t*(k>69?1.32:.97))
+    return env*(.56*Math.sin(p)+.30*Math.sin(p*1.002)+.19*Math.sin(p*2.001)*Math.exp(-t*3)+
+      .106*Math.sin(3.006*p)*Math.exp(-t*4)+.08*Math.sin(p*5.02)*Math.exp(-t*18))
+   }
+   if(voice==='deep'){
+    const y=p+.086*Math.sin(pi*2.6*t)
+    return (1-Math.exp(-t*38))*Math.exp(-t*.83)*(.84*Math.sin(y)+.15*Math.sin(2*y)+.068*Math.sin(3*y)*Math.exp(-3*t))
+   }
+   if(voice==='pick'||voice==='chop'){
+    const lead=voice==='pick'
+    const env=(1-Math.exp(-t*250))*Math.exp(-t*(lead?2.3:4.1))
+    const z=p+.36*(1-Math.exp(-t*65))
+    return env*(.69*Math.sin(z)+.26*Math.sin(z*2.001)*Math.exp(-t*2)+
+      .13*Math.sin(z*3.005)*Math.exp(-t*6)+.093*Math.sin(z*5.001)*Math.exp(-t*13))
+   }
    const attack=1-Math.exp(-t*(bell?85:63)), envelope=attack*Math.exp(-t*(bell?1.95:1.3))
    const tine=Math.sin(x+.42*Math.sin(2*x)*Math.exp(-t*4))
    return envelope*(.63*tine+.27*Math.sin(p*1.003)+.11*Math.sin(2*x)*Math.exp(-2*t)+
@@ -940,8 +1033,38 @@ function teaInstruments(){
   const x=rnd()*2-1;low+=.85*(x-low)
   return (x-low)*2.8*Math.exp(-t*38)
  })
+ // A hand-swept brush and short muted rim. Reuse buffers across phrases.
+ let slow=0,fast=0
+ const brush=night&&make(.7,t=>{
+  const w=rnd()*2-1;slow+=.08*(w-slow);fast+=.43*(w-fast)
+  return (fast-slow)*Math.sin(Math.PI*t/.7)**2*(.84+.16*Math.sin(67*t))
+ })
+ const rim=terrace&&make(.13,t=>(1-Math.exp(-880*t))*(.59*Math.sin(pi*456*t)+
+   .29*Math.sin(pi*762*t)+.12*(rnd()*2-1))*Math.exp(-43*t))
  // Each voicing has a separate bass note and a small pool for sparse answers.
- const bars=[
+ // Midnight: descending D minor ninth chords with an ascending answer.
+ // The third phrase thins out before an altered dominant returns home.
+ const bars=night?[
+  [38,[53,57,60,64],[69,72,76]], [36,[52,55,59,62],[74,71,67]],
+  [34,[50,53,57,60],[65,69,72]], [33,[49,55,58,64],[70,67,64]],
+  [38,[53,60,64,69],[77,76,72]], [41,[52,57,60,67],[69,72,67]],
+  [31,[50,53,57,58],[65,69,70]], [36,[52,58,62,67],[74,70,67]],
+  [29,[48,52,55,57],[64,67,69]], [40,[50,55,59,62],[67,71,74]],
+  [39,[51,55,58,62],[70,67,65]], [38,[53,57,60,64],[64,65,69]],
+  [34,[53,57,60,62],[72,74,77]], [31,[53,58,62,65],[74,70,69]],
+  [33,[50,55,58,64],[67,70,74]], [33,[49,55,58,64],[73,70,69]]
+ ]:terrace?[
+  // Terrace: an E-flat major turnaround. Short syncopated answers alternate
+  // with long high notes, then a backdoor cadence leads into the second half.
+  [39,[55,58,62,65],[67,70,74,72]], [36,[52,58,62,67],[76,74,70,67]],
+  [41,[56,60,63,67],[72,68,67,65]], [34,[50,56,60,67],[62,65,68,72]],
+  [43,[53,58,62,65],[70,74,77,74]], [36,[52,58,61,67],[73,70,67,64]],
+  [32,[51,55,58,60],[63,67,70,72]], [37,[53,59,63,68],[68,71,75,77]],
+  [39,[55,60,62,65],[79,77,74,70]], [38,[53,58,60,65],[77,74,72,70]],
+  [36,[51,55,58,62],[67,70,74,75]], [35,[51,54,58,61],[73,70,66,63]],
+  [34,[50,56,60,65],[65,68,72,74]], [39,[55,58,60,65],[70,67,65,63]],
+  [41,[56,60,63,67],[68,72,75,77]], [34,[50,56,60,67],[74,72,68,65]]
+ ]:[
   [36,[52,55,59,62],[67,71,74,76]], [40,[50,55,59,66],[66,69,71,74]],
   [33,[48,55,59,64],[64,67,71,72]], [31,[47,50,55,62],[62,66,67,71]],
   [29,[48,52,55,57],[64,67,69,72]], [33,[48,52,55,59],[67,71,72,76]],
@@ -963,6 +1086,64 @@ function teaInstruments(){
   for(let bar=0;bar<4;bar++){
    const m=index++%bars.length,[root,chord,accents]=bars[m],base=4*beat*bar
    const hit=(pos,delay=0)=>base+pos*beat+delay
+   const cycle=Math.floor((index-1)/bars.length)%4
+   if(night){
+    const rest=m>=8&&m<=10
+    // Sparse, rolled voicings alternate with one-note echoes in half time.
+    for(let j=0;j<4;j++){
+     const at=[0,.084,.24,.73][j]+(m%4===2?.28:0)
+     mix(note(chord[j],'felt'),hit(at),.104-j*.008,3.54)
+     if(j===2&&m%2===1)mix(note(chord[j],'felt'),hit(2.69),.039,1.4)
+    }
+    mix(note(root,'deep'),hit(.016),.214,3.26)
+    if(m%4===3&&!rest)mix(note(bars[(m+1)%16][0]-1,'deep'),hit(3.34),.094,.54)
+    if(!rest)mix(kick,hit(0),.243)
+    if(m%4===2)mix(kick,hit(2.68),.159)
+    if(!rest&&m!==15)mix(brush,hit(1.64),.095)
+    if(m%2===0)mix(brush,hit(3.36),.041)
+    const shapes=[[[.69,0],[1.34,1],[2,2]],[[1,0],[2.7,1]],[[.35,0],[1,1],[2.35,2]],[[.69,0],[1.66,1]]]
+    const motif=shapes[(m+(cycle===2?2:0))%4]
+    if(!(rest&&m===9)&&!(cycle===3&&m%4===3))for(const [pos,j] of motif){
+     const n=accents[cycle===1&&m%2?2-j:j]
+     const v=.114+rnd()*.021
+     const tone=note(n,'felt')
+     mix(tone,hit(pos,.02+rnd()*.018),v,2.25)
+     mix(tone,hit(pos,.74),v*.18,1.68)
+    }
+    continue
+   }
+   if(terrace){
+    const swing=.615+rnd()*.023
+    const free=m===7||m===15
+    // Offbeat guitar cuts, alternating strum direction and walking pickups.
+    const strums=m%2?[swing,1.96,3+swing]:[0,1+swing,2+swing]
+    for(const [j,pos] of strums.entries()){
+     if(free&&j===2)continue
+     for(let k=0;k<4;k++)mix(note(chord[k],'chop'),hit(pos,(j===1?3-k:k)*.013),
+       (j?.081:.093)-k*.004,j===1?.26:.51)
+    }
+    mix(note(root,'bass'),hit(0,.007),.227,.89)
+    mix(note(root+(m%4===1?12:7),'bass'),hit(2,.013),.166,.76)
+    if(m%2||cycle===1)mix(note(bars[(m+1)%16][0]+(m%4===3?-1:1),'bass'),hit(3+swing),.142,.247)
+    mix(kick,hit(0),.295)
+    if(!free)mix(kick,hit(m%2?2+swing:2),.197)
+    for(const pos of [1,3]){
+     mix(rim,hit(pos,.025),.117)
+     mix(snare,hit(pos,.019),.054)
+    }
+    for(let j=0;j<4;j++){
+     if(j%2===0||!free)mix(hat,hit(j,.011),j%2?.029:.045)
+     if(j%2||cycle===2)mix(hat,hit(j+swing),.024)
+    }
+    const hook=[[swing,1,1+swing,2.99],[0,1+swing,2],[1,1+swing,2,2+swing],[swing,2]]
+    if(!(cycle===3&&m%4===0))for(const [j,pos] of hook[(m+(cycle===1?2:0))%4].entries()){
+     const tone=note(accents[(cycle===2?3-j:j)],'pick')
+     const v=(j===0?.15:.134)+rnd()*.017
+     mix(tone,hit(pos,.011+rnd()*.01),v,.94)
+     mix(tone,hit(pos,.33),v*.135,.51)
+    }
+    continue
+   }
    const quiet=m===8||m===9||m===14
    for(let j=0;j<4;j++){
     mix(note(chord[j],'keys'),hit(0,j*.016),.118-j*.008,2.8)
@@ -986,10 +1167,515 @@ function teaInstruments(){
   }
   return a
  }
- return {phrase,rate,duration,noise:()=>make(7,()=>.19*(rnd()*2-1))}
+ return {phrase,rate,duration}
 }
+
+// Short stereo texture loops. One shared bed and a quieter side channel keep
+// the low end centered and make the sound fold down cleanly on one speaker.
+function teaAmbience(kind='dark',rate=24000){
+ const rain=kind==='rain', sea=kind==='ocean', pink=kind==='balanced'
+ const n=Math.round(28*rate), fade=Math.round(.56*rate), len=n+fade
+ const tau=2*Math.PI, pole=hz=>1-Math.exp(-tau*hz/rate)
+ const bass=pole(58),body=pole(225),wash=pole(855),air=pole(3020)
+ const cut=pole(rain?92:sea?48:34),soft=pole(rain?2670:sea?2010:pink?2290:1430)
+ const rnd=Math.random, wave=Math.sin
+ function layer(side){
+  const out=new Float32Array(len)
+  let b=0,m=0,w=0,a=0,h=0,s=0,y=0,rumble=1,foam=1
+  for(let i=0;i<len;i++){
+   if((i&63)===0){
+    const p=tau*i/n
+    if(sea){
+     // Four uneven arrivals, with the shallow wash trailing the deeper swell.
+     const phase=4*p+.67*wave(p)+.34*wave(3*p)+(side?.35:0)
+     rumble=.8+.28*wave(phase)+.09*wave(7*p)
+     const crest=.5+.5*wave(phase-.85)
+     foam=.2+1.45*crest*crest+.12*wave(9*p)
+    }else if(rain)foam=.94+.09*wave(3*p)+.07*wave(7*p+(side?1:0))
+   }
+   const x=rnd()-.5
+   b+=bass*(x-b);m+=body*(x-m);w+=wash*(x-w);a+=air*(x-a)
+   const color=sea?rumble*(b+.28*m)+foam*(.14*w+.067*a):
+    rain?foam*(.46*m+.33*w+.16*a):pink?b+.51*m+.26*w+.13*a:b
+   h+=cut*(color-h)
+   s+=soft*(color-h-s)
+   y+=soft*(s-y)
+   out[i]=y
+  }
+  if(rain){
+   // Quiet showers of overlapping roof taps, rounded at both ends.
+   for(let i=0;i<len;i+=1+Math.floor(rnd()*rate*.025)){
+    const amp=.065+.45*rnd()**3, soften=pole(850+1650*rnd())
+    const size=Math.round(rate*(.024+.041*rnd()))
+    let p=0,q=0,r=0
+    for(let j=0;j<size&&i+j<len;j++){
+     const t=j/size,u=1-t
+     p+=soften*(rnd()-.5-p)
+     q+=soften*(p-q)
+     r+=body*(q-r)
+     out[i+j]+=amp*10*t*u*u*u*u*(q-r)
+    }
+   }
+  }
+  // Crossfade a tail into the beginning at constant power, preserving a
+  // continuous waveform at the sample where the Web Audio loop wraps.
+  for(let j=0;j<fade;j++){
+   const u=j/(fade-1),theta=Math.PI*.5*u*u*(3-2*u)
+   out[j]=out[n+j]*Math.cos(theta)+out[j]*wave(theta)
+  }
+  return out.subarray(0,n)
+ }
+ const l=layer(false),r=layer(true),spread=sea?.64:rain?.6:pink?.5:.4
+ let sum=0
+ for(let i=0;i<n;i++){
+  const mid=l[i],side=spread*r[i]
+  sum+=mid*mid+side*side
+  l[i]=mid+side;r[i]=mid-side
+ }
+ const gain=.042/Math.sqrt(sum/n)
+ for(let i=0;i<n;i++){l[i]*=gain;r[i]*=gain}
+ return [l,r]
+}
+
+// One 48 × 44 café seat. The same seed keeps its sitter's appearance when they switch tasks.
+function drawMate(ctx,x,y,seed,activity,t=0){
+ const ox=Math.round(x),oy=Math.round(y),empty=activity==='empty',book=activity==='book'
+ const ink='#382038',wood='#99503f',edge='#693344',oak='#cd7142',sun='#ffb65a',gold='#ffda83',cream='#fff0c6'
+ const r=(i,j,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(ox+i,oy+j,w,h)}
+ const v=seed>>>0,frame=Math.floor(t*6)+v%153
+ // Stable, independent palette choices even for consecutive desk numbers.
+ let z=(Math.imul(v+143,2654435761)>>>0)
+ const pick=a=>{z=(Math.imul(z,1664525)+1013904223)>>>0;return a[(z>>>8)%a.length]}
+ const [cloth,shade,trim]=pick([
+  ['#398d92','#345167','#8ddbaa'],['#eb6957','#9f3f4f','#ffac69'],
+  ['#8d72bf','#55457e','#d3afeb'],['#4887cd','#385288','#8ad9ec'],
+  ['#e69439','#a95642','#ffdf73'],['#95af54','#46654e','#ddeb8e'],
+  ['#d96891','#98446c','#ffacc0']])
+ const [skin,warm,blush]=pick([
+  ['#ffe0a4','#e69163','#f28b75'],['#fac387','#c86953','#ef775a'],
+  ['#ca7950','#8e4541','#d34f50'],['#a75d42','#77383c','#cd514d'],
+  ['#ffdcaf','#e59871','#ff907e']])
+ const [hair,dark,glow]=pick([
+  ['#653344','#462339','#ab5251'],['#b14637','#732d3e','#ff9154'],
+  ['#433351','#302239','#735478'],['#ea9c46','#a4503a','#ffdc7f'],
+  ['#663f72','#452752','#b86c91'],['#783b31','#4b2532','#bc6740']])
+ const cut=pick([0,1,2,3,4]),specs=pick([0,0,0,1]),plant=pick([0,1,0])
+ const flip=pick([0,1]),smile=pick([0,1,1])
+ const p=(i,j,w,h,c)=>r(flip?48-i-w:i,j,w,h,c)
+ const tick=frame%24,blink=frame%31===2
+ // A soft stepped shadow, chair legs and the three rails of a bentwood back.
+ r(7,38,34,5,'#682b463b');r(2,39,5,3,'#682b463b');r(41,39,5,3,'#682b463b')
+ p(8,16,23,3,ink);p(7,17,25,3,ink);p(8,17,23,2,oak);p(9,17,18,1,sun)
+ for(const i of [7,14,21,28]){
+  p(i,19,4,i===7||i===28?19:12,ink);p(i+1,19,2,i===7||i===28?18:11,wood);p(i+1,19,1,10,oak)
+ }
+ p(6,30,27,5,ink);p(7,31,25,3,wood);p(8,31,23,1,sun)
+ if(!empty){
+  for(const i of [14,23]){
+   p(i,31,6,9,ink);p(i+1,34,4,4,'#4f4162');p(i+1,36,4,2,cream)
+   p(i,38,8,3,ink);p(i+1,38,5,2,shade);p(i+4,38,3,2,cloth);p(i+1,39,2,1,trim);p(i+1,40,6,1,gold)
+  }
+  // Sleeves, striped pullover and a tiny scarf.
+  p(12,21,17,10,ink);p(10,23,21,8,ink);p(11,24,19,6,shade)
+  p(13,22,15,6,cloth);p(15,25,13,1,trim);p(17,21,10,2,shade);p(18,22,8,1,trim)
+  const bob=book?(tick>=19?1:0):frame%16<4?1:0
+  const a=(i,j,w,h,c)=>p(i,j+bob,w,h,c)
+  // Bun or a high side ponytail behind the headphones.
+  if(cut===1||cut===4){
+   const u=cut===1?4:7,b=cut===1?8:2
+   a(u+2,b,6,8,ink);a(u,b+2,10,4,ink);a(u+1,b+1,8,6,dark)
+   a(u+2,b+1,6,4,hair);a(u+2,b+2,3,1,glow);a(u+6,b+4,3,2,trim)
+   if(cut===1){a(4,13,5,8,ink);a(5,13,3,7,dark);a(5,15,1,4,hair);a(3,19,3,2,ink)}
+  }
+  if(cut===3){a(10,13,22,10,ink);a(11,15,20,7,dark);a(11,19,2,4,hair)}
+  // Curved crown, nape and side locks.
+  a(14,4,13,17,ink);a(11,6,18,14,ink);a(10,8,21,10,ink)
+  a(12,7,17,12,dark);a(11,9,19,8,dark)
+  a(15,5,11,6,hair);a(12,7,16,6,hair);a(11,9,19,3,hair)
+  a(15,6,5,1,glow);a(13,7,3,1,glow);a(21,6,2,1,glow)
+  // Face, nose and cheeks, turned a few pixels toward the desk.
+  a(17,10,13,11,ink);a(19,19,9,3,ink)
+  a(16,11,14,7,warm);a(17,12,12,8,warm);a(19,19,8,2,warm)
+  a(18,12,12,6,skin);a(19,13,10,6,skin);a(20,18,7,2,skin)
+  a(17,17,3,1,blush);a(28,17,2,1,blush)
+  // Asymmetric fringe and hair clips.
+  if(cut===0||cut===3){
+   a(15,9,4,5,dark);a(18,9,5,3,dark);a(21,10,2,3,dark);a(24,9,3,3,dark);a(28,10,2,3,dark)
+   a(16,9,2,4,hair);a(18,9,4,2,hair);a(24,9,2,2,hair)
+   a(15,9,4,1,trim);a(16,8,2,3,gold)
+  }else if(cut===2){
+   for(const [i,j] of [[10,7],[14,5],[18,6],[22,5],[26,7],[28,9],[16,9],[21,8]]){
+    a(i,j+1,5,3,dark);a(i+1,j,3,5,dark);a(i+1,j+1,3,2,hair);a(i+1,j+1,2,1,glow)
+   }
+  }else{
+   a(15,9,9,3,dark);a(16,12,4,1,dark);a(18,9,8,2,hair)
+   a(27,9,3,4,dark);a(27,9,2,2,hair);a(16,10,4,1,glow)
+  }
+  for(const i of [20,26]){
+   if(specs){
+    a(i-2,13,5,1,ink);a(i-2,17,5,1,ink);a(i-2,14,1,3,ink);a(i+2,14,1,3,ink)
+   }
+   if(blink)a(i,16,2,1,ink)
+   else{a(i,14,2,3,ink);a(i,14,1,1,'#fffaf0')}
+  }
+  if(specs){a(22,14,3,1,ink);a(15,13,4,1,ink)}
+  if(smile){a(22,18,1,1,ink);a(23,19,2,1,ink);a(25,18,1,1,ink)}
+  else a(23,18,2,1,ink)
+  // Leather headband, speaker cushions and glint.
+  a(15,3,10,2,ink);a(12,4,4,2,ink);a(10,6,3,3,ink);a(9,8,2,5,ink)
+  a(14,4,10,1,trim);a(12,5,3,1,cloth);a(11,6,1,3,cloth);a(25,4,2,1,ink)
+  a(9,11,6,9,ink);a(8,12,8,7,ink);a(9,12,5,6,shade);a(9,13,4,5,cloth)
+  a(10,12,3,1,trim);a(9,13,1,3,trim);a(11,14,2,2,cream);a(14,13,1,4,dark)
+ }
+ // Top bevel, wood grain, two legs, gilded apron.
+ for(const i of [5,39]){
+  r(i,32,4,10,ink);r(i+1,34,2,7,wood);r(i+1,35,1,5,oak);r(i+1,40,2,1,edge)
+ }
+ r(5,25,38,9,ink);r(3,27,42,6,ink);r(2,29,44,3,ink)
+ r(6,26,36,4,oak);r(4,28,40,3,sun);r(3,29,42,2,sun)
+ r(7,26,27,1,sun);r(4,31,40,1,wood);r(6,32,36,1,edge);r(3,30,42,1,gold)
+ r(6,28,5,1,oak);r(24,29,7,1,oak);r(34,27,6,1,wood)
+ r(7,31,1,1,sun);r(40,31,1,1,sun)
+ if(empty)return
+ const tap=book?+(frame%29===1):+(frame%3===1)
+ p(10,24+tap,7,4,ink);p(11,24+tap,5,3,cloth);p(12,24+tap,3,1,trim)
+ p(14,25+tap,5,3,ink);p(14,25+tap,4,2,skin)
+ p(29,24,4,4,ink);p(29,24,3,3,cloth)
+ if(book){
+  // Bent paper on a cloth binding with a ribbon.
+  p(15,26,18,5,ink);p(16,25,16,5,shade);p(16,24,7,5,ink);p(25,24,7,5,ink)
+  p(16,25,7,4,cream);p(25,25,7,4,cream);p(23,26,2,4,gold)
+  for(const i of [17,26]){p(i,26,5,1,'#ba8059');p(i,28,3,1,'#dbab76')}
+  p(24,29,1,3,'#d74844')
+  if(frame%29<3){p(26,23,2,5,gold);p(25,24,2,5,cream)}
+ }else{
+  p(16,28,19,2,ink);p(17,28,16,1,'#a991a3')
+  p(19,21,15,8,ink);p(20,20,13,2,ink);p(20,21,13,7,'#91647b')
+  p(20,21,12,6,'#e4b7a6');p(21,21,11,1,cream);p(20,22,1,5,'#ffe0ac')
+  p(25,23,1,1,shade);p(27,23,1,1,shade);p(25,24,3,1,cloth);p(26,25,1,1,shade)
+ }
+ // A potted succulent or steaming mug on the far side.
+ p(35,28,7,1,oak)
+ if(plant){
+  p(36,24,6,4,ink);p(37,25,4,2,'#cc5540');p(37,25,1,2,'#ff9751')
+  p(35,23,8,2,ink);p(36,23,6,1,'#ffbb6f')
+  p(37,19,3,4,'#365449');p(38,19,1,3,'#9cca5a');p(35,21,3,2,'#639955')
+  p(40,20,2,3,'#34795c');p(41,20,2,1,'#bcda6a')
+ }else{
+  p(40,24,3,3,ink);p(41,25,1,1,gold);p(35,23,6,5,ink);p(36,24,4,3,cream)
+  p(36,23,4,1,cream);p(36,24,4,1,wood);p(39,25,1,2,'#df9d6a')
+  const steam=Math.floor(frame/4)%4
+  p(37,21-steam,1,2,'#fff6d6bc');p(38,19-steam,1,2,'#fff6d69c')
+ }
+}
+
+// A 60 px reading-room wall. All scenery is painted in the same integer pixel grid as the desks.
+function drawWall(ctx,w){
+ const r=(x,y,a,b,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,a,b)}
+ const mid=w>>1,side=Math.round(w*.213),l=side+4,h=mid-l,R=w-l
+ const ink='#382038',plum='#52263d',edge='#743343',wood='#a84d3e',oak='#d87346',honey='#ffaf5a',gold='#ffdc88',milk='#fff0ba'
+ let seed=4384
+ const rand=n=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return (seed>>>8)%n}
+ const dot=(cx,cy,k,c)=>{
+  for(let dy=-k;dy<=k;dy++){
+   const a=Math.round(Math.sqrt(k*k-dy*dy))
+   r(cx-a,cy+dy,2*a+1,1,c)
+  }
+ }
+ // Chestnut wainscot, recessed panels, low afternoon light.
+ r(0,0,w,60,edge);r(0,46,w,12,wood)
+ for(let i=0;i<w-12;i+=12){
+  r(i,50,1,8,edge);r(i+1,50,1,8,oak);r(i+4,53,1,2,'#b85c40')
+ }
+ r(0,57,w,1,oak);r(0,58,w,2,plum)
+ // The bay, from the far hills to the water below the sill.
+ r(l-4,0,2*h+8,51,ink)
+ for(const [y,height,c] of [[2,5,'#c4709a'],[7,4,'#db7e9b'],[11,5,'#ed8d96'],[16,4,'#ff9a90'],[20,5,'#ffaf89'],[25,5,'#ffc084'],[30,5,'#ffcd90'],[35,3,'#ee8990'],[38,3,'#da758c'],[41,6,'#ab6085']])r(l,y,2*h,height,c)
+ const sx=mid-Math.round(h*.28)
+ dot(sx,22,15,'#ffbf794a');dot(sx,22,11,'#ffce7375');dot(sx,22,8,'#ffe376ac')
+ dot(sx,22,6,'#fff2a7');dot(sx,22,5,'#fffac9')
+ for(const [x,y,a] of [[l+4,17,18],[sx-22,25,11],[mid+2,14,14],[R-23,9,15],[l+14,10,9],[mid+10,20,7]]){
+  r(x,y,a,1,'#ffe39a');r(x+3,y-1,a-5,1,'#ffc689');r(x+6,y-2,Math.min(4,a-5),1,'#ffdd9e')
+  r(x+2,y+1,4,1,'#ffbd87')
+ }
+ for(const [x,y] of [[sx+7,12],[sx+13,9],[sx-11,14]]){
+  r(x,y,2,1,'#984064');r(x+2,y+1,1,1,'#984064');r(x+3,y,2,1,'#984064')
+ }
+ for(let i=0;i<2*h;i++){
+  const shore=1-Math.sin(Math.PI*i/(2*h))
+  const ridge=Math.max(0,Math.round(1+shore*9+1.45*Math.sin(i*.18)+.8*Math.sin(i*.4)))
+  if(ridge)r(l+i,35-ridge,1,ridge,'#c37091')
+  const front=Math.max(0,Math.round(shore*8+1.4*Math.cos(i*.23)))
+  if(front)r(l+i,36-front,1,front,'#92547f')
+  if(front>3)r(l+i,38-front,1,front-2,'#71406c')
+ }
+ for(let i=0;i<h;i++){
+  r(l+rand(2*h-6),36+rand(9),1+rand(6),1,['#feac8f','#f38b88','#ffc988','#aa628c'][i%4])
+ }
+ for(let j=0;j<10;j++){
+  const k=3+rand(4)
+  r(sx-k+rand(4)-2,35+j,2*k,1,j<4?'#ffd482':'#ffb879')
+  r(sx+rand(7)-5,35+j,1+rand(6),1,'#fff1a4')
+ }
+ // Twin bridge towers, sagging main cables, vertical suspenders, sloping deck.
+ const near=mid+Math.round(h*.47),far=mid-1,start=far-18
+ const road=x=>34-Math.round((x-start)*7/(near+17-start))
+ for(const [a,b,u,v,sag] of [[start,far,34,24,2],[far,near,24,12,8],[near,R-1,12,23,5]]){
+  for(let i=a;i<b;i++){
+   const f=(i-a)/(b-a),j=Math.round(u+(v-u)*f+sag*4*f*(1-f))
+   if((i-a)%3===0&&road(i)>j)r(i,j,1,road(i)-j,'#c75860')
+   r(i,j,1,1,'#ac3957')
+  }
+ }
+ for(let i=start;i<R;i++){
+  const j=road(i)
+  r(i,j,1,1,'#ee674d');r(i,j+1,1,1,'#8e3756')
+  if((i-start)%6===0)r(i,j,1,1,gold)
+ }
+ for(const [cx,y,b,thick] of [[far,23,2,1],[near,11,3,2]]){
+  for(const i of [cx-b,cx+b]){
+   r(i,y,thick,38-y,'#963348');r(i,y,1,36-y,thick===1?'#b84154':'#d74943');r(i,y,1,1,honey)
+  }
+  for(let j=y+1;j<35;j+=thick===1?4:6){
+   r(cx-b+1,j,b*2-1,2,'#a03a51');r(cx-b+1,j,b*2-1,1,'#d64e43')
+  }
+  r(cx-b-1,37,2*b+thick+2,2,'#723f66')
+ }
+ // Sunlit window frame and sill.
+ for(const i of [l-3,l+Math.round(h*.28),R-Math.round(h*.27)-2,R]){
+  r(i,2,3,46,plum);r(i,2,1,46,wood);r(i+2,2,1,46,'#d46746')
+ }
+ r(l-3,3,2*h+6,1,wood);r(l-3,4,2*h+6,1,'#6a264177')
+ r(l-4,46,2*h+8,5,ink);r(l-4,46,2*h+8,1,gold);r(l-3,47,2*h+6,1,oak)
+ r(l-3,48,2*h+6,1,wood);r(l-2,51,2*h+4,1,'#81343d')
+ // Bookcases with painted cloth spines, stacked volumes and brass catches.
+ const spines=['#e5944b','#a3454c','#807397','#779279','#b75d52','#c98d62','#55858b','#d4a46a','#9d647b']
+ for(const x of [0,w-side]){
+  r(x,0,side,59,ink);r(x+1,3,side-2,55,wood)
+  for(const i of [x+2,x+side-4]){r(i,4,1,53,oak);r(i+1,5,1,52,edge)}
+  const inside=side-10
+  for(let j=0;j<3;j++){
+   const top=5+14*j,base=top+11
+   r(x+5,top,inside,11,plum);r(x+5,top,inside,2,ink)
+   for(let i=x+6;i<x+side-7;){
+    const left=x+side-6-i
+    if(left>=9&&rand(7)===1){
+     const count=2+rand(2)
+     for(let k=0;k<count;k++){
+      const a=i+rand(2)
+      r(a,base-2-k*2,8,2,spines[rand(9)]);r(a+1,base-1-k*2,6,1,'#edbb87')
+     }
+     i+=10
+    }else{
+     const a=Math.min(left,2+rand(3)),height=6+rand(5)
+     r(i,base-height,a,height,spines[rand(9)]);r(i,base-height,1,height,'#ffd08a3b')
+     if(a>2)r(i,base-height+2,a-1,1,'#ffda8aaf')
+     if(rand(3)===0)r(i,base-2,a,1,edge)
+     i+=a+(rand(4)===0?2:1)
+    }
+   }
+   r(x+3,base,side-6,1,oak);r(x+5,base+1,inside,1,edge);r(x+4,base+2,inside+2,1,ink)
+  }
+  r(x+4,47,side-8,11,edge)
+  for(const i of [x+5,x+(side>>1)+1]){
+   const a=(side>>1)-6
+   r(i,48,a,9,wood);r(i+1,49,a-2,7,edge);r(i+1,50,a-3,6,'#913e39')
+   r(i+2,49,a-4,1,oak)
+  }
+  for(const i of [x+(side>>1)-4,x+(side>>1)+2]){r(i,51,2,2,ink);r(i,51,2,1,honey)}
+ }
+ r(0,0,w,3,plum);r(0,2,w,1,oak)
+ // Trailing ivy, pendant lanterns and reflected lamplight.
+ for(const i of [3,side-8,w-side+4,w-11]){
+  for(let j=0;j<3;j++){
+   const length=4+rand(9),x=i+3*j
+   r(x,0,1,length,'#345048')
+   for(let k=1;k<length;k+=3){
+    const z=x+(k%2?-1:0)
+    r(z,k,2,2,'#487655');r(z,k,2,1,'#91a452')
+   }
+  }
+ }
+ for(const i of [l+7,R-8]){
+  dot(i,16,10,'#ffd46c24');dot(i,16,7,'#ffdc622f')
+  r(i,0,1,12,ink);r(i-1,10,3,3,plum);r(i-3,12,7,2,ink);r(i-5,14,11,3,ink)
+  r(i-2,12,5,3,wood);r(i-3,13,7,2,oak);r(i-4,14,9,1,honey);r(i-4,16,9,1,gold)
+  r(i-2,17,5,1,honey);r(i-1,17,3,2,milk)
+ }
+ // Copper planter by the warm glass.
+ const pot=R-9
+ r(pot-3,40,7,6,ink);r(pot-4,40,9,2,plum);r(pot-3,40,7,1,honey)
+ r(pot-2,42,5,3,wood);r(pot-2,42,2,3,oak);r(pot,33,1,7,'#426043')
+ for(const [i,j] of [[-4,35],[1,33],[1,37],[-5,32],[-2,30]]){
+  r(pot+i,j+1,4,2,'#315450');r(pot+i+1,j,2,4,'#4e825f');r(pot+i,j,2,1,'#c2c863')
+ }
+ // Ginger cat naps on the sill, curled tail under chin.
+ const cat=l+Math.round(h*.28)+5
+ r(cat+1,45,18,1,plum);r(cat+2,40,14,5,plum);r(cat+4,39,8,2,plum)
+ r(cat+3,41,11,4,'#dc653e');r(cat+4,40,8,3,'#f4974a');r(cat+5,40,5,1,honey)
+ for(const i of [5,8])r(cat+i,40,1,2,'#b9473e')
+ r(cat+11,39,7,6,plum);r(cat+11,37,2,3,plum);r(cat+16,37,2,3,plum)
+ r(cat+12,39,5,5,honey);r(cat+11,41,7,3,'#ffae5c')
+ r(cat+11,42,2,1,ink);r(cat+16,42,2,1,ink);r(cat+14,43,1,1,edge)
+ r(cat+3,44,10,1,gold);r(cat+1,43,4,2,'#e8723d');r(cat+12,44,5,1,milk)
+}
+
+// Occupants are anonymous. The server only supplies two totals. Each desk gets
+// a stable appearance and a random rank, so one arrival won't shuffle the room.
+function seatLayout(online,readers,cols){
+ const n=Number.isSafeInteger(online)&&online>0?Math.min(online,100000):0
+ const hash=i=>{
+  i=Math.imul(i^(i>>>16),0x7feb352d)
+  i=Math.imul(i^(i>>>15),0x846ca68b)
+  return (i^(i>>>16))>>>0
+ }
+ const rows=Math.max(1,Math.ceil(n/cols)),seats=new Array(rows*cols).fill('empty')
+ const occupied=[]
+ for(let r=0;r<rows;r++){
+  const order=Array.from({length:cols},(_,j)=>r*cols+j)
+  order.sort((a,b)=>hash(a+31)-hash(b+31))
+  if(!r&&cols===3)order.unshift(...order.splice(order.indexOf(1),1))
+  occupied.push(...order.slice(0,Math.min(cols,n-r*cols)))
+ }
+ occupied.sort((a,b)=>hash(a+1073)-hash(b+1073))
+ const books=Number.isSafeInteger(readers)&&readers>=0&&readers<=online?Math.round(readers*n/online)||0:null
+ occupied.forEach((i,k)=>{seats[i]=(books===null?hash(i+53)%2:k<books)?'book':'laptop'})
+ return {rows,seats}
+}
+
+function drawFloor(ctx,w,row,last){
+ const r=(x,y,width,height,c)=>{ctx.fillStyle=c;ctx.fillRect(x,y,width,height)}
+ let seed=(row+3)*7031
+ const rand=m=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return Math.floor(seed/4294967296*m)}
+ const honey=['#d48259','#cf7958','#da875d','#d2845e','#c97356']
+ const h=48
+ r(0,0,w,h,'#a9584d')
+ for(let y=0;y<h;y+=8){
+  for(let x=-rand(40);x<w;){
+   const size=41+rand(24)
+   r(x,y,size-1,7,honey[rand(honey.length)])
+   r(x,y,size-1,1,'#e99a66')
+   for(let i=0;i<5;i++)r(x+rand(size-13),y+1+rand(5),2+rand(10),1,i%2?'#a355432e':'#ffe08938')
+   r(x+1,y+2,1,1,'#9c52477d');r(x+size-3,y+5,1,1,'#9c52477d')
+   x+=size
+  }
+ }
+ // Amber light from the window falls across successive rows of floorboards.
+ for(let y=0;y<h;y++){
+  const depth=row*h+y,dx=Math.floor(depth*.56),a=Math.max(0,.32-depth*.0022)
+  if(a>0){
+   const span=Math.floor(w*.135)
+   for(let j=-2;j<2;j++)r(w/2+span*j-dx+1,y,span-3,1,'rgba(255,224,131,'+a+')')
+  }
+ }
+ if(row===0){r(0,0,w,5,'#7e37444a');r(0,0,w,2,'#7936486e')}
+ for(let x=0;x<5;x++){r(x,0,1,h,'#58243e23');r(w-x-1,0,1,h,'#58243e23')}
+ // Ferns and terracotta pots frame the open aisles.
+ function fern(x,y,flip){
+  const p=(a,b,c,d,col)=>r(x+(flip?1-a-c:a),y+b,c,d,col)
+  const ink='#4f3040',leaf='#426350',lit='#80a454'
+  p(-7,0,15,2,'#7834466e')
+  p(-4,-7,9,8,ink);p(-3,-5,7,5,'#ab4a3e');p(-2,-4,3,4,'#de7651')
+  p(-5,-8,11,4,ink);p(-4,-7,9,2,'#f8884d');p(-3,-7,5,1,'#ffd375')
+  p(0,-20,1,13,ink)
+  for(const [a,b,f] of [[0,-24,1],[-4,-20,-1],[4,-17,1],[-5,-15,-1],[3,-12,1],[-2,-11,-1]]){
+   p(a-2,b,5,6,ink);p(a-3,b+1,7,4,ink);p(a-2,b+1,5,3,leaf);p(a-1,b+4,3,2,leaf)
+   p(a-1,b,3,2,lit);p(a-f,b,2,1,'#c0c963');p(a-1,b+3,2,1,'#598352')
+  }
+ }
+ if(row%2===0)fern(9,34,false)
+ if(row%2===1||row===0)fern(w-10,29,true)
+ if(last){r(0,46,w,1,'#b15d47');r(0,47,w,1,'#823f42')}
+}
+
+function setupSeats(){
+ const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor')
+ if(!wall?.getContext||!floor)return null
+ const reduce=matchMedia('(prefers-reduced-motion: reduce)')
+ let open=false,count=null,readers=null,layout,cols=0,w=0,clock=0,pending=0
+ const visible=new Map()
+ function paint(row,canvas,t){
+  const ctx=canvas.getContext('2d')
+  ctx.drawImage(canvas.floor,0,0)
+  for(let c=0;c<cols;c++){
+   const i=row*cols+c
+   drawMate(ctx,18+c*52,1,37+i*13,layout.seats[i],t)
+  }
+ }
+ function animate(){
+  const t=performance.now()/1000
+  for(const [i,el] of visible)paint(i,el,t)
+ }
+ function clear(){
+  clearInterval(clock);clock=0
+  for(const el of visible.values())el.remove()
+  visible.clear()
+ }
+ // Only mount the rows near the viewport, even during large live events.
+ function render(){
+  pending=0
+  if(!open||document.hidden){clear();return}
+  const width=zone.clientWidth
+  if(!width)return
+  const next=width>=850?6:width>=690?5:width>=490?4:3
+  if(!layout||cols!==next){
+   clear()
+   if(cols!==next){
+    cols=next;w=cols*52+32
+    wall.width=w;wall.height=60
+    drawWall(wall.getContext('2d'),w)
+   }
+   layout=seatLayout(count,readers,cols)
+  }
+  const step=width*48/w
+  floor.style.height=Math.round(step*layout.rows)+'px'
+  const top=floor.getBoundingClientRect().top
+  const first=Math.max(0,Math.floor(-top/step)-1)
+  const end=Math.min(layout.rows,Math.ceil((innerHeight-top)/step)+1)
+  for(const [i,el] of visible)if(i<first||i>=end){el.remove();visible.delete(i)}
+  for(let i=first;i<end;i++){
+   let el=visible.get(i)
+   if(!el){
+    el=document.createElement('canvas')
+    const bg=el.floor=document.createElement('canvas')
+    bg.width=el.width=w;bg.height=el.height=48
+    drawFloor(bg.getContext('2d'),w,i,i===layout.rows-1)
+    visible.set(i,el)
+    floor.append(el)
+   }
+   el.style.top=Math.round(step*i)+'px'
+   el.style.height=Math.round(step*(i+1))-Math.round(step*i)+'px'
+   paint(i,el,reduce.matches?0:performance.now()/1000)
+  }
+  if(!reduce.matches&&visible.size&&count){
+   if(!clock)clock=setInterval(animate,1000/6)
+  }else{clearInterval(clock);clock=0}
+ }
+ function queue(){if(open&&!pending)pending=requestAnimationFrame(render)}
+ window.addEventListener('scroll',queue,{passive:true})
+ window.addEventListener('resize',queue)
+ if(typeof ResizeObserver==='function')new ResizeObserver(queue).observe(zone)
+ reduce.addEventListener?.('change',queue)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)clear();else queue()})
+ return {
+  setActive(on){
+   open=!!on;zone.hidden=!open
+   if(open)queue();else clear()
+  },
+  setOnline(n,r){
+   if(n===count&&r===readers)return
+   count=n;readers=r;layout=null
+   zone.setAttribute('aria-label',n==null?'Study room · Reconnecting':'Study room · '+n.toLocaleString('en-US')+' online')
+   queue()
+  }
+ }
+}
+
 function setupCafe(){
  const box=$('cafe'),count=$('cafeCount'),btn=$('cafePlay'),status=$('cafeStatus'),slider=$('cafeVolume'),mute=$('cafeMute')
+ const seats=typeof setupSeats==='function'?setupSeats():null
+ const select=$('cafeTrack'),skip=$('cafeNext'),apple=$('cafeApple')
+ const groups={lofi:['sunset','midnight','terrace'],noise:['dark','balanced','rain','ocean']}
  const modes={lofi:$('cafeLofi'),noise:$('cafeNoise')}
  const key='tibo-time.radio.'
  function read(k){try{return localStorage.getItem(key+k)}catch{return null}}
@@ -1006,7 +1692,13 @@ function setupCafe(){
   watch?.(inUse())
  }
  let paused=read('paused')==='true',playing=false,last=30,mode=read('mode')==='noise'?'noise':'lofi'
+ const current={}
+ for(const [name,tracks] of Object.entries(groups)){
+  const prior=read(name)
+  current[name]=tracks.includes(prior)?prior:tracks[0]
+ }
  let ctx,master,bank,channel,filter,sources=[],timer,next=0,generation=0
+ let song,sound,ambience
  function ramp(node,value,sec=.06){
   node.gain.cancelScheduledValues(ctx.currentTime)
   node.gain.setTargetAtTime(value,ctx.currentTime,sec)
@@ -1021,7 +1713,8 @@ function setupCafe(){
  }
  function paint(value,msg){
   playing=value
-  const what=mode==='lofi'?'Lo-fi':'White noise'
+  const what=mode==='lofi'?'Lo-fi':'Sounds'
+  select.value=current[mode]
   toggle.querySelector('span').textContent=what
   toggle.setAttribute('aria-label',(value?'Open player · ':'Play ')+what)
   toggle.toggleAttribute('data-playing',value)
@@ -1031,7 +1724,7 @@ function setupCafe(){
   for(const [m,b] of Object.entries(modes))b.setAttribute('aria-pressed',String(mode===m))
   btn.title=(value?'Pause ':'Play ')+what
   btn.setAttribute('aria-label',btn.title)
-  status.textContent=msg||what+(value?' playing':' paused')
+  status.textContent=msg||(select.selectedOptions?.[0]?.textContent||what)+(value?' playing':' paused')
  }
  function release(){
   clearInterval(timer)
@@ -1048,8 +1741,9 @@ function setupCafe(){
   if(ctx)setTimeout(()=>{if(generation===ticket&&!playing)ctx.suspend().catch(()=>{})},320)
  }
  function add(a,time,loop=false){
-  const b=ctx.createBuffer(1,a.length,bank.rate)
-  b.copyToChannel(a,0)
+  const samples=Array.isArray(a)?a:[a]
+  const b=ctx.createBuffer(samples.length,samples[0].length,loop?24000:bank.rate)
+  samples.forEach((wave,i)=>b.copyToChannel(wave,i))
   const src=ctx.createBufferSource();src.buffer=b;src.loop=loop
   src.connect(channel);sources.push(src)
   src.onended=()=>{src.disconnect();sources=sources.filter(s=>s!==src)}
@@ -1067,14 +1761,17 @@ function setupCafe(){
  }
  function start(){
   if(!active||paused||playing||!ctx||ctx.state!=='running')return
-  if(!bank)bank=teaInstruments()
   release()
   channel=ctx.createGain();channel.gain.value=0
   channel.connect(mode==='lofi'?filter:master)
-  ramp(channel,mode==='lofi'?.94:.64,.11)
-  if(mode==='noise')add(bank.noise(),ctx.currentTime,true)
-  else{
+  if(mode==='noise'){
+   if(sound!==current.noise){ambience=teaAmbience(current.noise,24000);sound=current.noise}
+   ramp(channel,1.18,.11)
+   add(ambience,ctx.currentTime,true)
+  }else{
+   if(song!==current.lofi){bank=teaInstruments(current.lofi);song=current.lofi}
    const a=bank.phrase()
+   ramp(channel,.94,.11)
    next=ctx.currentTime+.04
    add(a,next);next+=bank.duration
    timer=setInterval(fill,4000)
@@ -1114,11 +1811,29 @@ function setupCafe(){
   paused=playing;save('paused',paused)
   if(paused)stop();else play()
  }
- for(const [m,b] of Object.entries(modes))b.onclick=()=>{
-  if(!active)return
-  if(playing&&mode===m)return
-  mode=m;paused=false;save('mode',mode);save('paused',false)
+ function choose(m,track=current[m]){
+  if(!groups[m]?.includes(track)||playing&&mode===m&&current[m]===track)return
+  mode=m;current[mode]=track;paused=false
+  save('mode',mode);save(mode,track);save('paused',false)
   release();paint(false);play()
+ }
+ for(const [m,b] of Object.entries(modes))b.onclick=()=>choose(m)
+ select.onchange=()=>choose(groups.lofi.includes(select.value)?'lofi':'noise',select.value)
+ skip.onclick=()=>{
+  const tracks=groups[mode]
+  choose(mode,tracks[(tracks.indexOf(current[mode])+1)%tracks.length])
+ }
+ const device=window.navigator||{}
+ const platform=device.userAgentData?.platform||device.platform||device.userAgent||''
+ const mac=/Mac/i.test(platform)&&!(device.maxTouchPoints>1)
+ const mobile=/iPhone|iPod|iPad/i.test(platform)||/Mac/i.test(platform)&&device.maxTouchPoints>1
+ apple.hidden=!(mac||mobile)
+ apple.onclick=()=>{
+  const desktop='<p><b>Mac</b> · In System Settings, choose Accessibility → Audio. Turn on Background Sounds and choose a sound.</p>'+
+   (mac?'<p><a href="x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Audio">Open Audio settings ↗</a></p>':'')
+  const phone='<p><b>iPhone and iPad</b> · Open Control Center. Touch and hold Background Sounds, then tap it to play. If it’s missing, add it with Add a Control.</p>'
+  dialog('Apple Background Sounds',(mac?desktop+phone:phone)+
+   '<small>Pause the web player first if you want only the device sound. '+ext('https://support.apple.com/en-us/109346','Apple Support')+'</small>')
  }
  const hint=show=>count.setAttribute('aria-expanded',String(show))
  count.onclick=()=>hint(count.getAttribute('aria-expanded')!=='true')
@@ -1130,10 +1845,11 @@ function setupCafe(){
   btn.focus({preventScroll:true})
  }
  hide.onclick=()=>{hint(false);expand(false);toggle.focus({preventScroll:true})}
- station.onkeydown=e=>{if(e.key==='Escape')hide.onclick()}
+ station.onkeydown=e=>{if(e.key==='Escape'&&e.target!==select)hide.onclick()}
  return {
   watch(fn){watch=fn},inUse,
   setActive(on){
+   seats?.setActive(on)
    box.hidden=!on
    if(on)regular?.draw()
    if(inRoom===!!on)return
@@ -1142,7 +1858,8 @@ function setupCafe(){
    expand(!!on)
    if(on&&!paused&&!playing)play()
   },
-  setOnline(n){
+  setOnline(n,readers){
+   seats?.setOnline(n,readers)
    const known=Number.isSafeInteger(n)&&n>=0
    count.toggleAttribute('data-live',known)
    count.querySelector('span').textContent=known?n.toLocaleString('en-US')+' online':'Offline'
