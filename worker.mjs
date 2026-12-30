@@ -14,7 +14,9 @@ const iso = ms => ms>0 && ms<=Date.now()+60000 ? new Date(ms).toISOString() : nu
 const list = v => Array.isArray(v) ? v : []
 const newest = (a,b) => a.at<b.at ? 1 : a.at>b.at ? -1 : 0
 const validScores = s => [s?.relevance,s?.announced].every(n=>Number.isFinite(n)&&n>=0&&n<=1)
-const input = p => JSON.stringify([p.text,p.parent?.id,p.parent?.author,p.parent?.text,p.root?.id,p.root?.author,p.root?.text])
+// semantic.py removes URLs before inference. Preserve the text for display.
+const scoreText = s => s?.replace(/https?:\/\/\S+/g,' ').replace(/\s+/g,' ').trim()
+const input = p => JSON.stringify([scoreText(p.text),p.parent?.id,p.parent?.author,scoreText(p.parent?.text),p.root?.id,p.root?.author,scoreText(p.root?.text)])
 
 function asPost(p,source) {
   if (!validID(p?.id)) return

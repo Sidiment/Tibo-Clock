@@ -308,7 +308,7 @@ $('sync').onclick=()=>{refresh(true);visitorCount()}
 setInterval(tick,1000);setInterval(freshness,5000)
 // Distribute reads across the seconds following each even-minute cron tick.
 const period=120000
-const pollPhase=12000+Math.floor(Math.random()*18000)
+const pollPhase=28000+Math.floor(Math.random()*16000)
 function poll(){
  setTimeout(()=>{
   if(!document.hidden||alerts.enabled())refresh()
