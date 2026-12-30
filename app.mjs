@@ -335,7 +335,84 @@ function setupBallot(){
   return t?.poll===poll&&names.every(c=>Number.isSafeInteger(t.counts?.[c])&&t.counts[c]>=0)
     &&t.total===names.reduce((n,c)=>n+t.counts[c],0)
  }
+ const progress=$('goalProgress'),goalCount=$('goalCount')
+ const roundOf=t=>t?.round||1
+ const storedVote=t=>{const s=read();return (s.round||1)===roundOf(t)?s.vote:undefined}
+ let linked=false
+ const asked='2026-12-30T00:08:58.273Z'
+ const originPost='https://x.com/thsottiaux/status/2138064766333804799'
+ function goal(){
+  if(!progress||!latest)return
+  const n=roundOf(latest)
+  progress.value=Math.min(1000,latest.total)
+  goalCount.textContent=progress.value.toLocaleString('en-US')+' / 1,000'
+  $('roundNo').textContent='Round '+n.toLocaleString('en-US')
+  $('roundLog').disabled=false
+  if(!linked&&!$('dialog').open&&/^#(rounds|round-\d+|review-round-\d+)$/.test(location.hash)){
+   linked=true
+   const wanted=Number(location.hash.match(/\d+$/)?.[0])||0
+   showRounds(wanted,location.hash.startsWith('#review-round-'))
+  }
+ }
+ function duration(a,b){
+  const m=Math.round((Date.parse(b)-Date.parse(a))/60000)
+  return m<1?'under a minute':(m>=1440?Math.floor(m/1440)+'d ':'')+(m>=60?Math.floor(m%1440/60)+'h ':'')+m%60+'m'
+ }
+ function replyText(r){
+  const parts=names.map((k,i)=>['Reset now','Give me time','Skip this one'][i]+' — '+r.counts[k]+' ('+(r.counts[k]/10).toFixed(1)+'%)')
+  return '“When is a good time?” Our Codex reset poll hit 1,000 votes in round '+r.round+'!\n\n'+parts.join('\n')+'\n\nhttps://sidiment.github.io/Tibo-Clock/#round-'+r.round+'\n— Tibo Time #TiboTime'
+ }
+ function roundCard(r,review){
+  if(!valid({...r,poll})||r.total!==1000||!Number.isSafeInteger(r.round))return ''
+  const breakdown=names.map((k,i)=>'<div class="goalRow"><b>'+['Reset now','Give me time','Skip this one'][i]+'</b><span>'+r.counts[k]+' · '+(r.counts[k]/10).toFixed(1)+'%</span></div>').join('')
+  const start=r.round===1?asked:r.startAt
+  const obs=data.observations.filter(o=>Date.parse(o.at)>=Date.parse(start)).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at))[0]
+  const outcome=obs?'<small>Reset observed · '+stamp(obs.at)+' · '+duration(start,obs.at)+(r.round===1?' after Tibo’s question':' after this round opened')+'</small>':'<small>Waiting for a reset observation.</small>'
+  const message=review?'<h3>Reply for review</h3><div class="words">'+esc(replyText(r))+'</div>'+ext('https://twitter.com/intent/tweet?in_reply_to=2138064766333804799&text='+encodeURIComponent(replyText(r)),'Review reply on X')+'<small>Check the account and the original post before sending. Only reply once.</small>':''
+  return '<h3>Round '+r.round+' · 1,000 votes</h3><small>Closed '+stamp(r.at)+'</small><div class="explain">'+breakdown+'</div>'+outcome+message
+ }
+ function resetCard(o){
+  const first=o.priorAt===asked
+  return '<h3>Reset observed · '+stamp(o.at)+'</h3><div class="explain"><b>'+duration(o.priorAt,o.at)+'</b> '+(first?'after Tibo’s question':'since the previous observed reset')+'<br>'+label(o.total)+' in round '+o.round+' at detection · '+label(o.allVotes)+' overall<br>Reset now '+o.counts.now+' · Give me time '+o.counts.wait+' · Skip this one '+o.counts.skip+'</div><small>Detected '+stamp(o.detectedAt)+' · '+original(o,'Source post')+'</small>'
+ }
+ async function showRounds(wanted=0,review=false){
+  const active=roundOf(latest)
+  const r1=active===1
+  dialog('Rounds & resets','<p>Round '+active+' is open · '+label(latest.total)+' of 1,000.</p><div id="logBody" aria-live="polite">Loading history…</div><small>Reset times come from a sample account. Your limits may update at a different time. Vote counts are recorded when we detect a reset.</small>')
+  const body=$('logBody')
+  const load=async q=>{
+   const r=await fetch(endpoint.href+q,{...opts,signal:AbortSignal.timeout(6500)})
+   if(!r.ok)throw Error()
+   return r.json()
+  }
+  let list=latest.history||[]
+  const [logs,back]=await Promise.allSettled([load('?resets=1'),wanted>0&&wanted<active&&!list.some(r=>r.round===wanted)?load('?before='+(wanted+1)):null])
+  if(back.value?.history)list=back.value.history
+  if(wanted)list=list.filter(r=>r.round===wanted)
+  const records=logs.value?.resets||[]
+  const pending=logs.status==='rejected'?'<small>Reset history is unavailable. Try again later.</small>':records.length?records.map(resetCard).join(''):'<small>No new reset observed since the poll opened.</small>'
+  const more=list.length&&list.at(-1).round>1&&!wanted?'<button id="olderRounds">Older rounds</button>':''
+  body.innerHTML=(list.map(r=>roundCard(r,review)).join('')||'<div class="explain">'+(r1||wanted>=active?'The final tally will appear here when the round reaches 1,000 votes.':'Round history is unavailable. Try again later.')+'</div>')+more+'<h3>Reset history</h3>'+pending
+  function next(){
+   const b=body.querySelector('#olderRounds')
+   if(!b)return
+   b.onclick=async()=>{
+    b.disabled=true
+    try{
+     const older=(await load('?before='+list.at(-1).round)).history
+     if(!older.length){b.remove();return}
+     b.insertAdjacentHTML('beforebegin',older.map(r=>roundCard(r,false)).join(''))
+     list=older
+     if(list.at(-1).round===1)b.remove()
+    }catch{b.textContent='Retry older rounds'}
+    finally{b.disabled=false}
+   }
+  }
+  next()
+ }
+ if($('roundLog'))$('roundLog').onclick=()=>showRounds()
  function draw(){
+  goal()
   total.textContent=saving?'Saving…':!latest?'Poll offline':label(latest.total)
   toggle.textContent=!latest?'Retry':results?(selected?'Change vote':'Vote'):'See results'
   toggle.disabled=saving
@@ -358,7 +435,11 @@ function setupBallot(){
  }
  function accept(t,started=Date.now()){
   if(!saving&&started>=previous&&valid(t)){
-   latest=t;previous=started;selected=read().vote;draw()
+   if(roundOf(t)<roundOf(latest))return
+   const switched=latest&&roundOf(t)>roundOf(latest)
+   latest=t;previous=started;selected=storedVote(t)
+   if(switched||(!selected&&read().vote))results=!!selected
+   draw()
   }
  }
  const opts={cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer'}
@@ -376,20 +457,31 @@ function setupBallot(){
   results=!results;draw()
   if(results&&Date.now()-previous>5000)reload()
  }
- async function cast(vote){
+ async function cast(vote,round){
   const saved=read()
-  if(saved.vote===vote&&!saved.pending){results=true;selected=vote;draw();return}
+  if((saved.round||1)===round&&saved.vote===vote&&!saved.pending){results=true;selected=vote;draw();return}
   let id
   try{
    id=saved.id||crypto.randomUUID()
-   localStorage.setItem(storageKey,JSON.stringify({id,vote:saved.vote,pending:true}))
+   localStorage.setItem(storageKey,JSON.stringify({id,vote:saved.vote,round:saved.round||1,pending:true}))
   }catch{toast('Allow local storage to keep one vote per browser.');return}
   const r=await fetch(endpoint,{...opts,method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({poll,id,vote}),signal:AbortSignal.timeout(9000)})
+   body:JSON.stringify({poll,id,vote,round}),signal:AbortSignal.timeout(9000)})
   const t=await r.json()
-  if(!r.ok||!valid(t))throw Error()
-  latest=t;previous=Date.now();selected=vote;results=true
-  try{localStorage.setItem(storageKey,JSON.stringify({id,vote}))}catch{}
+  if((!r.ok&&r.status!==409)||!valid(t))throw Error()
+  latest=t;previous=Date.now()
+  if(r.status===409){
+   selected=storedVote(t);results=!!selected
+   toast('That round closed. Choose again in round '+roundOf(t)+'.')
+   return
+  }
+  try{localStorage.setItem(storageKey,JSON.stringify({id,vote,round}))}catch{}
+  if(roundOf(t)>round){
+   selected=undefined;results=false
+   toast('You cast vote 1,000! Round '+round+' is saved. A new round is open.')
+   return
+  }
+  selected=vote;results=true
   toast(({now:'Vote saved. Paws on the button!',wait:'Vote saved. One last prompt…',skip:'Vote saved. Enjoy the catnap.'})[vote])
   if(!matchMedia('(prefers-reduced-motion:reduce)').matches&&!paused){
    const motion={now:[0,-9,0,-5,0],wait:[0,-4,0],skip:[0,4,0]}[vote]
@@ -400,14 +492,14 @@ function setupBallot(){
   if(saving||!latest)return
   saving=true;draw()
   try{
-   const vote=()=>cast(b.dataset.choice)
+   const round=roundOf(latest),vote=()=>cast(b.dataset.choice,round)
    if(navigator.locks)await navigator.locks.request(storageKey,vote)
    else await vote()
   }catch{toast('Could not confirm your vote. Try again.')}
   finally{saving=false;draw()}
  }
  window.addEventListener('storage',e=>{if(e.key===storageKey&&read().vote&&!read().pending){results=true;reload()}})
- $('aboutPoll').onclick=()=>dialog('Community poll','<p>What would you do with the red button? This fan poll has no effect on Codex limits or the countdown.</p><p>Pick another answer to switch your vote. Totals update when the feed refreshes.</p><small>One vote per browser. Voting creates a random local ID. The server stores a hash of that ID and your choice. Only totals are public. A different browser or clearing site data can count you again.</small>')
+ $('aboutPoll').onclick=()=>dialog('Community poll','<p>Every 1,000 votes, we publish the final tally here and start a fresh round. You can change your choice until that round closes.</p><p>Round 1 prepares a public reply to '+ext(originPost,'Tibo’s question')+' signed “— Tibo Time #TiboTime”. The site owner sends it from their own X account after review. Voting never posts from your account.</p><p>Poll rounds and Codex resets are separate. We log the time a sample account sees a reset, how long it waited, and the vote count when detected.</p><small>One vote per browser per round. The server stores a hash of a random local ID and your choice. Only totals are public. Other browsers or clearing site data can count you again.</small>')
  return {accept,missing(){if(!latest&&!saving)draw()}}
 }
 

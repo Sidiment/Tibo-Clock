@@ -202,6 +202,7 @@ async function sync(db) {
   flush()
   for (const key of ['feed','health'])
     writes.push(db.prepare('INSERT OR REPLACE INTO tibo_time(k,v) VALUES(?,?)').bind(key,JSON.stringify(result[key])))
+  appendResetLog(db,writes,result.feed)
   await db.batch(writes)
 }
 
@@ -211,12 +212,28 @@ const headers={'Access-Control-Allow-Origin':host,'Access-Control-Allow-Methods'
 const poll='reset-v1'
 const choices=['now','wait','skip']
 const prefix='poll:'+poll+':'
-// All scalar subqueries are exact primary-key lookups. Never scan the ballots.
-const columns=choices.map(c=>"(SELECT v FROM tibo_time WHERE k='"+prefix+c+"') AS n_"+c).join(',')
-const totals='SELECT '+columns
+const firstStart='2026-12-30T01:16:45.000Z'
+const historyPrefix=prefix+'history:'
+const roundKey=n=>historyPrefix+String(n).padStart(16,'0')
+const roundSQL=`COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='${prefix}round'),1)`
+const startedSQL=`COALESCE((SELECT json_extract(v,'$.at') FROM tibo_time
+  WHERE k>='${historyPrefix}' AND k<'${historyPrefix}~' ORDER BY k DESC LIMIT 1),'${firstStart}')`
+// Each lookup is a primary-key seek or a bounded range in newest-first order.
+const counters=choices.map(c=>"COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='"+prefix+c+"'),0) AS n_"+c).join(',')
+const columns=`${counters},${roundSQL} AS generation,${startedSQL} AS started`
+const historySQL=`(SELECT json_group_array(json(v)) FROM (SELECT v FROM tibo_time
+  WHERE k>='${historyPrefix}' AND k<? ORDER BY k DESC LIMIT 10)) AS history`
+const endHistory=historyPrefix+'~'
+const totals='SELECT '+columns+','+historySQL
+const archiveRound=`INSERT INTO tibo_time(k,v)
+  SELECT ?,json_object('round',generation,'total',1000,
+    'counts',json_object('now',n_now,'wait',n_wait,'skip',n_skip),
+    'startAt',started,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  FROM (SELECT ${columns}) WHERE generation=? AND n_now+n_wait+n_skip=1000`
 function aggregate(row) {
-  const counts={now:Number(row.n_now||0),wait:Number(row.n_wait||0),skip:Number(row.n_skip||0)}
-  return {poll,counts,total:counts.now+counts.wait+counts.skip}
+  const counts={now:Number(row.n_now),wait:Number(row.n_wait),skip:Number(row.n_skip)}
+  return {poll,round:Number(row.generation),counts,total:counts.now+counts.wait+counts.skip,
+    roundStartedAt:row.started,history:JSON.parse(row.history||'[]')}
 }
 async function withSchema(db,run) {
   try { return await run() }
@@ -226,29 +243,79 @@ async function withSchema(db,run) {
     return run()
   }
 }
+// Only feed.observations holds sample-account resets. Never log a forecast.
+// Capture votes inside the feed transaction. Detection may trail the reset.
+const resetLogRange = "k >= 'reset-log:' AND k < 'reset-log;'"
+const resetLogSQL = `(SELECT json_group_array(json(v)) FROM (
+  SELECT v FROM tibo_time WHERE ${resetLogRange}
+  ORDER BY json_extract(v,'$.at') DESC,k DESC
+))`
+function appendResetLog(db,writes,feed) {
+  const now=Date.now(), seen=new Set(), resets=[]
+  for (const o of feed.observations || []) {
+    if (!validID(o?.id) || seen.has(o.id) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(o.at)) continue
+    const ms=Date.parse(o.at)
+    if (!(ms>=Date.parse('2026-12-30T01:16:45.000Z') && ms<=now)) continue
+    const at=new Date(ms).toISOString()
+    if (at.slice(0,10)!==o.at.slice(0,10)) continue
+    seen.add(o.id)
+    resets.push({id:o.id,at})
+  }
+  // Oldest first so that a batch with several new observations chains correctly.
+  resets.sort((a,b)=>a.at<b.at?-1:a.at>b.at?1:0)
+  const insert=`INSERT OR IGNORE INTO tibo_time(k,v)
+    SELECT ?,json_object('id',?,'at',?,
+      'detectedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+      'round',generation,'total',n_now+n_wait+n_skip,
+      'counts',json_object('now',n_now,'wait',n_wait,'skip',n_skip),
+      'allVotes',(generation-1)*1000+n_now+n_wait+n_skip,
+      'priorAt',COALESCE((SELECT MAX(json_extract(v,'$.at')) FROM tibo_time
+        WHERE ${resetLogRange} AND json_extract(v,'$.at') < ?),?))
+    FROM (SELECT ${roundSQL} AS generation,${counters})
+    WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=?)`
+  for (let i=Math.max(0,resets.length-3);i<resets.length;i++) {
+    const {id,at}=resets[i], key='reset-log:'+id
+    const anchor=resets[i-1]?.at || '2026-12-30T00:08:58.273Z'
+    writes.push(db.prepare(insert).bind(key,id,at,at,anchor,key))
+  }
+}
+async function getResetLog(db) {
+  const row=await withSchema(db,()=>db.prepare('SELECT '+resetLogSQL+' AS resets').first())
+  return JSON.parse(row.resets)
+}
+
 async function readFeed(db) {
-  // Append only the current aggregate to the stored snapshot, never any ballot.
-  const row=await withSchema(db,()=>db.prepare("SELECT v,"+columns+" FROM tibo_time WHERE k='feed'").first())
+  const row=await withSchema(db,()=>db.prepare("SELECT v,"+columns+","+historySQL+" FROM tibo_time WHERE k='feed'").bind(endHistory).first())
   if (!row?.v) return
   return row.v.slice(0,-1)+',"poll":'+JSON.stringify(aggregate(row))+'}'
 }
-async function cast(db,id,vote) {
-  // A random UUID is a device token, not proof of a unique person. Only store
-  // a poll-specific digest. Neither the raw token nor an address is recorded.
-  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(poll+':'+id.toLowerCase()))
-  const key='ballot:'+poll+':'+btoa(String.fromCharCode(...new Uint8Array(digest)))
-  // D1 executes a batch as one transaction. Every decision sees the original
-  // ballot until statement 3. An identical retry writes zero rows.
+async function cast(db,id,vote,round) {
+  // Keep the deployed round-one ballot keys intact. Hash future ballots
+  // separately so a browser can vote again without linking its rounds.
+  const scope=round===1?poll:poll+':'+round
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope+':'+id.toLowerCase()))
+  const key='ballot:'+scope+':'+btoa(String.fromCharCode(...new Uint8Array(digest)))
+  const completed=roundKey(round)
+  // Every mutation checks the generation within the same D1 transaction.
+  // The first SELECT distinguishes a successful crossing from a stale retry.
   const result=await withSchema(db,()=>db.batch([
-    db.prepare('UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?)')
-      .bind(prefix,key,vote),
-    db.prepare("INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1")
-      .bind(prefix+vote,key,vote),
-    db.prepare('INSERT INTO tibo_time(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v')
-      .bind(key,vote),
-    db.prepare(totals)
+    db.prepare('SELECT '+roundSQL+' AS generation'),
+    db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?)
+      AND ${roundSQL}=?`).bind(prefix,key,vote,round),
+    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${roundSQL}=?
+      AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1`)
+      .bind(prefix+vote,round,key,vote),
+    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${roundSQL}=?
+      ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v`).bind(key,vote,round),
+    db.prepare(archiveRound).bind(completed,round),
+    db.prepare(`DELETE FROM tibo_time WHERE k IN (?,?,?) AND ${roundSQL}=?
+      AND EXISTS (SELECT 1 FROM tibo_time WHERE k=?)`).bind(prefix+'now',prefix+'wait',prefix+'skip',round,completed),
+    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${roundSQL}=?
+      AND EXISTS (SELECT 1 FROM tibo_time WHERE k=?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
+      .bind(prefix+'round',String(round+1),round,completed),
+    db.prepare(totals).bind(endHistory)
   ]))
-  return aggregate(result[3].results[0])
+  return {accepted:Number(result[0].results[0].generation)===round,value:aggregate(result[7].results[0])}
 }
 async function ballot(request) {
   if (!request.body || Number(request.headers.get('Content-Length'))>512) return null
@@ -263,6 +330,7 @@ async function ballot(request) {
   }
   const item=JSON.parse(new TextDecoder().decode(buf.subarray(0,size)))
   if (item?.poll!==poll || !choices.includes(item.vote) || typeof item.id!=='string' ||
+      (item.round!==undefined && (!Number.isSafeInteger(item.round) || item.round<1)) ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)) return null
   return item
 }
@@ -287,9 +355,16 @@ export default {
             return reply(415,'{"error":"Expected JSON"}')
           const item=await ballot(request).catch(()=>null)
           if (!item) return reply(400,'{"error":"Invalid ballot"}')
-          return reply(200,JSON.stringify(await cast(env.DB,item.id,item.vote)))
+          // Legacy clients only know about the first poll.
+          const result=await cast(env.DB,item.id,item.vote,item.round??1)
+          return reply(result.accepted?200:409,JSON.stringify(result.value))
         }
-        const row=await withSchema(env.DB,()=>env.DB.prepare(totals).first())
+        if(new URL(request.url).searchParams.get('resets')==='1')
+          return reply(200,JSON.stringify({resets:await getResetLog(env.DB)}))
+        const before=new URL(request.url).searchParams.get('before')
+        if (before!==null && (!/^[1-9]\d{0,15}$/.test(before) || !Number.isSafeInteger(+before)))
+          return reply(400,'{"error":"Invalid round"}')
+        const row=await withSchema(env.DB,()=>env.DB.prepare(totals).bind(before===null?endHistory:roundKey(+before)).first())
         return reply(200,JSON.stringify(aggregate(row)))
       }
       const key=path==='/health'?'health':'feed'

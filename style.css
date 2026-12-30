@@ -149,3 +149,28 @@ footer{gap:10px}footer span{width:100%}dialog{padding:22px}
 .alert-actions button:disabled{opacity:.6;cursor:progress}
 #detail #alertStatus{font-size:14px;color:#6b4238}
 @media(max-width:730px){#alerts[data-enabled="true"]:after{content:'';position:absolute;right:3px;top:4px;width:7px;height:7px;background:#269c68;border:1px solid #fff;border-radius:50%}}
+
+.goal{display:flex;align-items:center;gap:9px;margin:18px 1px 0;color:#625363;font-size:14px;line-height:1.5}
+.goal svg{stroke:none;width:18px;height:18px}
+.goal b{color:var(--ink)}
+.goalMeter{margin-left:auto;display:flex;gap:11px;align-items:center;font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.goal progress{border:0;appearance:none;height:7px;border-radius:8px;overflow:hidden;background:#ebe1dc;width:clamp(100px,15vw,200px);accent-color:#e4613c}
+.goal progress::-webkit-progress-bar{background:#ebe1dc}
+.goal progress::-webkit-progress-value{background:#e4613c;border-radius:8px}
+.goal progress::-moz-progress-bar{background:#e4613c;border-radius:8px}
+#roundLog,#olderRounds{font-weight:650;color:var(--accent);gap:1px}
+#roundLog svg{stroke:currentColor;width:13px;vertical-align:middle}
+.goalRow{display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums}
+@media(max-width:850px){
+ .goal{display:grid;grid-template-columns:18px 1fr;font-size:13px;gap:6px 8px;align-items:start;margin-top:16px}
+ .goalMeter{grid-column:2;margin:0}
+ .goal progress{flex:1}
+}
+
+#roundLog{display:inline-flex;align-items:center;margin-left:4px}
+#roundLog:hover,#olderRounds:hover,#replyRule a:hover{text-decoration:underline}
+#replyRule{margin:3px 0 0 28px;color:#6b6068;font-size:13px}
+#replyRule a{font-weight:650;color:var(--accent)}
+#replyRule b{font-weight:600;white-space:nowrap}
+#olderRounds{margin:10px 0}
+@media(max-width:850px){#replyRule{font-size:12px;margin:7px 0 0 27px}}
