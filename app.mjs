@@ -1,5 +1,5 @@
-import {forecast} from './forecast.mjs?v=3'
-import {analyze} from './engine.mjs?v=3'
+import {forecast} from './forecast.mjs?v=4'
+import {analyze} from './engine.mjs?v=4'
 import {quick} from './quick.mjs'
 
 const $=id=>document.getElementById(id)
@@ -277,8 +277,45 @@ async function refresh(manual=false){
   }
  }
 }
-$('sync').onclick=()=>refresh(true)
+$('sync').onclick=()=>{refresh(true);visitorCount()}
 setInterval(tick,1000);setInterval(freshness,5000)
 setInterval(()=>{if(!document.hidden)refresh()},120000)
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();if(Date.now()-checked>30000)refresh()}})
 refresh()
+
+// Count first visits on the production site only. This sends a shared site key,
+// never a per-user ID. Polling and the Refresh button only read the count.
+const visitorKey='tibotime_sidiment_visitor_f27d6849'
+const production=location.origin==='https://sidiment.github.io' && location.pathname.startsWith('/Tibo-Clock/')
+async function visitorCount(register=false){
+ if(!production){$('visitors').hidden=true;return}
+ async function request(){
+  let action='get'
+  try{
+   if(register&&!localStorage.getItem(visitorKey)){
+    localStorage.setItem(visitorKey,'pending')
+    action='hit'
+   }
+  }catch{ /* Storage blocked: do not register recurring visits. */ }
+  try{
+   const res=await fetch('https://countapi.mileshilliard.com/api/v1/'+action+'/'+visitorKey,{
+    cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(7000)
+   })
+   if(!res.ok)throw Error('Counter unavailable')
+   const {value}=await res.json()
+   if(!/^\d+$/.test(String(value))||!Number.isSafeInteger(Number(value)))throw Error('Invalid count')
+   if(action==='hit')localStorage.setItem(visitorKey,'counted')
+   $('visitors').textContent=Number(value).toLocaleString('en-US')+(Number(value)===1?' visitor':' visitors')
+  }catch{
+   if(action==='hit')try{localStorage.removeItem(visitorKey)}catch{}
+   $('visitors').textContent='Visitors unavailable'
+  }
+ }
+ if(navigator.locks)await navigator.locks.request(visitorKey,request)
+ else await request()
+}
+$('visitors').onclick=()=>dialog('Visitors','<p>'+esc($('visitors').textContent)+'</p>'+
+ '<p>Estimated unique browsers since Dec 29, 2026. A local flag prevents repeat counts on refresh. Clearing site data or using another device can count you again.</p>'+
+ '<small>The total is public and approximate. A request to '+ext('https://countapi.mileshilliard.com/','Count API')+' sends the site key and normal connection data, without a personal identifier or page referrer.</small>')
+visitorCount(true)
+

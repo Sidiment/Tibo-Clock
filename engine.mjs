@@ -79,21 +79,36 @@ export function analyze(post) {
     if (/\b(cancel(?:led|ed|ling|ing)?|called off|postponed?|delayed|scratch that|nevermind|never mind|won't happen|won't be|no longer|not happening|no reset|false alarm|just kidding|joking|kidding|jk)\b/i.test(own))
       return discussion('Tibo flagged a possible change of plans. Timing is uncertain.')
     if (/\b(banked|bank|manual|redeem|claim|save for later)\b/i.test(s)) {
-      if (/\b(deposited|added|available|granted|credited|can now|sent|gave|giving|landed)\b/i.test(s) && !/\b(not|no|if|might|maybe)\b|\?/i.test(s))
+      if (/\b(deposited|online|added|available|granted|credited|can now|sent|gave|giving|landed)\b/i.test(s) && !/\b(not|no|if|might|maybe)\b|\?/i.test(s))
         return result('reset','banked','Check your account for a reset you can use later.')
       return discussion('The post discusses manual resets and gives no automatic reset time.')
     }
     const claim = own.split(/(?<=[.!?])\s+/).filter(line=>reset.test(line) &&
       !/\?|\b(no|not|never|without|won't|don't|didn't|can't|isn't|haven't|hasn't|aren't|if|unless|wish|hope|maybe|might|could|should we|how about|would|rumou?r|unlikely|cancelled|canceled|delayed|yesterday|last week|last night)\b|["“”]/i.test(line))
     for (const line of claim) {
+      // Anchor relative notices to the tweet ID's timestamp, never to refresh time.
+      const duration = line.match(/\b(?:reset|resets)(?: (?:is|will|land|lands|landing|happen|happening|coming|arrive|arriving|again|drop|dropping|going|out|be|live|everyone|for|all|users))* (in|within) (the next )?(?:(about|around|roughly) )?(\d{1,3}|an?|one|two|three|half an?)?\s*(minutes?|mins?|hours?|hrs?)\b/i)
+      if (duration && !/\b(?:personal|my|your|each|every|normally|usually)\b/i.test(line)) {
+        const [_,pre,next,approx,num,unit] = duration
+        const amount = !num && next ? 1 : ({a:1,an:1,one:1,two:2,three:3,'half an':0.5,'half a':0.5})[num?.toLowerCase()] || Number(num)
+        const ms = amount * (/^h/i.test(unit)?3600000:60000)
+        if (ms>0 && ms<=86400000 && Number.isFinite(Date.parse(post.at))) {
+          const timing = next || /within/i.test(pre) ? 'by' : approx ? 'around' : 'at'
+          return result('reset','forecast',timing==='by'?'Tibo gave a window. The countdown ends at its latest possible time.':'The timer starts from the original post time and uses Tibo’s stated interval.',{timing,target:new Date(Date.parse(post.at)+ms).toISOString()})
+        }
+      }
+      if (/^(?:it'?s |ok(?:ay)?[,. ]+)?time (?:for (?:a |another )?|to )reset[.! ]*$/i.test(line))
+        return result('reset','imminent','Tibo hinted that a reset is imminent without specifying a time.')
       if (/\b(?:(?:i|we)(?:'ll| will| are going to|'re going to) (?:\w+ ){0,3}(?:a |another )?reset|(?:usage |rate )?limits? will (?:be )?reset|reset (?:is |will be )?(?:lands?|landing|coming|scheduled|happening|will land|will happen|will go live|going out|goes live)|(?:^|another |next |a )reset (?:tomorrow|today|tonight|by|at|before|around))\b/i.test(line)) {
         const when = clock(line,post.at)
         return result('reset','forecast',when.target ? 'Tibo announced a reset time. Check your account for delivery.' :
           when.day ? 'Tibo gave a date but no exact time.' : 'Tibo announced a reset without specifying when.',when)
       }
     }
-    if (claim.some(line=>/\b(?:(?:we|i)(?: have|'ve| just| have just) reset|(?:limits?|usage) (?:have |has |were |was |now |just )(?:now |just )?(?:been )?reset|reset (?:has |is |just )?(?:landed|done|completed|live|rolled out|finished|went out))\b/i.test(line)))
+    if (claim.some(line=>/\b(?:(?:we|i)(?: have|'ve| just| have just|'ve just) reset|(?:limits?|usage) (?:have |has |were |was |now |just )(?:now |just )?(?:been )?reset|reset (?:has |is |just )?(?:landed|done|completed|live|rolled out|finished|went out))\b/i.test(line)))
       return result('reset','confirmed','Tibo says the reset landed. Check your usage page.')
+    if (claim.length && topic && hints.announced>=0.85)
+      return discussion('The model flagged a possible reset announcement. No reliable time was found.')
     return discussion('Tibo mentioned a reset without announcing a new one.')
   }
   if (/\b(promo\w*|discount\w*|giveaway|coupon\w*|free (month|trial|credits?)|gift(?:ing|ed)?|\d+[x×] (?:usage|limits?)|double (?:usage|limits?))\b|\d+% off|优惠|促销|赠送/i.test(s))

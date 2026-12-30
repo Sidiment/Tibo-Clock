@@ -71,7 +71,7 @@ header{height:72px}.logo{font-size:24px}#hero{aspect-ratio:2.8;background-positi
 @media(max-width:650px){
 .wrap{width:93%}header{height:68px;gap:11px}.logo{font-size:22px;gap:5px}.mark{width:30px}
 #sync{padding:8px 10px;gap:5px;font-size:13px}#fresh{font-size:11px;gap:5px}
-#hero{aspect-ratio:auto;height:clamp(340px,89vw,455px);background-image:linear-gradient(180deg,#ffbcae 0%,#ffcab2 28%,transparent 56%),url(tibo.webp);background-position:center,95% bottom;background-size:cover,auto 62%;border-radius:16px}
+#hero{aspect-ratio:auto;height:clamp(360px,95vw,475px);background-image:linear-gradient(180deg,#ffbcae 0%,#ffcab2 44%,transparent 57%),url(tibo.webp);background-position:center,95% bottom;background-size:cover,auto 58%;border-radius:16px}
 .copy{align-self:flex-start;padding:6cqw 0 0 6cqw;margin:0;width:100%}
 h1{font-size:18px}.stage{height:19cqw}#timer{width:62cqw;font-size:8cqw}#timer svg{height:11.7cqw}
 #meme{left:64cqw;width:26cqw;bottom:1cqw}
@@ -83,3 +83,7 @@ h1{font-size:18px}.stage{height:19cqw}#timer{width:62cqw;font-size:8cqw}#timer s
 footer{gap:10px}footer span{width:100%}dialog{padding:22px}
 }
 @media(max-width:390px){#tabs button{padding:5px 6px}.toolbar{gap:6px}.toolbar>a{font-size:15px}#fresh span{max-width:73px;line-height:1.15}.logo{font-size:20px}}
+
+#visitors{font-variant-numeric:tabular-nums}
+#visitors:before{content:'';width:6px;height:6px;background:#f67a4d;border-radius:50%}
+@media(max-width:355px){.toolbar{flex-wrap:wrap}#tabs button{padding:5px 10px}.toolbar>a{width:100%;justify-content:flex-start}#credit{font-size:11px}}
