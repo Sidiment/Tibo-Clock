@@ -307,6 +307,49 @@ const cloudFeed='https://tibo-time.2230252278.workers.dev/feed.json'
 // Older room bookmarks now use the same single-screen study room.
 const legacyRoom=['#chalk','#pixel','#type'].includes(location.hash)
 if(legacyRoom)history.replaceState(null,'',location.pathname+location.search+'#tea')
+// Room messages use the existing online-count stream. The panel's history
+// never feeds the floor. Neither the guest ID nor chat goes in a storage event.
+const roomSpeech=(()=>{
+ let layer,seat='',present=false,focused=false,closePanel
+ let channel
+ const visible=()=>present&&!focused&&!document.hidden
+ function receive(voices,now){
+  if(!visible()||!Array.isArray(voices)||!Number.isSafeInteger(now))return
+  layer?.update(voices.slice(0,5),now)
+ }
+ try{
+  if(typeof BroadcastChannel==='function'){
+   channel=new BroadcastChannel('tibo-time:room:speech:v1')
+   channel.onmessage=({data})=>{
+    if(!visible()||!data||!Number.isFinite(data.sent))return
+    const elapsed=Math.max(0,Date.now()-data.sent)
+    if(elapsed<18000)receive(data.voices,data.now+elapsed)
+   }
+  }
+ }catch{}
+ function relay(voices,now){
+  if(!Array.isArray(voices)||!voices.length)return
+  receive(voices,now)
+  try{channel?.postMessage({voices,now,sent:Date.now()})}catch{}
+ }
+ const clear=()=>layer?.clear()
+ document.addEventListener('visibilitychange',clear)
+ window.addEventListener('pagehide',clear)
+ window.addEventListener('offline',clear)
+ return {
+  receive,relay,
+  attach(value){layer=value},
+  onFocus(close){closePanel=close},
+  seat(value){if(value!==seat){if(seat)clear();seat=value}},
+  active(on){if(present!==on){present=on;clear()}},
+  focus(on){focused=on;clear();if(on)closePanel?.()},
+  mute(name,on){layer?.mute(name,on)},
+  // The seat is temporary and independent from any visitor or ballot ID.
+  address(){return present&&seat?{seat}:{}},
+  subscribe(){return !focused&&!document.hidden}
+ }
+})()
+
 const regular=setupRegularClock()
 const focusRoom=setupFocus(regular)
 if(legacyRoom)focusRoom?.show(true)
@@ -830,6 +873,7 @@ function setSitePhase(phase,t){
 // This ID is independent of the visitor counter and the reset ballots.
 // One heartbeat per browser, with server-pushed counts between heartbeats.
 function setupPresence(cafe){
+ const voice=typeof roomSpeech==='undefined'?null:roomSpeech
  const key='tibo.cafe.session.v1',prefix='tibo.cafe.lease.v1:',tab=crypto.randomUUID(),lease=prefix+tab
  let fallback={}
  const get=()=>{try{return JSON.parse(localStorage.getItem(key))||fallback}catch{return fallback}}
@@ -924,11 +968,12 @@ function setupPresence(cafe){
     if(current.owner&&current.owner!==tab&&current.at>=now){link.abort();return}
     const {online,readers}=frame
     show(online,readers)
+    voice?.relay(frame.speech,frame.serverNow)
     save({...ticket,online,readers})
    }
    try{
     const result=await fetch(endpoint,{...post,headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
-     body:JSON.stringify({id}),signal:link.signal})
+     body:JSON.stringify(voice?.subscribe()?{id,voice:true}:{id}),signal:link.signal})
     if(!result.ok)throw Error()
     if(!result.headers?.get('Content-Type')?.includes('application/x-ndjson')){
      accept(await result.json())
@@ -940,9 +985,9 @@ function setupPresence(cafe){
        const part=await reader.read()
        if(part.done)return false
        pending+=decoder.decode(part.value,{stream:true})
-       if(pending.length>8192)throw Error()
        const lines=pending.split('\n')
        pending=lines.pop()
+       if(pending.length>8192||lines.some(line=>line.length>8192))throw Error()
        let found=false
        for(const line of lines)if(line.trim()){accept(JSON.parse(line));found=true}
        if(found)return true
@@ -1608,7 +1653,7 @@ function makeSeating(){
   }
   const seats=new Array(state.capacity).fill('empty')
   const rows=state.capacity/cols
-  if(!n)return {rows,seats,you:-1}
+  if(!n)return {rows,seats,you:-1,order:[]}
   const valid=Number.isSafeInteger(readers)&&readers>=0&&readers<=online
   const total=n===online?readers:Math.round(readers*n/online)
   let count=0
@@ -1627,7 +1672,7 @@ function makeSeating(){
     if(seats[i]===from){seats[i]=to;delta--}
    }
   }
-  return {rows,seats,you:order[0]}
+  return {rows,seats,you:order[0],order:order.slice(0,n)}
  }
 }
 // Session state stays in memory. Store only the two duration preferences.
@@ -1784,6 +1829,7 @@ function setupFocus(clock){
   focused=on
   if(!on&&$('durationDialog').open)$('durationDialog').close()
   body.classList.toggle('focus',on)
+  roomSpeech.focus(on)
   control.setAttribute('aria-pressed',String(on))
   control.querySelector('span').textContent=on?'Exit focus':'Focus mode'
   control.title=on?'Exit focus':'Focus mode'
@@ -1823,6 +1869,115 @@ function setupFocus(clock){
 
 // The floor and the original 48x44 characters occupy three canvases per row.
 // A background crossfade does not move anyone or generate a new seat plan.
+// The server supplies an ephemeral key only while a seat is speaking.
+// Remember the guest's position in our own occupancy order, never their ID.
+function makeSpeechLayer(floor,queue){
+ const live=new Map(),slots=new Map(),seen=new Set(),muted=new Set()
+ let cutoff=-Infinity,timer=0,dirty=false,lastLayout=null,lastWidth=0
+ const quiet=()=>document.hidden||document.body?.classList?.contains?.('focus')
+ function forget(key){
+  live.get(key)?.node?.remove()
+  live.delete(key)
+  dirty=true
+ }
+ function schedule(){
+  clearTimeout(timer)
+  const now=Date.now()
+  let next=Infinity
+  for(const [key,item] of live){
+   if(item.end<=now)forget(key)
+   else next=Math.min(next,item.end)
+  }
+  if(live.size)timer=setTimeout(schedule,Math.max(1,next-now))
+  if(dirty&&live.size)queue()
+ }
+ function clear(){
+  cutoff=Date.now()
+  clearTimeout(timer)
+  for(const key of live.keys())forget(key)
+ }
+ function mute(name,on){
+  if(!on){if(name)muted.delete(name);else muted.clear();return}
+  muted.add(name)
+  for(const [key,m] of live)if(m.name===name)forget(key)
+  schedule()
+ }
+ function update(speech,serverNow){
+  if(quiet()){clear();return}
+  if(!Array.isArray(speech)||!Number.isSafeInteger(serverNow))return
+  const now=Date.now()
+  for(const m of speech){
+   if(!Number.isSafeInteger(m?.id)||m.id<=0||!Number.isSafeInteger(m.at)||
+      typeof m.name!=='string'||!m.name||m.name.length>64||typeof m.text!=='string'||!m.text||m.text.length>360||
+      typeof m.speaker!=='string'||!m.speaker||m.speaker.length>128||typeof m.mine!=='boolean'||seen.has(m.id))continue
+   seen.add(m.id)
+   if(seen.size>128)seen.delete(seen.values().next().value)
+   const age=serverNow-m.at
+   if(age<0||age>=18000||now-age<cutoff||muted.has(m.name))continue
+   const key=m.mine?'':m.speaker
+   if(live.get(key)?.id>=m.id)continue
+   forget(key)
+   live.set(key,{id:m.id,text:m.text,name:m.name,end:now+Math.min(8000,18000-age)})
+  }
+  schedule()
+ }
+ function place(layout,cols,width,w,step){
+  if(!live.size)return
+  if(quiet()){clear();return}
+  if(!dirty&&lastLayout===layout&&width===lastWidth)return
+  dirty=false;lastLayout=layout;lastWidth=width
+  const order=layout.order||[],now=Date.now(),reserved=new Map(),boxes=[]
+  const occupied=i=>i>0&&i<order.length&&order[i]!==layout.you&&layout.seats[order[i]]!=='empty'
+  for(const [key,slot] of slots){
+   if(!occupied(slot.i)||slot.until<=now)slots.delete(key)
+   else reserved.set(slot.i,key)
+  }
+  // Newest speaks first when neighbors would otherwise overlap.
+  for(const [key,m] of [...live].sort((a,b)=>b[1].id-a[1].id)){
+   if(m.end<=now){forget(key);continue}
+   let i=slots.get(key)?.i||0
+   if(key&&!i){
+    // Reuse a remembered slot only when no other occupied desk is free.
+    let spare=0
+    for(i=1;i<order.length;i++){
+     if(!occupied(i))continue
+     if(!reserved.has(i))break
+     if(!spare&&!live.has(reserved.get(i)))spare=i
+    }
+    if(i===order.length&&spare){i=spare;slots.delete(reserved.get(i))}
+   }
+   const seat=key?order[i]:layout.you
+   if(layout.you<0||order[0]!==layout.you||key&&!occupied(i)||layout.seats[seat]==='empty'){
+    m.node?.remove();m.node=null;continue
+   }
+   if(key){slots.set(key,{i,until:m.end+52000});reserved.set(i,key)}
+   let el=m.node
+   if(!el){
+    el=document.createElement('div')
+    el.className='seatSpeech'+(key?'':' ownSpeech')
+    const who=document.createElement('strong'),body=document.createElement('span')
+    who.textContent=m.name;body.textContent=m.text;body.dir='auto'
+    el.title=m.name+' · '+m.text
+    el.append(who,body);floor.append(el);m.node=el
+   }
+   const x=Math.round(width*(42+52*(seat%cols))/w)
+   const y=Math.round((Math.floor(seat/cols)+.05)*step)-(key?9:30)
+   el.hidden=false
+   el.style.maxWidth=Math.min(220,Math.max(132,Math.floor(width*.44)))+'px'
+   const bw=el.offsetWidth,bh=el.offsetHeight
+   const lo=Math.max(6,x-bw+16),hi=Math.min(width-bw-6,x-16)
+   const clamp=t=>Math.round(Math.max(lo,Math.min(hi,t)))
+   const options=[clamp(x-bw/2),...boxes.flatMap(b=>[clamp(b.left-bw-8),clamp(b.right+8)])]
+   const left=options.find(l=>boxes.every(b=>l+bw+6<=b.left||l>=b.right+6||y+10<=b.top||y-bh>=b.bottom+10))
+   if(left==null){el.hidden=true;continue}
+   boxes.push({left,right:left+bw,top:y-bh,bottom:y})
+   el.style.left=left+'px';el.style.top=(y-bh)+'px'
+   el.style.setProperty('--tip',(x-left-2)+'px')
+  }
+ }
+ return {update,clear,place,mute}
+}
+
 function setupSeats(){
  const zone=$('studyZone'),wall=$('studyWall'),floor=$('studyFloor'),flag=$('youTag')
  if(!zone||!wall?.getContext||!floor||!flag)return null
@@ -1830,6 +1985,8 @@ function setupSeats(){
  const reduce=matchMedia('(prefers-reduced-motion: reduce)'),plan=makeSeating()
  let count=null,readers=null,open=false,seed='',ownBook,layout,cols=0,w=0,clock=0,pending=0,revision=0,placedWidth=0,placedRevision=-1
  const visible=new Map()
+ const speech=makeSpeechLayer(floor,queue)
+ roomSpeech.attach(speech)
  function paint(row,el,t){
   const ctx=el.ink.getContext('2d')
   ctx.clearRect(0,0,w,48)
@@ -1878,6 +2035,7 @@ function setupSeats(){
     flag.style.top=Math.round(j*step+step*.05)+'px'
    }
   }
+  speech.place(layout,cols,width,w,step)
   // Overscan by the wall's height so collapse never leaves a gap.
   const top=floor.getBoundingClientRect().top
   const first=Math.max(0,Math.floor(-top/step)-3)
@@ -1934,9 +2092,10 @@ function setupSeats(){
  }
  label()
  return {
-  setActive(on){open=!!on;zone.hidden=!open;if(open)queue();else clear()},
+  setActive(on){open=!!on;roomSpeech.active(open);zone.hidden=!open;if(open)queue();else clear()},
   async setSeat(id){
    if(!id||seed===id)return
+   roomSpeech.seat(id)
    seed=id;ownBook=undefined;layout=null;label();queue()
    // Same visual choice as the service. This never leaves the device.
    try{
@@ -2587,8 +2746,9 @@ function setupResetSync(redraw){
 function syncHelperSource(){return "#!/usr/bin/env node\n// Tibo Time \u2022 optional local Codex reset clock. Node 20+, no dependencies.\n// Run in a private, non-synced folder: node tibo-sync.mjs\n// Uses the signed-in Codex CLI over stdio. No browser credentials, network\n// listener, model turns, or reset redemptions. Codex contacts its own service.\n// https://developers.openai.com/codex/app-server/\nimport {\n  constants as F, closeSync, existsSync, fchmodSync, fstatSync, ftruncateSync,\n  lstatSync, openSync, readSync, writeSync\n} from 'node:fs'\nimport {spawn, spawnSync} from 'node:child_process'\nimport {delimiter, join} from 'node:path'\nimport {createInterface} from 'node:readline'\n\nconst file = 'tibo-reset.json'\nconst format = 'tibo-reset-v1'\nconst windowsOS = process.platform === 'win32'\nconst usage = `Tibo Time \u2022 local reset sync (Node 20+)\n1. Install Codex CLI and sign in with ChatGPT using codex login.\n2. In a private, non-synced folder run: node tibo-sync.mjs\n3. Choose tibo-reset.json in Tibo Time. Leave this terminal running.\nCodex checks your limits every two minutes and on changes. The file contains\nonly reset timestamps, update time and a format marker. No uploads by this helper.\nPress Ctrl+C to stop. Delete tibo-reset.json when you no longer need it.`\nif (process.argv.length > 2 || Number(process.versions.node.split('.')[0]) < 20) {\n  console.log(usage)\n  process.exit(['--help','-h'].includes(process.argv[2]) ? 0 : 1)\n}\n\nfunction cli() {\n  if (!windowsOS) return ['codex']\n  // Avoid cmd.exe, command interpolation, and shell search of the working folder.\n  for (const dir of process.env.PATH.split(delimiter)) {\n    if (!dir) continue\n    const exe = join(dir, 'codex.exe')\n    if (existsSync(exe)) return [exe]\n    const js = join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')\n    if (existsSync(js)) return [process.execPath, js]\n  }\n  throw Error()\n}\n\n// On Windows chmod(0600) does not install an owner-only ACL.\nfunction restrictWindowsFile() {\n  const shell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')\n  const result = spawnSync(shell, ['-NoLogo','-NoProfile','-NonInteractive','-Command',`\n    $ErrorActionPreference = 'Stop'\n    $f = Get-Item -Force -LiteralPath '.\\\\tibo-reset.json'\n    if ($f.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { exit 1 }\n    $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User\n    $acl = Get-Acl -LiteralPath $f.FullName\n    if (-not $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Equals($sid)) { exit 1 }\n    $acl.SetAccessRuleProtection($true, $false)\n    foreach ($r in @($acl.Access)) { $acl.RemoveAccessRuleSpecific($r) }\n    $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))\n    Set-Acl -LiteralPath $f.FullName -AclObject $acl\n  `], {stdio:'ignore', windowsHide:true, timeout:10000})\n  if (result.status !== 0) throw Error()\n}\n\nconst timestamp = n => Number.isSafeInteger(n) && n > 0 && n <= 8640000000000000\nfunction ownSnapshot(text) {\n  const item = JSON.parse(text)\n  const keys = obj => Object.keys(obj).sort().join(',')\n  return keys(item) === 'format,updatedAt,windows' && item.format === format &&\n    timestamp(item.updatedAt) && keys(item.windows) === 'fiveHour,weekly' &&\n    Object.values(item.windows).every(t => t === null || timestamp(t))\n}\nlet fd, previous\nfunction checkedFile() {\n  const disk = lstatSync(file, {bigint:true})\n  const open = fstatSync(fd, {bigint:true})\n  if (!disk.isFile() || disk.dev !== open.dev || disk.ino !== open.ino ||\n      open.nlink !== 1n || open.size > 1024n ||\n      (!windowsOS && open.uid !== BigInt(process.getuid()))) throw Error()\n  const buf = Buffer.alloc(Number(open.size))\n  if (readSync(fd, buf, 0, buf.length, 0) !== buf.length) throw Error()\n  return buf.toString()\n}\nfunction publish(windows) {\n  if (fd === undefined) {\n    const flags = F.O_RDWR | (F.O_NOFOLLOW || 0) | (F.O_NONBLOCK || 0)\n    let created = false\n    try {\n      fd = openSync(file, flags | F.O_CREAT | F.O_EXCL, 0o600)\n      created = true\n    } catch (e) {\n      if (e.code !== 'EEXIST' || !lstatSync(file).isFile()) throw e\n      fd = openSync(file, flags)\n    }\n    previous = checkedFile()\n    if (created ? previous !== '' : !ownSnapshot(previous)) throw Error()\n    if (windowsOS) restrictWindowsFile()\n    else fchmodSync(fd, 0o600)\n  }\n  if (checkedFile() !== previous) throw Error()\n  // Preserve the selected browser file handle. Fixed-width JSON keeps every\n  // subsequent update to one small write, even when a window disappears.\n  const text = JSON.stringify({format, updatedAt:Date.now(), windows}).padEnd(160) + '\\n'\n  if (writeSync(fd, text, 0, 'utf8') !== text.length) throw Error()\n  if (previous.length > text.length) ftruncateSync(fd, text.length)\n  previous = text\n}\n\nfunction limits(result) {\n  const item = result?.rateLimitsByLimitId?.codex ?? result?.rateLimits\n  if (!item || typeof item !== 'object' || (item.limitId && item.limitId !== 'codex') ||\n      !('primary' in item || 'secondary' in item)) return null\n  const windows = {fiveHour:null, weekly:null}\n  for (const w of [item.primary, item.secondary]) {\n    if (!timestamp(w?.resetsAt) || !timestamp(w.resetsAt * 1000)) continue\n    const ms = w.resetsAt * 1000\n    if (ms <= Date.now()) continue\n    if (w.windowDurationMins === 300) windows.fiveHour = ms\n    if (w.windowDurationMins === 10080) windows.weekly = ms\n  }\n  return windows\n}\n\nlet child, interval, timeout, pending = 1, seq = 1, stopped = false, status = ''\nfunction notice(message) {\n  if (message !== status) console.log(message)\n  status = message\n}\nfunction stop(error) {\n  if (stopped) return\n  stopped = true\n  clearInterval(interval)\n  clearTimeout(timeout)\n  if (fd !== undefined) closeSync(fd)\n  if (error) { console.error(error); process.exitCode = 1 }\n  else console.log('Sync stopped. The last local snapshot remains in tibo-reset.json if created.')\n  if (child) {\n    child.stdin.end()\n    setTimeout(() => child.kill(), 2000).unref()\n  }\n}\nconst unavailable = 'Codex unavailable. Check that Codex CLI is installed and signed in, then restart.'\nconst retry = 'Limits unavailable. Check codex login. Retrying in two minutes.'\nfunction send(message) {\n  child.stdin.write(JSON.stringify(message) + '\\n')\n}\nfunction request() {\n  if (stopped || pending) return\n  pending = ++seq\n  send({method:'account/rateLimits/read', id:pending})\n  timeout = setTimeout(() => { pending = 0; notice(retry) }, 30000)\n}\nfunction receive(line) {\n  if (stopped) return\n  let m\n  try { m = JSON.parse(line) } catch { return }\n  if (!m || typeof m !== 'object') return\n  const update = m.method === 'account/rateLimits/updated'\n  if (!update) {\n    if (!pending || m.id !== pending || m.method) return\n    clearTimeout(timeout)\n    pending = 0\n    if (m.id === 1) {\n      if (!m.result || m.error) return stop(unavailable)\n      send({method:'initialized'})\n      request()\n      interval = setInterval(request, 120000)\n      return\n    }\n  } else if (seq === 1) return\n  const windows = limits(update ? m.params : m.result)\n  if (!windows) { if (!update) notice(retry); return }\n  try { publish(windows) }\n  catch { return stop('Cannot safely update tibo-reset.json. Use a private writable folder with no conflicting file, then restart.') }\n  notice(windows.fiveHour || windows.weekly\n    ? 'Sync active. Select tibo-reset.json in Tibo Time. Press Ctrl+C to stop.'\n    : 'Sync active. No upcoming 5-hour or weekly reset is available yet.')\n}\n\nconsole.log(usage)\ntry {\n  const [command, ...args] = cli()\n  child = spawn(command, [...args, 'app-server', '--listen', 'stdio://'], {\n    stdio:['pipe','pipe','ignore'], windowsHide:true\n  })\n  child.on('error', () => stop(unavailable))\n  child.on('exit', () => stop(unavailable))\n  child.stdin.on('error', () => stop(unavailable))\n  child.stdout.on('error', () => stop(unavailable))\n  for (const sig of ['SIGINT','SIGTERM','SIGHUP']) process.once(sig, () => stop())\n  createInterface({input:child.stdout, crlfDelay:Infinity}).on('line', receive)\n  timeout = setTimeout(() => stop(unavailable), 30000)\n  send({method:'initialize', id:1, params:{\n    clientInfo:{name:'tibo_time', title:'Tibo Time', version:'1.0.0'}\n  }})\n} catch { stop(unavailable) }\n"}
 
 // The chat has its own ephemeral identity. No votes, clock data or visitor IDs
-// are attached. A closed room has no subscription, heartbeat or notifications.
+// are attached. Only the panel reads history. The floor uses live messages.
 function setupTeaChat(){
+ const speechBus=typeof roomSpeech==='undefined'?null:roomSpeech
  const panel=$('chat'),bubbles=[$('bubble'),$('focusBubble')]
  if(!panel||!bubbles.every(Boolean))return
  const input=$('note'),list=$('messages'),body=$('chatBody'),send=$('send')
@@ -2607,7 +2767,7 @@ function setupTeaChat(){
   $('hint').classList.toggle('over',!!(invalid||error))
   $('chatStatus').textContent=invalid||error||(sending?'Sending…':failed?'Reconnecting…':
    !token?'Read only in this browser':!connected?'Connecting…':
-   wait?'Send again in '+Math.ceil(wait/1000)+'s':'Public · up to 30 min')
+   wait?'Send again in '+Math.ceil(wait/1000)+'s':'Public in room · up to 30 min')
   if(wait)alarm=setTimeout(state,Math.min(1000,wait+5))
  }
  function draw(force=false){
@@ -2621,7 +2781,7 @@ function setupTeaChat(){
   $('myName').textContent=name?'You · '+name:'Anonymous guest'
   $('emptyChat').hidden=!!rows.length
   $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'Say hi to the room'
-  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':'Messages are public for up to 30 minutes.'
+  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':'Messages appear above your seat and stay in chat for up to 30 minutes.'
   const next=name+'|'+rows.map(m=>m.id).join(',')
   if(!force&&signature===next)return
   const toEnd=force||!list.children.length||body.scrollHeight-body.scrollTop-body.clientHeight<44
@@ -2640,7 +2800,7 @@ function setupTeaChat(){
     const mute=document.createElement('button')
     mute.textContent='Mute';mute.type='button'
     mute.setAttribute('aria-label','Mute '+m.name)
-    mute.onclick=()=>{muted.add(m.name);draw();$('unmuteGuests').focus({preventScroll:true})}
+    mute.onclick=()=>{muted.add(m.name);speechBus?.mute(m.name,true);draw();$('unmuteGuests').focus({preventScroll:true})}
     head.append(mute)
    }
    text.textContent=m.text;text.dir='auto'
@@ -2668,7 +2828,7 @@ function setupTeaChat(){
   const timeout=setTimeout(()=>task.abort(),9000)
   try{
    const options={credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',redirect:'error',signal:task.signal}
-   if(post)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,text:text.trim()})})
+   if(post)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,text:text.trim(),...speechBus?.address()})})
    const res=await fetch(new URL('/chat',cloudFeed),options),data=await res.json()
    if(!post&&reading!==task)return
    if(post&&res.status===429){
@@ -2681,6 +2841,7 @@ function setupTeaChat(){
     (post&&typeof data.name!=='string'))throw Error('Chat unavailable')
    if(post){
     name=data.name
+    if(data.voice?.mine===true) speechBus?.relay([data.voice],data.serverNow)
     if(input.value===text)input.value=''
     ready=Date.now()+4000
    }
@@ -2719,7 +2880,7 @@ function setupTeaChat(){
   fit();draw();state()
   if(!reading&&!sending)sync()
  }
- function toggle(on){
+ function toggle(on,restore=true){
   if(on===!panel.hidden)return
   panel.hidden=!on
   for(const bubble of bubbles){
@@ -2739,15 +2900,16 @@ function setupTeaChat(){
    else $('closeChat').focus({preventScroll:true})
   }else{
    stop()
-   bubbles[document.body.classList.contains('focus')?1:0].focus({preventScroll:true})
+   if(restore)bubbles[document.body.classList.contains('focus')?1:0].focus({preventScroll:true})
   }
  }
+ speechBus?.onFocus(()=>toggle(false,false))
  for(const bubble of bubbles)bubble.onclick=()=>toggle(panel.hidden)
  $('closeChat').onclick=()=>toggle(false)
  panel.onkeydown=e=>{
   if(e.key==='Escape'&&!e.isComposing){e.preventDefault();e.stopPropagation();toggle(false)}
  }
- $('unmuteGuests').onclick=()=>{muted.clear();draw(true);input.focus({preventScroll:true})}
+ $('unmuteGuests').onclick=()=>{muted.clear();speechBus?.mute(null,false);draw(true);input.focus({preventScroll:true})}
  input.oninput=()=>{error='';state()}
  $('post').onsubmit=e=>{
   e.preventDefault()

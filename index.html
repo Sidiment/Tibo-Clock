@@ -5,7 +5,7 @@
 <title>Tibo Time · Codex reset tracker</title>
 <meta name="description" content="When is the next Codex reset? Follow Tibo’s posts and replies on X, with timestamps, context and live reset estimates.">
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" href="tibo.jpg">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=23">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=24">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
@@ -47,7 +47,7 @@
   <div id="emptyChat">
    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 13h20v5c0 5-3 8-8 8h-4c-5 0-8-3-8-8zm20 1h2a4 4 0 0 1 0 8h-3M2 29h24M9 9c2-3-3-3-1-6m7 6c2-3-3-3-1-6m7 6c2-3-3-3-1-6"/></svg>
    <strong id="chatWelcome">Connecting…</strong>
-   <p id="chatDescription">Messages are public for up to 30 minutes.</p>
+   <p id="chatDescription">Messages appear above your seat and stay in chat for up to 30 minutes.</p>
   </div>
   <div id="messages" role="region" aria-live="off" aria-label="Messages"></div>
  </div>
@@ -56,7 +56,7 @@
   <input type="text" id="note" autocomplete="off" placeholder="Write anonymously…" aria-label="Message" aria-describedby="hint" enterkeyhint="send" maxlength="360">
   <button id="send" type="submit" aria-label="Send message" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 8-8 8 8m-8-8v16"/></svg></button>
  </form>
- <div id="hint"><span id="chatStatus">Public · up to 30 min</span><span id="remaining">0/180</span></div>
+ <div id="hint"><span id="chatStatus">Public in room · up to 30 min</span><span id="remaining">0/180</span></div>
 </aside>
 
 <main class="wrap">
@@ -202,5 +202,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=22"></script>
+<script type="module" src="app.mjs?v=23"></script>
 </body></html>

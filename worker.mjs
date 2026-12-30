@@ -840,7 +840,8 @@ export default {
 }
 
 // GET /presence reads the room. POST JSON {id:<browser UUIDv4>} renews a
-// 60-second seat. For both, only {online,readers,windowSeconds:60} is returned.
+// 60-second seat. Counts only unless a POST explicitly sets voice:true.
+// A voice frame also contains serverNow and up to five 18-second bubbles.
 // POST Accept: application/x-ndjson streams this shape at 0,10,20,30 seconds.
 // POST JSON or text/plain {id,leave:true} releases that seat and returns 204.
 // Only a short-lived, independent digest and heartbeat time are stored. The
@@ -852,9 +853,9 @@ const seatTotals=`SELECT COUNT(*) AS online,
  FROM tibo_presence WHERE seen>?`
 // Share a short-lived room total across all open player streams. The count
 // query runs only when the saved sample has aged out.
-async function roomCount(db){
+async function roomCount(db,viewer){
  const now=Date.now()
- const rows=await withSchema(db,()=>db.batch([
+ return withSchema(db,()=>teaChat.sample(db,viewer,[
   db.prepare(`INSERT INTO tibo_time(k,v)
     SELECT 'room:count',(SELECT json_object('at',?,'online',online,'readers',readers) FROM (${seatTotals}))
     WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count'
@@ -863,23 +864,22 @@ async function roomCount(db){
     .bind(now,now-activeWindow,now-4000),
   db.prepare("SELECT json_extract(v,'$.online') AS online,json_extract(v,'$.readers') AS readers FROM tibo_time WHERE k='room:count'")
  ]))
- return rows[1].results[0]
 }
 // Reuse each heartbeat for the next three updates. A disconnected stream never
 // renews the visitor's presence and does not require another client poll.
-function roomStream(db,initial,h){
+function roomStream(db,initial,h,viewer){
  let timer,cancelled=false
  const encoder=new TextEncoder()
  const body=new ReadableStream({
   start(controller){
    let left=4
-   function send({online,readers}){
+   function send(frame){
     if(cancelled)return
-    controller.enqueue(encoder.encode(JSON.stringify({online,readers,windowSeconds:activeWindow/1000})+'\n'))
+    controller.enqueue(encoder.encode(JSON.stringify({...frame,windowSeconds:activeWindow/1000})+'\n'))
     if(--left===0){controller.close();return}
     timer=setTimeout(async()=>{
      if(cancelled)return
-     try{send(await roomCount(db))}
+     try{send(await roomCount(db,viewer))}
      catch{if(!cancelled)controller.close()}
     },10000)
    }
@@ -899,7 +899,7 @@ async function presence(request,db){
  if(!db)return send(503,{error:'Unavailable'})
  const now=Date.now(), since=now-activeWindow
  try{
-  let hash=null
+  let hash=null,viewer=null
   if(post){
    const type=request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
    if(!['application/json','text/plain'].includes(type)||!request.body)return send(400,{error:'Expected browser ID'})
@@ -922,8 +922,9 @@ async function presence(request,db){
     return send(400,{error:'Invalid presence request'})
    if(body.activity!==undefined&&!['book','laptop'].includes(body.activity))
     return send(400,{error:'Invalid activity'})
-   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
-   hash=btoa(String.fromCharCode(...new Uint8Array(digest)))
+   if(body.voice!==undefined&&typeof body.voice!=='boolean')return send(400,{error:'Invalid voice option'})
+   hash=await seatDigest(id)
+   if(body.voice===true)viewer=hash
    if(leave){
     try{await db.prepare('DELETE FROM tibo_presence WHERE id=?').bind(hash).run()}
     catch(e){if(!String(e).includes('no such table'))throw e}
@@ -936,7 +937,7 @@ async function presence(request,db){
     ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?`)
     .bind(hash,now,now-15000))
    statements.push(db.prepare(seatTotals).bind(since))
-   return (await db.batch(statements)).at(-1).results[0]
+   return teaChat.sample(db,viewer,statements)
   }
   let totals
   try{totals=await query()}catch(e){
@@ -944,8 +945,8 @@ async function presence(request,db){
    await db.prepare(presenceTable).run()
    totals=await query()
   }
-  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h)
-  return send(200,{online:totals.online,readers:totals.readers,windowSeconds:activeWindow/1000})
+  if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h,viewer)
+  return send(200,{...totals,windowSeconds:activeWindow/1000})
  }catch{return send(503,{error:'Presence temporarily unavailable'})}
 }
 async function expirePresence(db){
@@ -953,9 +954,14 @@ async function expirePresence(db){
  catch(e){if(!String(e).includes('no such table'))console.warn('Presence cleanup delayed')}
 }
 
+async function seatDigest(id){
+ const raw=new TextEncoder().encode('cafe:'+id.toLowerCase())
+ return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256',raw))))
+}
+
 // Anonymous Tea chat. Each visit gets an independent in-memory UUIDv4.
-// GET /chat?after=<last message id> | POST /chat JSON {token,text}.
-// Successful replies: {messages:[{id,name,text,at}], serverNow, name?}.
+// GET /chat?after=<last message id> | POST /chat JSON {token,text,seat?}.
+// Successful replies: {messages:[{id,name,text,at}], serverNow, name?, voice?}.
 // Times are Unix ms. POST returns the sender's public name. Messages are ordered
 // by ascending ID. The client should expire its view using serverNow as well.
 const teaChat=(()=>{
@@ -975,9 +981,68 @@ const reply=(status,value,more)=>new Response(value==null?null:JSON.stringify(va
 const fail=(status,error)=>reply(status,{error})
 const missing=error=>String(error).includes('no such table: tibo_chat')
 const purge=(db,now)=>db.prepare('DELETE FROM tibo_chat WHERE at<=?').bind(now-ttl)
+// One short-lived pointer per talking seat. Neither the chat log nor ordinary
+// room responses contain any seat key. Leaving a seat removes its pointer.
+const uuid=s=>typeof s==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s)
+const speakingFor=18000
+const voiceTable=`CREATE TABLE IF NOT EXISTS tibo_voice (
+ seat TEXT PRIMARY KEY REFERENCES tibo_presence(id) ON DELETE CASCADE,
+ speaker TEXT NOT NULL, message INTEGER NOT NULL REFERENCES tibo_chat(id) ON DELETE CASCADE, at INTEGER NOT NULL
+)`
+const clearVoices=(db,now)=>db.prepare('DELETE FROM tibo_voice WHERE at<=?').bind(now-speakingFor)
+async function withVoiceTables(db,attempt){
+ try{return await attempt()}catch(e){
+  if(!missing(e)&&!String(e).includes('no such table: tibo_voice'))throw e
+  await db.batch([db.prepare(presenceTable),db.prepare(schema),db.prepare(voiceTable)])
+  return attempt()
+ }
+}
+// The room reads counts and current voices together on the existing heartbeat.
+// Never place viewer-specific fields or chat text into the shared count cache.
+async function sample(db,viewer,queries){
+ if(viewer){
+  const serverNow=Date.now()
+  try{
+   const results=await withVoiceTables(db,()=>db.batch([...queries,
+    db.prepare(`SELECT c.id,c.name,c.text,c.at,v.speaker,v.seat=? AS mine
+     FROM tibo_voice v JOIN tibo_chat c ON c.id=v.message
+     JOIN tibo_presence p ON p.id=v.seat
+     WHERE v.at>? AND p.seen>? ORDER BY c.id DESC LIMIT 5`)
+     .bind(viewer,serverNow-speakingFor,serverNow-activeWindow)
+   ]))
+   const speech=results.at(-1).results.map(m=>({...m,mine:!!m.mine}))
+   return {...results.at(-2).results[0],serverNow,speech}
+  }catch{
+   // A failed D1 batch rolls back the heartbeat too. Retry counts alone.
+   return {...await sample(db,null,queries),serverNow,speech:[]}
+  }
+ }
+ return (await db.batch(queries)).at(-1).results[0]
+}
+async function announce(db,id,message){
+ try{
+  const raw=new TextEncoder().encode('tibo-time:speaker:v1:'+id.toLowerCase())
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',raw))
+  const speaker=btoa(String.fromCharCode(...digest.subarray(0,16))).replaceAll('+','-').replaceAll('/','_').slice(0,22)
+  const seat=await seatDigest(id),now=Date.now()
+  if(!message||message.at<=now-speakingFor)return
+  // A delayed response from a second tab must not replace a newer message.
+  const result=await withVoiceTables(db,()=>db.batch([
+   clearVoices(db,now),
+   db.prepare(`INSERT INTO tibo_voice(seat,speaker,message,at)
+    SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM tibo_presence WHERE id=? AND seen>?)
+    ON CONFLICT(seat) DO UPDATE SET message=excluded.message,at=excluded.at
+    WHERE excluded.message>tibo_voice.message RETURNING message`)
+    .bind(seat,speaker,message.id,message.at,seat,now-activeWindow)
+  ]))
+  if(result[1].results?.length)return {...message,speaker,mine:true}
+ }catch{} // Optional enhancement. Chat is authoritative.
+}
+
 // Call from a periodic scheduled event to sweep during idle periods too.
 async function sweepChat(db){
  try{await purge(db,Date.now()).run()}catch(e){if(!missing(e))console.warn('Chat cleanup delayed')}
+ try{await clearVoices(db,Date.now()).run()}catch(e){if(!String(e).includes('no such table: tibo_voice'))console.warn('Speech cleanup delayed')}
 }
 
 async function identity(token){
@@ -1000,16 +1065,18 @@ async function input(request){
   raw.set(value,size);size+=value.length
  }
  const item=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(raw.subarray(0,size)))
- if(!item||typeof item.token!=='string'||typeof item.text!=='string'||Object.keys(item).length!==2||
-  !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(item.token))return null
+ if(!item||typeof item.text!=='string'||!uuid(item.token)||
+  (item.seat!==undefined&&(!uuid(item.seat)||item.seat.toLowerCase()===item.token.toLowerCase()))||
+  Object.keys(item).some(key=>!['token','text','seat'].includes(key)))return null
  const text=item.text.normalize('NFC')
  // ZWJ can join emoji. Reject control, bidi and other invisible formatting,
  // markup and empty strings. Neither raw markup nor an HTML renderer is needed.
  if([...item.text].length>180||[...text].length>180||
     /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(text.replaceAll('\u200d',''))||
     !/[^\s\p{Cf}\p{M}]/u.test(text)||/<[A-Za-z/!?]/.test(text)||
-    text.toLowerCase().includes(item.token.toLowerCase()))return null
- return {text:text.trim(),token:item.token}
+    text.toLowerCase().includes(item.token.toLowerCase())||
+    (item.seat&&text.toLowerCase().includes(item.seat.toLowerCase())))return null
+ return {text:text.trim(),token:item.token,seat:item.seat}
 }
 
 async function chat(request,db){
@@ -1024,13 +1091,14 @@ async function chat(request,db){
     !/^(0|[1-9]\d{0,15})$/.test(cursor)||!Number.isSafeInteger(+cursor))return fail(400,'Invalid cursor')
  if(!db)return fail(503,'Chat unavailable')
  try{
-  let sender,text
+  let sender,text,seat
   if(post){
    if(request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='application/json')return fail(415,'Expected JSON')
    if(!request.body||Number(request.headers.get('Content-Length'))>3072)return fail(400,'Invalid message')
    const data=await input(request).catch(()=>null)
    if(!data)return fail(400,'Send one line of plain text up to 180 characters.')
    sender=await identity(data.token)
+   seat=data.seat
    text=data.text
   }
   const now=Date.now()
@@ -1066,9 +1134,13 @@ async function chat(request,db){
    const retryAfterMs=rows[1].results[0].ready-now
    if(retryAfterMs>0)return reply(429,{error:'Slow down',retryAfterMs},{'Retry-After':String(Math.ceil(retryAfterMs/1000))})
   }
-  return reply(200,{messages:rows.at(-1).results,serverNow:now,name:sender?.name})
+  const messages=rows.at(-1).results
+  // The accepted message was the final insert in this atomic batch. A failed
+  // bubble must never make a successful send look like an unsent message.
+  const voice=seat?await announce(db,seat,messages.at(-1)):undefined
+  return reply(200,{messages,serverNow:now,name:sender?.name,voice})
  }catch{return fail(503,'Chat unavailable')}
 }
 
-return {fetch:chat,sweep:sweepChat}
+return {fetch:chat,sweep:sweepChat,sample}
 })()

@@ -901,3 +901,31 @@ body:not(.focus) #chat{
 #chat.short #emptyChat{min-height:62px}
 #chat.short #chatBody{padding-block:3px}
 #chat.short .chatAlias{min-height:26px;padding-block:1px}
+
+/* Speech sits directly above its speaker. The YOU tag stays visible below it. */
+#studyFloor .seatSpeech{
+ --bubble:#fffaf0;--outline:#432b3c;
+ position:absolute;z-index:1;width:max-content;padding:5px 9px;
+ background:var(--bubble);color:#302032;border:2px solid var(--outline);border-radius:9px;
+ box-shadow:0 3px 0 #3e203e44,0 5px 10px #32132a1c;
+ overflow-wrap:anywhere;text-align:left;font:500 13px/16px var(--ui);
+}
+#studyFloor .seatSpeech.ownSpeech{--bubble:#fff0b5}
+#studyFloor .seatSpeech strong{
+ display:block;color:#236251;font:700 11px/14px var(--ui);margin-bottom:1px
+}
+#studyFloor .ownSpeech strong{color:#8f401e}
+#studyFloor .seatSpeech span{
+ display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-height:32px
+}
+#studyFloor .seatSpeech:after,#studyFloor .seatSpeech:before{
+ content:'';position:absolute;left:var(--tip);top:100%;margin-left:-8px;
+ width:16px;height:10px;background:var(--outline);
+ clip-path:polygon(0 0,100% 0,100% 4px,75% 4px,75% 7px,62.5% 7px,62.5% 10px,37.5% 10px,37.5% 7px,25% 7px,25% 4px,0 4px)
+}
+#studyFloor .seatSpeech:after{background:var(--bubble);margin-top:-3px}
+body.focus #studyFloor .seatSpeech,#studyFloor .seatSpeech[hidden]{display:none!important}
+@media(prefers-reduced-motion:no-preference){
+ #studyFloor .seatSpeech{animation:teaSay .17s ease-out both}
+ @keyframes teaSay{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+}
