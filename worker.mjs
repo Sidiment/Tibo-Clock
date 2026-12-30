@@ -204,6 +204,7 @@ async function sync(db) {
   for (const key of ['feed','health'])
     writes.push(db.prepare('INSERT OR REPLACE INTO tibo_time(k,v) VALUES(?,?)').bind(key,JSON.stringify(result[key])))
   appendResetLog(db,writes,result.feed)
+  await lifecycle(db,writes,result.feed)
   await db.batch(writes)
 }
 
@@ -212,45 +213,402 @@ const headers={'Access-Control-Allow-Origin':host,'Access-Control-Allow-Methods'
 
 const poll='reset-v1'
 const choices=['now','wait','skip']
-const rollout='rollout-2138086935554113935'
+// BEGIN GENERATED SIGNALS
+const signals=(()=>{
+// Editorial readings of ambiguous posts. Times refer to the target, not delivery.
+const curated = new Map([
+  ['2138086935554113935', ['reset','forecast','Tibo says the reset is rolling out and should reach accounts by 6 PM PST on Dec 29. Individual accounts can update earlier.',{target:'2026-12-30T02:00:00.000Z',timing:'by',rollout:true}]],
+  ['2125299248782778588', ['promo','banked','Business users get a banked reset. The Fast mode offer runs through Dec 31, 2026 for eligible users.']],
+  ['2138064766333804799', ['reset','discussion','After yesterday’s announcement, this could hint at an imminent reset. Tibo gave no exact time.']],
+  ['2138024890246799435', ['other','other','Tibo wants a grocery version of the bookshelf index.']],
+  ['2137980066672112019', ['event','other','Tibo asks what to improve in the new year.']],
+  ['2137718503365054966', ['other','other','Tokenization, retries and tool calls affect the cost of a finished task.']],
+  ['2137716780995125550', ['other','other','Tibo weighs in on how to compare model costs.']],
+  ['2137714741552595054', ['reset','forecast','Tibo promised another reset on Dec 29 Pacific time, with no exact hour.',{day:'2026-12-29'}]],
+  ['2137685978311720999', ['reset','forecast','Tibo announced a reset by 4 PM PT on Dec 28.',{target:'2026-12-29T00:00:00.000Z',timing:'by'}]],
+  ['2137338978378641753', ['reset','discussion','Tibo said he pressed a button at 4 PM and expected a 10–15 minute delay. He didn’t say which button.']],
+  ['2137032230476333092', ['other','other','Holiday GPU demand came up, with no mention of a reset.']],
+  ['2136996318010884315', ['other','other','Tibo joked about a username without announcing a change to limits.']],
+  ['2136995950824673692', ['reset','forecast','Tibo confirmed the Plus delay was over and promised another reset by 4 PM PT the next day.',{target:'2026-12-28T00:00:00.000Z',timing:'by'}]],
+  ['2136713824992731588', ['reset','discussion','Tibo floated a few days of daily resets without setting a schedule.']],
+  ['2136595292728484104', ['reset','forecast','Tibo promised a second holiday reset by 4 PM PT on Dec 26.',{target:'2026-12-27T00:00:00.000Z',timing:'by'}]],
+  ['2136547424890200433', ['reset','forecast','Tibo announced a Christmas reset by 1 PM PT on Dec 25.',{target:'2026-12-25T21:00:00.000Z',timing:'by'}]],
+  ['2135894450614550969', ['other','other','The reset button was an example in a sound generation demo.']],
+  ['2134413765903069224', ['reset','discussion','Tibo said usage was back to 100% but didn’t specify which plans.']],
+  ['2134162240869916889', ['reset','forecast','Tibo promised a reset by 4 PM PT the next day.',{target:'2026-12-20T00:00:00.000Z',timing:'by'}]]
+])
+const LA = 'America/Los_Angeles'
+const format = new Intl.DateTimeFormat('en-CA',{timeZone:LA,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+function local(ms) {
+  const p = Object.fromEntries(format.formatToParts(ms).map(t=>[t.type,t.value]))
+  return p.year+'-'+p.month+'-'+p.day+'T'+p.hour+':'+p.minute
+}
+function clock(s, at) {
+  s = s.replace(/\bpacific(?: standard| daylight)?(?: time)?\b/ig,'PT')
+  const stamp = Date.parse(at)
+  if (!Number.isFinite(stamp)) return {}
+  const today = local(stamp).slice(0,10)
+  const midnight = Date.parse(today+'T00:00Z')
+  const explicit = s.match(/\b(20\d\d-\d\d-\d\d)\b/)
+  const named = s.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?(?:,? (20\d\d))?\b/i)
+  const weekday = s.match(/\b(sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday|urday)\b/i)
+  let day
+  if (explicit) day = explicit[1]
+  else if (named) {
+    const month = 'janfebmaraprmayjunjulaugsepoctnovdec'.indexOf(named[1].toLowerCase()) / 3 + 1
+    const year = named[3] || Number(today.slice(0,4)) + (month < Number(today.slice(5,7)) ? 1:0)
+    day = year+'-'+String(month).padStart(2,'0')+'-'+named[2].padStart(2,'0')
+  } else if (/\btomorrow\b|明天/i.test(s)) day = new Date(midnight+86400000).toISOString().slice(0,10)
+  else if (/\b(today|tonight)\b|今天/i.test(s)) day = today
+  else if (weekday && !/\bnext\b/i.test(s)) {
+    const distance = ('sunmontuewedthufrisat'.indexOf(weekday[1].toLowerCase())/3-new Date(midnight).getUTCDay()+7)%7
+    day = new Date(midnight+distance*86400000).toISOString().slice(0,10)
+  }
+  if (day && (isNaN(Date.parse(day)) || new Date(day).toISOString().slice(0,10)!==day)) return {}
+  const m = s.match(/\b(by|before|at|around|about|roughly|approximately)?\s*\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?\s*(pst|pdt|pt|utc|gmt)\b/i)
+  if (!m || (!m[4] && !m[3]) || (m[4] && (+m[2]>12 || +m[2]===0)) || +m[2]>23) return day ? {day} : {}
+  const hour = m[4] ? +m[2]%12 + (/pm/i.test(m[4])?12:0) : +m[2]
+  const utc = /utc|gmt/i.test(m[5])
+  if (utc && !explicit && !named) return {}
+  const wall = (day || today)+'T'+String(hour).padStart(2,'0')+':'+(m[3] || '00')
+  const time = Date.parse(wall+'Z')
+  const candidates = utc ? [time] : [7,8].map(h=>time+h*3600000).filter(t=>local(t)===wall)
+  if (candidates.length!==1 || (!day && candidates[0]<stamp)) return day ? {day} : {}
+  const timing = /by|before/i.test(m[1]) ? 'by' : /around|about|roughly|approximately/i.test(m[1]) ? 'around' : 'at'
+  return {target:new Date(candidates[0]).toISOString(),timing}
+}
+function result(category,status,reason,extra) {
+  return {category,status,reason,...extra}
+}
+const reset = /\bresets?\b|\bresetting\b|重置/i
+const quota = /\b(usage|limits?|quota|allowance|credits?|codex|chatgpt)\b|额度/i
+function analyze(post) {
+  const fixed = curated.get(String(post.id))
+  if (fixed) return result(...fixed)
+  const own = (post.text || '').replace(/https?:\/\/\S+|@\w+/g,' ').replace(/’/g,"'").replace(/\s+/g,' ').trim()
+  const s = own || post.summary || ''
+  const context = [post.parent?.text,post.root?.text].filter(Boolean).join(' ')
+  const thread = reset.test(context) && !/password|factory reset/i.test(context)
+  const hints = post.scores || {}
+  const topic = hints.relevance >= .82 && (hints.announced >= .65 || quota.test(s) || !!post.isReply)
+  const discussion = reason => result('reset','discussion',reason)
+  const unrelated = /\b(password|factory|device|git|computer|router|browser|clock|timer|account settings|game|button sound)\b/i.test(s) && !quota.test(s)
+  // Short rollout notices can quote an earlier signal without repeating “reset”.
+  const inResetThread = [post.parentId,post.rootId,post.parent?.id,post.root?.id]
+    .some(id=>id && curated.get(String(id))?.[0]==='reset')
+  const resetReply=inResetThread||[post.parent,post.root].some(p=>
+    p?.author?.toLowerCase()==='thsottiaux' && reset.test(p.text) && quota.test(p.text) && !/password|manual|banked|local|factory/i.test(p.text))
+  if(resetReply && /^(?:(?:at|by|around|before) )?\d{1,2}(?::\d\d)?\s*(?:am|pm)?\s*(?:pst|pdt|pt|pacific(?: time)?)(?: it is| works)?[!.]*$/i.test(own)){
+    const when=clock(own,post.at)
+    if(when.target)return result('reset','forecast','Tibo supplied a time in a reset conversation.',when)
+  }
+  if (!unrelated && (resetReply || (reset.test(own) && quota.test(own))) &&
+      /\b(?:will be propagated|will finish rolling out|will have rolled out|will reach everyone)\s+by\b/i.test(own) &&
+      !/\?|^RT\b|["“”]|\b(?:if|not|no|maybe|might|could|hope|unlikely|delayed|cancelled|canceled|banked|manual)\b/i.test(own)) {
+    const when = clock(own,post.at)
+    if (when.timing==='by' && Date.parse(when.target)>Date.parse(post.at))
+      return result('reset','forecast','Tibo gave a rollout deadline. Individual accounts may update earlier.',{...when,rollout:true})
+  }
+  if(!unrelated && /^(?:the )?(?:codex |usage |rate )?(?:limits? |quota )?reset (?:is )?(?:rolling out|going out|underway)(?: now)?[!.]*$/i.test(own))
+    return result('reset','confirmed','Tibo says the reset rollout has begun. Check your own usage.')
+  if (reset.test(s) && !unrelated) {
+    if (!own || /^RT\b/i.test(own)) return discussion('A summary or repost alone can’t confirm a new reset.')
+    if (/\b(cancel(?:led|ed|ling|ing)?|called off|postponed?|delayed|scratch that|nevermind|never mind|won't happen|won't be|no longer|not happening|no reset|false alarm|just kidding|joking|kidding|jk)\b/i.test(own))
+      return discussion('Tibo flagged a possible change of plans. Timing is uncertain.')
+    if (/\b(banked|bank|manual|redeem|claim|save for later)\b/i.test(s)) {
+      if (/\b(deposited|online|added|available|granted|credited|can now|sent|gave|giving|landed)\b/i.test(s) && !/\b(not|no|if|might|maybe)\b|\?/i.test(s))
+        return result('reset','banked','Check your account for a reset you can use later.')
+      return discussion('The post discusses manual resets and gives no automatic reset time.')
+    }
+    const claim = own.split(/(?<=[.!?])\s+/).filter(line=>reset.test(line) &&
+      !/\?|\b(no|not|never|without|won't|don't|didn't|can't|isn't|haven't|hasn't|aren't|if|unless|wish|hope|maybe|might|could|should we|how about|would|rumou?r|unlikely|cancelled|canceled|delayed|yesterday|last week|last night)\b|["“”]/i.test(line))
+    for (const line of claim) {
+      // Anchor relative notices to the tweet ID's timestamp, never to refresh time.
+      const duration = line.match(/\b(?:reset|resets)(?: (?:is|will|land|lands|landing|happen|happening|coming|arrive|arriving|again|drop|dropping|going|out|be|live|everyone|for|all|users))* (in|within) (the next )?(?:(about|around|roughly) )?(\d{1,3}|an?|one|two|three|half an?)?\s*(minutes?|mins?|hours?|hrs?)\b/i)
+      if (duration && !/\b(?:personal|my|your|each|every|normally|usually)\b/i.test(line)) {
+        const [_,pre,next,approx,num,unit] = duration
+        const amount = !num && next ? 1 : ({a:1,an:1,one:1,two:2,three:3,'half an':0.5,'half a':0.5})[num?.toLowerCase()] || Number(num)
+        const ms = amount * (/^h/i.test(unit)?3600000:60000)
+        if (ms>0 && ms<=86400000 && Number.isFinite(Date.parse(post.at))) {
+          const timing = next || /within/i.test(pre) ? 'by' : approx ? 'around' : 'at'
+          return result('reset','forecast',timing==='by'?'Tibo gave a window. The countdown ends at its latest possible time.':'The timer starts from the original post time and uses Tibo’s stated interval.',{timing,target:new Date(Date.parse(post.at)+ms).toISOString()})
+        }
+      }
+      if (/^(?:it'?s |ok(?:ay)?[,. ]+)?time (?:for (?:a |another )?|to )reset[.! ]*$/i.test(line))
+        return result('reset','imminent','Tibo hinted that a reset is imminent without specifying a time.')
+      if (/^(?:(?:the |next )?(?:codex |usage |limits? )?reset(?: is| will be)? (?:at|by|before|around|today|tomorrow|tonight)\b)/i.test(line) ||
+          /\b(?:(?:i|we)(?:'ll| will| are going to|'re going to) (?:\w+ ){0,3}(?:a |another )?reset|(?:usage |rate )?limits? will (?:be )?reset|reset (?:is |will be )?(?:lands?|landing|coming|scheduled|happening|will land|will happen|will go live|going out|goes live)|(?:^|another |next |a )reset (?:tomorrow|today|tonight|by|at|before|around))\b/i.test(line)) {
+        const when = clock(line,post.at)
+        return result('reset','forecast',when.target ? 'Tibo announced a reset time. Check your account for delivery.' :
+          when.day ? 'Tibo gave a date but no exact time.' : 'Tibo announced a reset without specifying when.',when)
+      }
+    }
+    if (claim.some(line=>/\b(?:(?:we|i)(?: have|'ve| just| have just|'ve just) reset|(?:limits?|usage) (?:have |has |were |was |now |just )(?:now |just )?(?:been )?reset|reset (?:has |is |just )?(?:landed|done|completed|live|rolled out|finished|went out))\b/i.test(line)))
+      return result('reset','confirmed','Tibo says the reset landed. Check your usage page.')
+    if (claim.length && topic && hints.announced>=0.85)
+      return discussion('The model flagged a possible reset announcement. No reliable time was found.')
+    return discussion('Tibo mentioned a reset without announcing a new one.')
+  }
+  if (/\b(promo\w*|discount\w*|giveaway|coupon\w*|free (month|trial|credits?)|gift(?:ing|ed)?|\d+[x×] (?:usage|limits?)|double (?:usage|limits?))\b|\d+% off|优惠|促销|赠送/i.test(s))
+    return result('promo','other','See the post for offer details and eligibility.')
+  if (/\b(hackathon|meetup|livestream|webinar|devday|workshop|challenge|contest|join us|register|ama|event)\b|活动|报名/i.test(s))
+    return result('event','other','See the post for event details and how to join.')
+  if (!unrelated && thread) return discussion('The thread mentions a reset. Tibo’s reply gives no schedule.')
+  if (hints.model==='Codex CLI') {
+    if (!unrelated && hints.category==='reset') return discussion('Codex found a possible reset discussion in the conversation.')
+    if (['event','promo'].includes(hints.category)) return result(hints.category,'other','Codex flagged this post. Check the original for details.')
+  }
+  if (!unrelated && topic) return discussion('AI flagged a possible reset discussion. Tibo made no clear commitment.')
+  return result('other','other','No clear reset, offer or event announcement.')
+}
+
+
+
+const minute = 60000
+const day = 1440 * minute
+const pt = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/Los_Angeles', hourCycle:'h23', year:'numeric', month:'2-digit',
+  day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit'
+})
+
+function wall(ms) {
+  const p = Object.fromEntries(pt.formatToParts(ms).map(x => [x.type, x.value]))
+  return { date:p.year+'-'+p.month+'-'+p.day, seconds:+p.hour*3600 + +p.minute*60 + +p.second }
+}
+
+// A nonexistent or repeated local time during a DST transition is ambiguous.
+function instant(date, mins) {
+  const utc = Date.parse(date+'T00:00:00Z') + mins*minute
+  if (!Number.isFinite(utc) || mins >= 1440) return 0
+  const valid = [7,8].map(offset=>utc+offset*3600000).filter(ms=>{
+    const time = wall(ms)
+    return time.date === date && time.seconds === mins*60
+  })
+  return valid.length === 1 ? valid[0] : 0
+}
+
+function cancelled(p) {
+  if (/^(cancelled|canceled|postponed|delayed)$/.test(p.analysis.status)) return true
+  const s = (p.text || '').replace(/’/g,"'").trim()
+  if (/^RT\b|\?|\b(?:not|never|isn't) (?:cancel\w*|delayed|postponed)\b/i.test(s)) return false
+  if (/\b(banked|manual|password|factory|device|router)\b/i.test(s)) return false
+  return /\b(?:no (?:more |new |global )?resets?|(?:won't|will not|can't) (?:be |do |ship |a |another )*reset|resets?[^.!?]{0,50}\b(?:cancelled|canceled|postponed|delayed|called off|won't happen|not happening)|(?:cancell?ed|postponed|delayed|cancelling|canceling|called off) (?:the |today's |tomorrow's |this )*reset)\b|取消重置|重置已取消|重置推迟/i.test(s)
+}
+
+function imminent(p) {
+  if (p.analysis.status === 'imminent') return true
+  if (p.analysis.status !== 'discussion' || p.analysis.category !== 'reset') return false
+  const text = (p.text || '').trim()
+  if (/^RT\b|\?|["“”]|\b(?:banked|manual|if|not|never|might|could|maybe|no|kidding|tomorrow|yesterday)\b/i.test(text)) return false
+  return /\breset (?:is |will be )?(?:imminent|incoming|soon|any ?time now|about to (?:happen|land))\b|\babout to reset\b|即将重置|马上重置/i.test(text)
+}
+
+function hintFor(p, prior) {
+  if (p.id === '2138064766333804799') return true
+  if (p.isReply && ![p.parentId,p.rootId,p.parent?.id,p.root?.id].includes(prior.id)) return false
+  return /^(?:when (?:is|would be) a good time|any ?time now|are you ready for (?:a |the )?reset)[?.! ]*$/i.test((p.text || '').trim())
+}
+
+const none = (reason,post) => ({target:0, mode:'none', reason, post, sample:[]})
+const ascending = (a,b) => a-b
+const newest = (a,b) => Date.parse(b.at)-Date.parse(a.at)
+
+function forecast(feed, now = Date.now()) {
+  const past = item => item && Date.parse(item.at) > 0 && Date.parse(item.at) <= now
+  const posts = (feed?.posts || []).filter(past).sort(newest).map(p =>
+    p.analysis ? p : {...p,analysis:analyze(p)})
+  const seen = new Set(), times = new Set()
+  const observations = (feed?.observations || []).filter(past).sort(newest).filter(o=>{
+    const ms = Date.parse(o.at)
+    if (!o.id || seen.has(o.id) || times.has(ms)) return false
+    seen.add(o.id)
+    times.add(ms)
+    return true
+  })
+  const observed = Date.parse(observations[0]?.at) || 0
+  const post = posts.find(p => ['forecast','confirmed'].includes(p.analysis.status) || cancelled(p) || imminent(p))
+  const announced = Date.parse(post?.at) || 0
+  // A single account receiving the reset does not end a stated rollout window.
+  const rolling = post?.analysis.rollout && now < Date.parse(post.analysis.target)
+  if (post && (announced > observed || rolling)) {
+    const a = post.analysis
+    if (cancelled(post)) return none('Tibo canceled or postponed the reset. Waiting for a new announcement.',post)
+    if (a.status === 'forecast' || imminent(post)) {
+      const target = Date.parse(a.target)
+      if (Number.isFinite(target)) {
+        const mode = ['by','around'].includes(a.timing) ? a.timing : 'at'
+        const reason = {by:'Tibo gave a deadline. The reset may happen earlier.',around:'Tibo gave an approximate time. The reset may happen earlier or later.',at:'Tibo announced this time. Check your usage page to see if your limits have reset.'}[mode]
+        return {target,mode,reason: a.rollout ? a.reason : reason,post,sample:[]}
+      }
+      if (!a.day) {
+        const until = announced + day
+        if (now >= until) return none('More than 24 hours have passed without a reset confirmation.',post)
+        if (/\b(?:next (?:week|month|year)|in \d+ (?:days?|weeks?|months?)|someday)\b/i.test(post.text || ''))
+          return none('Tibo mentioned a future reset without specifying a date.',post)
+        return {target:0,mode:'anytime',until,post,sample:[],
+          reason:'Tibo signaled a reset without naming a time. This alert stays up for 24 hours unless new information arrives.'}
+      }
+      const start = instant(a.day,0)
+      if (!start) return none('The date is unclear. Check the original post.',post)
+      const tomorrow = new Date(Date.parse(a.day+'T00:00:00Z')+day).toISOString().slice(0,10)
+      const until = instant(tomorrow,0)
+      if (now >= until) return none('The announced day has ended in Pacific time. We haven’t seen confirmation of a reset.',post)
+      if (now >= start) {
+        const hint = posts.find(p=>Date.parse(p.at)>announced && Date.parse(p.at)>=start && hintFor(p,post))
+        return {target:0,mode:'anytime',until,post:hint || post,prior:hint ? post : undefined,sample:[],
+          reason:hint ? 'Tibo announced a reset for today, then asked about timing. It could happen anytime. No exact time is confirmed.' :
+            'Tibo announced a reset for today, Pacific time. It could happen anytime.'}
+      }
+      // Freeze the sample at announcement time, even after the estimate passes.
+      const sample = observations.filter(o => Date.parse(o.at) >= announced-60*day).slice(0,8)
+      if (!sample.length) return none('Tibo gave a date only. No reset observations were available in the previous 60 days.',post)
+      const seconds = sample.map(o=>wall(Date.parse(o.at)).seconds).sort(ascending)
+      const rank = Math.ceil(sample.length*0.75)
+      const estimate = instant(a.day,Math.round(seconds[rank-1]/60))
+      if (!estimate) return none('The estimated Pacific time is ambiguous. Waiting for more information.',post)
+      return {target:estimate,mode:'day',until:start,post,sample,
+        reason:'Tibo gave a date only. This estimate uses the 75th percentile of the last '+sample.length+' observed reset times in the prior 60 days, rounded to the nearest minute in Pacific time.'}
+    }
+  }
+  const sample = observations.slice(0,8)
+  if (sample.length < 2) return none('No new time announced. We need at least two observed resets to estimate the next one.')
+  const gaps = sample.slice(1).map((o,i)=>Date.parse(sample[i].at)-Date.parse(o.at)).sort(ascending)
+  const median = (gaps[Math.floor(gaps.length/2)] + gaps[Math.floor((gaps.length-1)/2)]) / 2
+  return {target:Math.max(observed,announced)+median, mode:'history',sample,
+    post:announced > observed ? post : undefined,
+    reason:'No new time announced. This low-confidence estimate adds the median of the last '+gaps.length+' reset intervals to the latest observed or confirmed reset.'}
+}
+
+return {analyze,forecast,cancelled,imminent,instant}
+})()
+// END GENERATED SIGNALS
 const reactions=['got','waiting']
-const reactionPrefix='poll:'+rollout+':'
-const heatPrefix=reactionPrefix+'minute:'
-const heatSQL=`(SELECT json_group_array(json_array(ms,n)) FROM (
-  SELECT CAST(substr(k,${heatPrefix.length+1}) AS INTEGER) AS ms, CAST(v AS INTEGER) AS n
-  FROM tibo_time WHERE k>='${heatPrefix}' AND k<'${heatPrefix}~'
-    AND CAST(v AS INTEGER)>0 ORDER BY k)) AS heat`
 const prefix='poll:'+poll+':'
 const firstStart='2026-12-30T01:16:45.000Z'
 const historyPrefix=prefix+'history:'
 const roundKey=n=>historyPrefix+String(n).padStart(16,'0')
+const lifeKey=prefix+'lifecycle'
+const firstState={phase:'celebrate',phaseUntil:Date.parse('2026-12-30T02:30:00Z'),
+  reactionPoll:'rollout-2138086935554113935',last:Date.parse('2026-12-30T01:37:03.827Z')}
+const lifeSQL=`(SELECT v FROM tibo_time WHERE k='${lifeKey}')`
 const roundSQL=`COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='${prefix}round'),1)`
-// Each lookup is a primary-key seek or a bounded range in newest-first order.
+const archiveKeySQL=`'${historyPrefix}'||printf('%016d',${roundSQL})`
+const startSQL=`COALESCE((SELECT v FROM tibo_time WHERE k='${prefix}opened'),'${firstStart}')`
+const reactionSQL=`('poll:' || json_extract(${lifeSQL},'$.reactionPoll') || ':')`
+const minuteSQL=`(${reactionSQL}||'minute:')`
+const heatSQL=`(SELECT json_group_array(json_array(ms,n)) FROM (
+  SELECT CAST(substr(k,length(${minuteSQL})+1) AS INTEGER) AS ms, CAST(v AS INTEGER) AS n
+  FROM tibo_time WHERE k>=${minuteSQL} AND k<${minuteSQL}||'~'
+    AND CAST(v AS INTEGER)>0 ORDER BY k)) AS heat`
 const counters=choices.map(c=>"COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='"+prefix+c+"'),0) AS n_"+c).join(',')
-const columns=`(SELECT v FROM tibo_time WHERE k='${roundKey(1)}') AS settled,${heatSQL},`+
-  reactions.map(c=>"COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k='"+reactionPrefix+c+"'),0) AS n_"+c).join(',')
+const roundColumns=`${roundSQL} AS generation,${startSQL} AS started,${counters}`
+const columns=`${roundColumns},${lifeSQL} AS life,
+  (SELECT v FROM tibo_time WHERE k=${archiveKeySQL}) AS settled,${heatSQL},`+
+  reactions.map(c=>`COALESCE((SELECT CAST(v AS INTEGER) FROM tibo_time WHERE k=${reactionSQL}||'${c}'),0) AS n_${c}`).join(',')
 const historySQL=`(SELECT json_group_array(json(v)) FROM (SELECT v FROM tibo_time
   WHERE k>='${historyPrefix}' AND k<? ORDER BY k DESC LIMIT 10)) AS history`
 const endHistory=historyPrefix+'~'
 const totals='SELECT '+columns+','+historySQL
-// This one-time close is atomic across isolates. Keep any completed round intact.
-const closedDBs=new WeakSet()
-const closeRound=`INSERT OR IGNORE INTO tibo_time(k,v)
-  SELECT ?,json_object('round',1,'total',n_now+n_wait+n_skip,
-    'counts',json_object('now',n_now,'wait',n_wait,'skip',n_skip),
-    'reason','rollout','startAt',?,'at',strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-  FROM (SELECT ${counters})
-  WHERE ${roundSQL}=1 AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=?)`
+function archiveRound(db,reason,at,guard='1') {
+  return db.prepare(`INSERT OR IGNORE INTO tibo_time(k,v)
+    SELECT ${archiveKeySQL},json_object('round',generation,'total',n_now+n_wait+n_skip,
+      'counts',json_object('now',n_now,'wait',n_wait,'skip',n_skip),
+      'reason',?,'startAt',started,'at',?)
+    FROM (SELECT ${roundColumns}) WHERE ${guard}`).bind(reason,at)
+}
+function advance(db,at,guard='1'){
+  return [
+    db.prepare(`DELETE FROM tibo_time WHERE k IN ('${prefix}now','${prefix}wait','${prefix}skip') AND (${guard})`),
+    db.prepare(`INSERT OR REPLACE INTO tibo_time(k,v) SELECT '${prefix}opened',? WHERE ${guard}`).bind(at),
+    db.prepare(`INSERT OR REPLACE INTO tibo_time(k,v) SELECT '${prefix}round',${roundSQL}+1 WHERE ${guard}`)
+  ]
+}
+// Seed exactly once on the original installation, without replacing its archive or reactions.
+const initialized=new WeakSet()
 async function settle(db) {
-  if (closedDBs.has(db)) return
-  await withSchema(db,()=>db.prepare(closeRound).bind(roundKey(1),firstStart,roundKey(1)).run())
-  closedDBs.add(db)
+  if (initialized.has(db)) return
+  await withSchema(db,()=>db.batch([
+    archiveRound(db,'rollout',new Date().toISOString(),`${roundSQL}=1 AND ${lifeSQL} IS NULL`),
+    db.prepare('INSERT OR IGNORE INTO tibo_time(k,v) VALUES(?,?)').bind(lifeKey,JSON.stringify(firstState))
+  ]))
+  initialized.add(db)
+}
+function currentPhase(state,now=Date.now()) {
+  return state.phaseUntil && now>=state.phaseUntil?'coffee':state.phase
 }
 function aggregate(row) {
-  const r=JSON.parse(row.settled)
-  return {poll,round:r.round,counts:r.counts,total:r.total,roundStartedAt:r.startAt,
-    history:JSON.parse(row.history||'[]'),closed:true,heat:JSON.parse(row.heat||'[]'),
+  const state=JSON.parse(row.life)
+  const phase=currentPhase(state)
+  const r=row.settled?JSON.parse(row.settled):null
+  const counts=r?.counts||{now:+row.n_now,wait:+row.n_wait,skip:+row.n_skip}
+  return {poll,round:+row.generation,counts,total:counts.now+counts.wait+counts.skip,
+    roundStartedAt:r?.startAt||row.started,history:JSON.parse(row.history||'[]'),
+    closed:phase!=='vote',phase,phaseUntil:phase==='coffee'?0:state.phaseUntil,
+    reactionPoll:state.reactionPoll,heat:JSON.parse(row.heat||'[]'),
     reactions:{got:Number(row.n_got),waiting:Number(row.n_waiting)}}
+}
+// Only chronological, actionable signals change state. History estimates never do.
+async function lifecycle(db,writes,feed) {
+  const state=JSON.parse(await read(db,lifeKey))
+  const now=Date.now(), isoNow=new Date(now).toISOString()
+  const previous=JSON.stringify(state)
+  const events=[]
+  for (const p of list(feed.posts)) {
+    const time=Date.parse(p.at)
+    if (!(time>state.last && time<=now)) continue
+    const post={...p,analysis:signals.analyze(p)}
+    const a=post.analysis
+    if(a.category!=='reset') continue
+    if(signals.cancelled(post))events.push({time,kind:'cancel'})
+    else if(a.rollout||a.status==='confirmed'){
+      events.push({time,kind:'land',id:p.id,target:a.rollout?Date.parse(a.target):0})
+    }else if(a.status==='forecast'||signals.imminent(post)){
+      const pred=signals.forecast({posts:[post],observations:[]},time)
+      let until=pred.target||pred.until
+      if(a.day){
+        const next=new Date(Date.parse(a.day+'T00:00:00Z')+86400000).toISOString().slice(0,10)
+        until=signals.instant(next,0)
+      }
+      if(until>time)events.push({time,kind:'vote',until})
+    }
+  }
+  for(const o of list(feed.observations)){
+    const time=Date.parse(o.at)
+    if(time>state.last && time<=now && validID(o.id))events.push({time,kind:'land',id:o.id})
+  }
+  let open=false,close=''
+  const archive=reason=>{
+    if(!open&&!close)close=reason
+    open=false
+  }
+  const expire=t=>{
+    if(state.phase==='coffee'||currentPhase(state,t)!=='coffee')return
+    if(state.phase==='vote')archive('expired')
+    state.phase='coffee'
+    state.phaseUntil=0
+  }
+  for(const e of events.sort((a,b)=>a.time-b.time)){
+    expire(e.time)
+    state.last=e.time
+    if(e.kind==='vote'){
+      if(state.phase!=='vote')open=true
+      Object.assign(state,{phase:'vote',phaseUntil:e.until,reactionPoll:''})
+    }else if(e.kind==='cancel'){
+      if(state.phase==='vote')archive('cancelled')
+      state.phase='coffee'
+      state.phaseUntil=0
+    }else{
+      if(state.phase==='vote')archive('rollout')
+      if(state.phase!=='celebrate')state.reactionPoll='rollout-'+e.id
+      const latest=Math.max(e.time,e.target||0)+1800000
+      state.phaseUntil=state.phase==='celebrate'?Math.max(state.phaseUntil,latest):latest
+      state.phase='celebrate'
+    }
+  }
+  expire(now)
+  if(close)writes.push(archiveRound(db,close,isoNow))
+  if(open)writes.push(...advance(db,isoNow))
+  if(JSON.stringify(state)!==previous)writes.push(db.prepare('UPDATE tibo_time SET v=? WHERE k=?').bind(JSON.stringify(state),lifeKey))
 }
 async function withSchema(db,run) {
   try { return await run() }
@@ -285,7 +643,8 @@ function appendResetLog(db,writes,feed) {
       'detectedAt',strftime('%Y-%m-%dT%H:%M:%fZ','now'),
       'round',generation,'total',n_now+n_wait+n_skip,
       'counts',json_object('now',n_now,'wait',n_wait,'skip',n_skip),
-      'allVotes',(generation-1)*1000+n_now+n_wait+n_skip,
+      'allVotes',COALESCE((SELECT SUM(json_extract(v,'$.total')) FROM tibo_time
+        WHERE k>='${historyPrefix}' AND k<${archiveKeySQL}),0)+n_now+n_wait+n_skip,
       'priorAt',COALESCE((SELECT MAX(json_extract(v,'$.at')) FROM tibo_time
         WHERE ${resetLogRange} AND json_extract(v,'$.at') < ?),?))
     FROM (SELECT ${roundSQL} AS generation,${counters})
@@ -306,36 +665,53 @@ async function readFeed(db) {
   if (!row?.v) return
   return row.v.slice(0,-1)+',"poll":'+JSON.stringify(aggregate(row))+'}'
 }
-async function react(db,id,vote) {
-  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(rollout+':'+id.toLowerCase()))
-  const key='ballot:'+rollout+':'+btoa(String.fromCharCode(...new Uint8Array(digest)))
-  // Bucket by report time on this server. A retry never moves a report.
-  const minuteKey=key+':minute'
-  const bucket=heatPrefix+(Math.floor(Date.now()/60000)*60000)
-  const heat=vote==='got'?[
-    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1'
-      WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
-      ON CONFLICT(k) DO UPDATE SET v=v+1`).bind(bucket,key),
-    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,?
-      WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
-      ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(minuteKey,bucket,key)
-  ]:[
-    db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=(SELECT v FROM tibo_time WHERE k=?)`).bind(minuteKey),
-    db.prepare('DELETE FROM tibo_time WHERE k=?').bind(minuteKey)
+async function cast(db,item) {
+  const {id,vote}=item
+  const voting=item.poll===poll
+  const round=item.round??1
+  const scope=voting?(round===1?poll:poll+':'+round):item.poll
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(scope+':'+id.toLowerCase()))
+  const key='ballot:'+scope+':'+btoa(String.fromCharCode(...new Uint8Array(digest)))
+  const counter=voting?prefix:'poll:'+scope+':'
+  const now=Date.now()
+  // Values interpolated here have strict decimal / integer checks in ballot().
+  const guard=`(json_extract(${lifeSQL},'$.phase')='${voting?'vote':'celebrate'}'
+    AND json_extract(${lifeSQL},'$.phaseUntil')>${now} AND `+
+    (voting?`${roundSQL}=${round}`:`json_extract(${lifeSQL},'$.reactionPoll')='${scope}'`)+')'
+  const writes=[
+    db.prepare(`SELECT ${guard} AS accepted`),
+    db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?) AND ${guard}`)
+      .bind(counter,key,vote),
+    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${guard}
+      AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1`)
+      .bind(counter+vote,key,vote)
   ]
-  // The ballot, live counters and histogram share one D1 transaction.
-  const result=await db.batch([
-    db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=? || (SELECT v FROM tibo_time WHERE k=? AND v<>?)`)
-      .bind(reactionPrefix,key,vote),
-    db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1'
-      WHERE NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v=?) ON CONFLICT(k) DO UPDATE SET v=v+1`)
-      .bind(reactionPrefix+vote,key,vote),
-    ...heat,
-    db.prepare(`INSERT INTO tibo_time(k,v) VALUES(?,?)
-      ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v`).bind(key,vote),
-    db.prepare(totals).bind(endHistory)
-  ])
-  return aggregate(result.at(-1).results[0])
+  if(!voting){
+    const minuteKey=key+':minute'
+    const bucket=counter+'minute:'+(Math.floor(now/60000)*60000)
+    if(vote==='got')writes.push(
+      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,'1' WHERE ${guard}
+        AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
+        ON CONFLICT(k) DO UPDATE SET v=v+1`).bind(bucket,key),
+      db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
+        AND NOT EXISTS (SELECT 1 FROM tibo_time WHERE k=? AND v='got')
+        ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(minuteKey,bucket,key)
+    )
+    else writes.push(
+      db.prepare(`UPDATE tibo_time SET v=v-1 WHERE k=(SELECT v FROM tibo_time WHERE k=?) AND ${guard}`).bind(minuteKey),
+      db.prepare(`DELETE FROM tibo_time WHERE k=? AND ${guard}`).bind(minuteKey)
+    )
+  }
+  writes.push(db.prepare(`INSERT INTO tibo_time(k,v) SELECT ?,? WHERE ${guard}
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v<>excluded.v`).bind(key,vote))
+  if(voting){
+    const at=new Date(now).toISOString()
+    const done=`${guard} AND EXISTS(SELECT 1 FROM tibo_time WHERE k=${archiveKeySQL})`
+    writes.push(archiveRound(db,'threshold',at,guard+' AND n_now+n_wait+n_skip=1000'),...advance(db,at,done))
+  }
+  writes.push(db.prepare(totals).bind(endHistory))
+  const results=await db.batch(writes)
+  return {accepted:!!results[0].results[0].accepted,value:aggregate(results.at(-1).results[0])}
 }
 async function ballot(request) {
   if (!request.body || Number(request.headers.get('Content-Length'))>512) return null
@@ -349,16 +725,17 @@ async function ballot(request) {
     size+=value.length
   }
   const item=JSON.parse(new TextDecoder().decode(buf.subarray(0,size)))
-  const allowed=item?.poll===poll?choices:item?.poll===rollout?reactions:[]
+  const allowed=item?.poll===poll?choices:typeof item?.poll==='string'&&/^rollout-[1-9]\d{14,18}$/.test(item.poll)?reactions:[]
   if (!allowed.includes(item?.vote) || typeof item.id!=='string' ||
       (item.round!==undefined && (!Number.isSafeInteger(item.round) || item.round<1)) ||
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)) return null
   return item
 }
 export default {
-  async scheduled(event,env) { await sync(env.DB) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB)]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
+    if(path==='/presence')return presence(request,env.DB)
     const isPoll=path==='/poll'
     const responseHeaders=isPoll?{...headers,'Access-Control-Allow-Methods':'GET, HEAD, POST, OPTIONS',
       'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}:headers
@@ -377,11 +754,8 @@ export default {
             return reply(415,'{"error":"Expected JSON"}')
           const item=await ballot(request).catch(()=>null)
           if (!item) return reply(400,'{"error":"Invalid ballot"}')
-          if (item.poll===poll) {
-            const row=await env.DB.prepare(totals).bind(endHistory).first()
-            return reply(409,JSON.stringify(aggregate(row)))
-          }
-          return reply(200,JSON.stringify(await react(env.DB,item.id,item.vote)))
+          const result=await cast(env.DB,item)
+          return reply(result.accepted?200:409,JSON.stringify(result.value))
         }
         if(new URL(request.url).searchParams.get('resets')==='1')
           return reply(200,JSON.stringify({resets:await getResetLog(env.DB)}))
@@ -406,4 +780,56 @@ export default {
       return body?reply(200,body):reply(503,'{"error":"Initializing"}')
     } catch { return reply(503,'{"error":"Storage unavailable"}') }
   }
+}
+
+// Tibo Café. Only short-lived digests of random, independent browser IDs are stored.
+const presenceTable='CREATE TABLE IF NOT EXISTS tibo_presence (id TEXT PRIMARY KEY, seen INTEGER NOT NULL)'
+const activeWindow=180000
+async function presence(request,db){
+ const h={...headers,'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'600'}
+ const send=(status,data)=>new Response(data==null?null:JSON.stringify(data),{status,headers:h})
+ const post=request.method==='POST'
+ if((post||request.method==='OPTIONS')&&request.headers.get('Origin')!==host)return send(403,{error:'Origin not allowed'})
+ if(request.method==='OPTIONS')return send(204,null)
+ if(!post&&request.method!=='GET')return send(405,{error:'Method not allowed'})
+ if(!db)return send(503,{error:'Unavailable'})
+ const now=Date.now(), since=now-activeWindow
+ try{
+  let hash=null
+  if(post){
+   if(request.headers.get('Content-Type')?.split(';')[0]!=='application/json'||!request.body)return send(400,{error:'Expected browser ID'})
+   const reader=request.body.getReader()
+   let bytes='', size=0
+   for(;;){
+    const {done,value}=await reader.read()
+    if(done)break
+    size+=value.length
+    if(size>128){await reader.cancel();return send(413,{error:'Too large'})}
+    bytes+=new TextDecoder().decode(value)
+   }
+   let id
+   try{id=JSON.parse(bytes)?.id}catch{}
+   if(typeof id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id))
+    return send(400,{error:'Expected browser ID'})
+   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('cafe:'+id.toLowerCase()))
+   hash=btoa(String.fromCharCode(...new Uint8Array(digest)))
+  }
+  const query=async()=>{
+   const statements=[]
+   if(hash)statements.push(db.prepare('INSERT INTO tibo_presence(id,seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?').bind(hash,now,now-30000))
+   statements.push(db.prepare('SELECT COUNT(*) AS online FROM tibo_presence WHERE seen>?').bind(since))
+   return (await db.batch(statements)).at(-1).results[0].online
+  }
+  let online
+  try{online=await query()}catch(e){
+   if(!String(e).includes('no such table'))throw e
+   await db.prepare(presenceTable).run()
+   online=await query()
+  }
+  return send(200,{online,windowSeconds:180})
+ }catch{return send(503,{error:'Presence temporarily unavailable'})}
+}
+async function expirePresence(db){
+ try{await db.prepare('DELETE FROM tibo_presence WHERE seen<=?').bind(Date.now()-activeWindow).run()}
+ catch(e){if(!String(e).includes('no such table'))console.warn('Presence cleanup delayed')}
 }
