@@ -174,3 +174,30 @@ footer{gap:10px}footer span{width:100%}dialog{padding:22px}
 #replyRule b{font-weight:600;white-space:nowrap}
 #olderRounds{margin:10px 0}
 @media(max-width:850px){#replyRule{font-size:12px;margin:7px 0 0 27px}}
+
+.creator{background:var(--ink);color:#fff;border-radius:50px;min-height:40px;padding:9px 16px;gap:8px;font-size:14px;font-weight:620;line-height:1.2;white-space:nowrap;letter-spacing:-.18px}
+.creator:hover{background:#503149;color:white}
+.creator svg{stroke:none;fill:currentColor;width:15px;height:15px}
+.shortHandle{display:none}
+footer span a{color:var(--ink);font-weight:650}
+@media(max-width:850px){header{gap:13px}.creator{font-size:13px;padding:9px 13px}}
+@media(max-width:790px){#fresh span{max-width:78px;line-height:1.15}}
+@media(max-width:740px){
+ header{gap:10px}.creator{min-height:36px;padding:8px 12px;font-size:12px;gap:6px}.creator svg{width:13px;height:13px}
+ #fresh{width:15px;height:34px;margin-left:auto}
+ #fresh span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
+@media(max-width:570px){
+ header{gap:8px}
+ #sync span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+ #sync{width:35px;height:35px;padding:0;flex:none}
+ .logo{font-size:21px;white-space:nowrap}
+}
+@media(max-width:465px){
+ .fullHandle{display:none}.shortHandle{display:inline}
+ .creator{padding:8px 11px}.logo{font-size:20px}
+}
+@media(max-width:385px){
+ header{gap:6px}#alerts{width:26px}.creator{padding:8px 10px}
+}
+@media(max-width:355px){.shortHandle{display:none}.logo{font-size:19px}.mark{width:25px}#sync{width:31px;height:33px}}
