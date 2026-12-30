@@ -250,6 +250,7 @@ test('A first visit never displays a different guest number during assignment',(
  assert.equal(d('ttAlias').textContent,'tibo031')
 })
 test('Desktop Today lists visitors before a timer, with one highlighted You across pages',async()=>{
+ assert.ok(html.includes('>Verified focus</span>'))
  const me={name:'tibo051',ms:0,rank:null}
  const rows=Array.from({length:50},(_,i)=>({name:'Visitor'+i,ms:i?0:4000,rank:i?null:1}))
  const m=make({desktop:true,query:p=>({ok:true,me,rows:p.offset?[me]:rows,total:51,nextOffset:p.offset?null:50})})
