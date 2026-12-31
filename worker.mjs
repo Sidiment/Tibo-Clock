@@ -2930,7 +2930,7 @@ async function teaWatchReadOnly(env,feed){
   if(!live.status.ok&&prior&&prior.at<=at)return prior.promise
   return {value:{
    posts:live.posts.filter(p=>Date.parse(p.at)>dec31Posted),
-   observations:list(live.observations).filter(o=>Date.parse(o.at)>=dec31Posted)
+   observations:list('observations' in live ? live.observations : []).filter(o=>Date.parse(o.at)>=dec31Posted)
   },until:dec31End}
  },30000)
  const now=Date.now()
