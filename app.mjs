@@ -903,7 +903,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
      ack=at
      // A timer change is visible on the public board only after the
      // server has saved this beat. A local tick never grants a rank.
-     if(data.work&&data.event!=='start'&&data.event!=='leave')meta.timerUpdate=id
+     if(data.work&&data.event!=='leave')meta.timerUpdate=id
     }
     signal()
     return result
@@ -918,12 +918,20 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
   return queue=queue.then(exec,exec)
  }
  function profileRequest(now){
-  return send({op:'profile',...(guest?{name:name()}:{})},now)
+  return send({op:'profile',metric:'room',...(guest?{name:name()}:{})},now)
  }
  function beat(event,now,leg=work,keepalive=false){
   lastBeat=now
   const left=leg&&event!=='pause'?Math.min(limit,Math.max(0,leg.end-now)):0
-  return send({op:'beat',event,tab,work:leg?.id||'',left,...(guest?{name:name()}:{})},now,keepalive)
+  return send({op:'beat',metric:'room',event,tab,work:leg?.id||'',left,...(guest?{name:name()}:{})},now,keepalive)
+ }
+ // A board can have a newer position than the last profile read. Only
+ // the authenticated self row can supply it, never the browser clock.
+ function place(period,me,day){
+  if(!me||local()||!meta.listed||me.name!==meta.name||day!==meta.date)return
+  if(period==='today')meta.rank=rank(me.rank)
+  if(period==='all')meta.overall=rank(me.rank)
+  if(period==='yesterday')meta.yesterdayRank=rank(me.rank)
  }
  function transition(mode,deadline,now=Date.now()){
   if(!active||!valid(now))return
@@ -1043,7 +1051,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
   pulse(true)
  })
  root.ttLocalYear=year
- root.TiboLog=Object.freeze({step:transition,read,refresh,reset,leave,name,year})
+ root.TiboLog=Object.freeze({step:transition,read,refresh,reset,leave,name,year,place})
  root.setInterval?.(()=>pulse(),60000)
  pulse(true)
 })()
@@ -1318,7 +1326,8 @@ function mountDaily(){
   }
   const elapsed=running?precise(baseTime+Math.max(0,now-lastRead)):elapsedLabel(baseTime)
   const name=record.name||'',place=rank(record.rank)
-  const title=(name?name+' · ':'')+elapsed+' focused today'+(place&&!focused()?' · '+place+' today':'')+
+  const room=record.days.at(-1).spent+(record.roomRunning?Math.max(0,now-lastRead):0)
+  const title=(name?name+' · ':'')+precise(room)+' in room · '+elapsed+' focused today'+(place&&!focused()?' · '+place+' in room today':'')+
    (record.overall&&!focused()?' · '+rank(record.overall)+' all time':'')+' · My stats'
   if(button.title!==title){button.title=title;button.setAttribute('aria-label',title)}
   set('ttAlias',name)
@@ -1326,7 +1335,8 @@ function mountDaily(){
   set('ttUserLabel',userLabel)
   by('ttUser').setAttribute('aria-label',userLabel)
   by('ttUser').title=userLabel
-  set('dailyLabel',finished&&!name?'Share card':name?elapsed:'Today · '+elapsed)
+  const showFocus=running||finished||focused()||by('cafe')?.classList?.contains?.('custom')
+  set('dailyLabel',finished&&!name?'Share card':name?(showFocus?elapsed:roomClock(room)):'Today · '+elapsed)
   set('ttPlace',place)
   button.classList.toggle('ready',finished)
  }
@@ -1355,7 +1365,7 @@ function mountDaily(){
   by('ttOpt').hidden=!!local
   listed.disabled=busy||!editable
   if(!busy)listed.checked=!!record.listed
-  set('ttListing','Show my nickname and focus time on public leaderboards')
+  set('ttListing','Show my nickname, time in the room and focus time on public leaderboards')
   set('ttPrivacy',record.pendingName?'Connecting to your guest desk…':local?'Your time stays on this device. You can still read the public boards.':record.online===false?
    (guest?'Offline. This browser keeps your time.':'Waiting to sync your records…'):
    guest?'Guest history is tied to this browser. Verified totals are saved for rankings and your year in review.':'Only you can see your full history.')
@@ -1467,7 +1477,7 @@ function mountDaily(){
   table.replaceChildren()
   for(const [field,t,a] of [['In room',short(today.spent||0),short(total.spent||0)],
    ['Focused',elapsedLabel(today.ms),elapsedLabel(total.ms)],['Sessions',today.sessions,total.sessions],
-   ['Rank',rank(record.rank)||'—',rank(record.overall)||'—']]){
+   ['Room rank',rank(record.rank)||'—',rank(record.overall)||'—']]){
    const tr=el('tr',''),th=el('th',field)
    th.scope='row';tr.append(th,el('td',String(t)),el('td',String(a)));table.append(tr)
   }
@@ -1503,7 +1513,7 @@ function mountDaily(){
   choose(days.findIndex(d=>d.date===selected),focused)
  }
  let cursor=null,hallDate='',hallSeen=0,hallSerial=0,yearIndex=0
- const hallBadge=typeof teaNewFeature==='function'?teaNewFeature('room-winners-v2',by('ttRanks')):null
+ const hallBadge=typeof teaNewFeature==='function'?teaNewFeature('room-leaderboard-v3',by('ttRanks')):null
  const journalDate=()=>record.days.at(-1).date
  // Today's guest list is separate from live presence. Use only the server's
  // authenticated "me" to mark a row, never a local guest number or chat name.
@@ -1515,6 +1525,55 @@ function mountDaily(){
  let sidePeriod='today',sideTicket=0,sideNext=null,sidePending=false,sideAt=0,sideOwner='',sideDay='',sideCount=0
  let lastTimerUpdate=0,sideReady=false,boardAt=0
  const elapsedLabel=ms=>ms>0&&ms<1000?'<1s':Math.floor(ms/1000)%60?precise(ms):short(ms)
+ function roomClock(ms){
+  const secs=Math.max(0,Math.floor((ms||0)/1000))
+  const pair=n=>String(n).padStart(2,'0')
+  return (secs>=3600?Math.floor(secs/3600)+':'+pair(Math.floor(secs/60)%60):Math.floor(secs/60))+':'+pair(secs%60)
+ }
+ // Each snapshot has its own baseline, including pages retained on scroll.
+ // Never extrapolate beyond the remaining server lease or timer deadline.
+ const received=new WeakMap()
+ function roomValues(row,at){
+  const age=Math.max(0,at-(received.get(row)??at))
+  const spent=(row.spent||0)+Math.min(age,row.roomLeft||0)
+  const focus=(row.ms||0)+Math.min(age,row.focusLeft||0)
+  return [roomClock(spent),roomClock(focus)]
+ }
+ function timeCells(row,tag){
+  return roomValues(row,Date.now()).map((s,i)=>{
+   const cell=el(tag,s)
+   cell.className='ttTime '+(i?'ttFocusTime':'ttRoomTime')
+   return cell
+  })
+ }
+ function tickRow(node,now){
+  const row=detailsByRow.get(node)
+  if(!row||(!row.roomLeft&&!row.focusLeft))return
+  const [spent,focus]=roomValues(row,now)
+  const room=node.children[2],work=node.children[3]
+  if(room.textContent!==spent)room.textContent=spent
+  if(work.textContent!==focus)work.textContent=focus
+ }
+ function tickTimes(now){
+  if(focused())return
+  if(dialog.open&&view==='ttRanks'){
+   if(period!=='today'&&period!=='all')return
+   for(const tr of by('ttRows').children)tickRow(tr,now)
+   if(!by('ttMine').hidden)tickRow(by('ttMine'),now)
+  }else if(sideVisible()){
+   for(const node of roster.children)tickRow(node,now)
+   if(!pinned.hidden&&pinned.children.length)tickRow(pinned.children[0],now)
+  }
+ }
+ function acceptPlace(which,me){
+  if(!me||!record.listed||me.name!==record.name||record.localOnly)return
+  log.place?.(which,me,journalDate())
+  if(which==='today'){
+   record.rank=me.rank
+   set('ttPlace',rank(me.rank))
+  }else if(which==='all')record.overall=me.rank
+  else if(which==='yesterday')record.yesterdayRank=me.rank
+ }
  // For a long list, renew one visible window plus the authenticated You
  // row. Preserve previously opened pages instead of snapping back to #1.
  const detailsByRow=new WeakMap()
@@ -1522,7 +1581,12 @@ function mountDaily(){
   const count=container.children.length
   const keep=!offset&&count>50&&scroller.scrollTop>0
   const start=keep?Math.max(0,Math.floor(scroller.scrollTop/(container.children[0].offsetHeight||42))-10):offset
-  const result=await ttRequest({op:'board',period,offset:start})
+  const result=await ttRequest({op:'board',metric:'room',period,offset:start})
+  if(result?.ok&&Array.isArray(result.rows)){
+   const at=Date.now()
+   for(const row of result.rows)received.set(row,at)
+   if(result.me)received.set(result.me,at)
+  }
   if(!keep||!result?.ok||!Array.isArray(result.rows)||!Number.isSafeInteger(result.total))return result
   const rows=Array.from(container.children,node=>detailsByRow.get(node)).slice(0,result.total)
   const displaced=rows.splice(start,result.rows.length,...result.rows)
@@ -1537,7 +1601,7 @@ function mountDaily(){
    names.add(row.name)
    updated.push(fresh.get(row.name)||row)
   }
-  updated.sort((a,b)=>b.ms-a.ms)
+  updated.sort((a,b)=>b.spent-a.spent||a.name.localeCompare(b.name))
   return {...result,rows:updated,nextOffset:updated.length<result.total?updated.length:null}
  }
  function memberRow(row,mine){
@@ -1547,14 +1611,13 @@ function mountDaily(){
   item.toggleAttribute('data-unranked',!row.rank)
   position.dataset.rank=String(row.rank||0)
   if(!row.rank)position.setAttribute('aria-label','Unranked')
-  const name=el('span',''),label=el('span',row.name),time=el('span',elapsedLabel(row.ms))
+  const name=el('span',''),label=el('span',row.name)
   label.className='ttNick';label.title=row.name;name.append(label)
-  time.className='ttTime'
   if(mine){
    item.toggleAttribute('data-me',true)
    const you=el('span','You');you.className='ttYou';name.append(you)
   }
-  item.append(position,name,time)
+  item.append(position,name,...timeCells(row,'span'))
   return item
  }
  function clearSide(){
@@ -1579,6 +1642,7 @@ function mountDaily(){
    if(ticket!==sideTicket||!sideVisible())return
    if(!result?.ok||!Array.isArray(result.rows))throw Error()
    const {rows,me}=result
+   acceptPlace(sidePeriod,me)
    const count=Number.isSafeInteger(result.total)?result.total:rows.length
    set('ttSize',count+(count===1?' person':' people')+(sidePeriod==='today'?' today':' ranked'))
    const names=new Set(append?Array.from(roster.children,item=>item.dataset.name):[])
@@ -1598,10 +1662,11 @@ function mountDaily(){
    pinned.replaceChildren(...(pinned.hidden?[]:[memberRow(me,true)]))
    sideNext=result.nextOffset??null;more.hidden=sideNext===null
    sideAt=Date.now();sideCount=names.size
-   const empty=sidePeriod==='all'?'No verified focus time yet.':'No public visits yet.'
+   const empty=sidePeriod==='all'?'No room time yet.':'No public visits yet.'
    say(sidebarStatus,!count?empty:!me&&(record.localOnly||!record.listed)?'Your activity is private.':'')
   }catch{
    if(ticket!==sideTicket)return
+   sideAt=Date.now()
    say(sidebarStatus,sideCount?'Showing the last update.':'Couldn’t load the list.',true)
    sidebarRetry.hidden=false
   }finally{
@@ -1627,9 +1692,7 @@ function mountDaily(){
   // A pre-save read may still be in flight. Never let it overwrite the
   // response for a newer, confirmed timer update.
   if(force&&sidePending){sideTicket++;sidePending=false}
-  // Active timers already trigger a read after each acknowledged beat.
-  const cadence=running&&record.online&&record.listed?90000:55000
-  if(force||!sideAt||Date.now()-sideAt>=cadence)void loadSide()
+  if(force||!sideAt||Date.now()-sideAt>=(sidePeriod==='all'?55000:20000))void loadSide()
  }
  function roomMode(){
   const quiet=!!focused()
@@ -1663,7 +1726,7 @@ function mountDaily(){
   const items=rows.filter(x=>x.date&&x.name).slice(0,3).map(x=>{
    const title=x.date===prev?'Yesterday':pretty(x.date,true)
    const cell=el('span','')
-   cell.append(el('span',title),el('b',x.name),el('span',short(x.ms)))
+   cell.append(el('span',title),el('b',x.name),el('span',roomClock(x.spent)))
    return cell
   })
   deck.replaceChildren(...items)
@@ -1677,7 +1740,7 @@ function mountDaily(){
   hallDate=day;hallSeen=now
   const serial=++hallSerial
   try{
-   const data=await ttRequest({op:'board',period:'champions',limit:3})
+   const data=await ttRequest({op:'board',metric:'room',period:'champions',limit:3})
    if(serial!==hallSerial)return
    if(!data.ok)throw Error()
    feature(data.rows)
@@ -1709,6 +1772,7 @@ function mountDaily(){
   const hall=period==='champions',older=by('ttOlder')
   for(const [key,id] of Object.entries(periods))press(id,key===period)
   list.toggleAttribute('data-hall',hall)
+  by('ttRoomCol')?.setAttribute('aria-sort',hall?'none':'descending')
   set('ttCol',hall?'Date':'Rank');set('ttWho',hall?'Winner':'Name')
   if(clear){
    rowsEl.replaceChildren();mine.replaceChildren();mine.hidden=true;list.scrollTop=0;list.hidden=true
@@ -1718,11 +1782,13 @@ function mountDaily(){
   older.disabled=true;retry.hidden=true
   try{
    const page=hall?(earlier&&cursor?{before:cursor}:{}):{offset:earlier&&cursor?cursor:0}
-   const result=hall?await ttRequest({op:'board',period,...page}):await rankingPage(period,page.offset,rowsEl,list)
+   boardAt=Date.now()
+   const result=hall?await ttRequest({op:'board',metric:'room',period,...page}):await rankingPage(period,page.offset,rowsEl,list)
    if(ticket!==generation||!dialog.open||view!=='ttRanks')return
    if(!result?.ok||!Array.isArray(result.rows))throw Error('No scores')
    boardAt=Date.now()
    const {rows,me}=result
+   acceptPlace(period,me)
    const lines=rows.map(row=>{
     const tr=el('tr',''),place=el('td','')
     if(hall)place.textContent=pretty(row.date)
@@ -1732,7 +1798,7 @@ function mountDaily(){
     }
     detailsByRow.set(tr,row)
     tr.toggleAttribute('data-me',row.name===me?.name)
-    tr.append(place,el('td',row.name),el('td',elapsedLabel(row.ms)))
+    tr.append(place,el('td',row.name),...timeCells(row,'td'))
     return tr
    })
    if(earlier){rowsEl.append(...lines);lines[0]?.scrollIntoView?.({block:'nearest'})}
@@ -1742,20 +1808,15 @@ function mountDaily(){
    set('ttOlder',hall?'Earlier winners':'Show more');older.hidden=!cursor;older.disabled=false
    list.hidden=!rowsEl.children.length
    mine.hidden=!me
-   if(me)mine.replaceChildren(el('b',rank(me.rank)||'–'),el('span',me.name+' · You'),el('b',elapsedLabel(me.ms)))
-   let note=rows.length?'Only verified focus time counts. Days reset at midnight PT.':'No focus times yet.'
-   if(hall)note=rows.length?'First place for each completed day with public scores. Midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
-   else if(record.localOnly||!record.listed)note+=' Your score is private.'
-   else if(!me&&period==='today'&&running)note+=' Your timer is running. Scores sync as you focus.'
-   else if(!me&&period==='today'&&record.todayMs>0)note='Only verified focus time counts. Older or offline time stays in My stats.'
-   else if(!me&&period==='today')note+=' Start a work timer to earn a rank.'
-   else if(!me&&period==='all'&&record.total?.ms>0)note='Only verified focus time counts toward the all-time board.'
-   else if(me&&!me.rank&&period==='today')note=running?'Scores sync as you focus.':'Start a work timer to earn a rank.'
-   else if(me?.rank&&period!=='yesterday'){
-    const above=rows.filter(row=>row.ms>me.ms).at(-1)
-    if(above&&above.rank===me.rank-1)note=Math.ceil((above.ms-me.ms+1)/60000)+' min to pass #'+above.rank+' at their current time.'
+   if(me){
+    detailsByRow.set(mine,me)
+    mine.replaceChildren(el('b',rank(me.rank)||'–'),el('span',me.name+' · You'),...timeCells(me,'b'))
    }
-   if(!hall&&me&&period==='today'&&record.todayMs-me.ms>60000)note+=' My stats may also include older or unsynced time.'
+   let note=rows.length?'Ranked by time in the room. Focus counts work timers.':'No room time yet.'
+   if(hall)note=rows.length?'Most time in the room each day. Days end at midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
+   else if(record.localOnly||!record.listed)note+=' Your score is private.'
+   else if(!me?.rank&&period==='today')note='Time in the room counts automatically. Your place will appear after sync.'
+   if(!hall&&me&&period==='today'&&record.days.at(-1).spent-me.spent>60000)note+=' My stats can include offline time.'
    say(rankNote,note)
   }catch{
    if(ticket!==generation)return
@@ -1870,7 +1931,7 @@ function mountDaily(){
    }
    if(rename)settings=false
    await refresh();featured(true)
-   say(status,rename?'Name saved.':chosen?'Your name and focus time can appear in rankings.':'You’re off the leaderboard.')
+   say(status,rename?'Name saved.':chosen?'Your nickname, room time and focus time are public.':'You’re off the leaderboard.')
   })
  }
  by('ttRename').onsubmit=e=>{e.preventDefault();return edit(true)}
@@ -1923,9 +1984,10 @@ function mountDaily(){
  const renew=()=>{
   if(document.hidden)return
   const expanded=dialog.open&&view==='ttRanks'
-  if(!expanded&&!running&&Date.now()-sideAt>=15000)sideAt=0
+  if(!expanded&&Date.now()-sideAt>=15000)sideAt=0
   const prior=lastTimerUpdate
   display()
+  tickTimes(Date.now())
   featured()
   if(expanded&&lastTimerUpdate===prior&&period!=='champions'&&Date.now()-boardAt>=15000)board(false)
   if(dialog.open&&!expanded)refresh()
@@ -1956,15 +2018,24 @@ function mountDaily(){
  announceYear()
  if(globalThis.location?.hostname)Promise.resolve().then(()=>{if(!focused())featured()})
  setInterval(()=>{
-  if(document.hidden||!dialog.open||view!=='ttHistory')return
+  if(document.hidden)return
   const now=Date.now()
-  label(now);liveTotals(now)
+  if(!running||dialog.open&&view==='ttHistory')label(now)
+  tickTimes(now)
+  if(dialog.open&&view==='ttHistory')liveTotals(now)
  },1000)
+ // Seconds are rendered locally. Only visible boards need new positions.
+ setInterval(()=>{
+  if(document.hidden||focused())return
+  if(dialog.open&&view==='ttRanks'){
+   if((period==='today'||period==='all')&&Date.now()-boardAt>=(period==='all'?55000:20000))board(false)
+  }else if(!dialog.open)syncSide()
+ },5000)
  setInterval(()=>{
   if(document.hidden)return
   if(hallDate&&Date.now()-hallSeen>=900000)featured()
   if(!dialog.open)syncSide()
-  if(dialog.open&&view==='ttRanks'&&period!=='champions'&&Date.now()-boardAt>=(running&&record.online&&record.listed?90000:55000))board(false)
+  if(dialog.open&&view==='ttRanks'&&period==='yesterday'&&Date.now()-boardAt>=55000)board(false)
   else if(dialog.open&&view!=='ttProfile')display()
   else if(!running)label(Date.now(),true)
  },60000)

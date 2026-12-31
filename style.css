@@ -1349,8 +1349,14 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttGuide i{width:10px;height:10px}
 #ttLeaders{overflow-y:auto;max-height:35dvh;margin:10px 0 0;overscroll-behavior:contain}
 #ttLeaders thead th{position:sticky;top:0;background:var(--dbg);z-index:1}
-.ttRanksTable tr :first-child{width:16%;text-align:center}
-.ttRanksTable tr :last-child{width:29%}
+#ttBoard{--rank-width:54px;--clock-width:88px;--cell-inset:5px;--clock-font:13px}
+#dailyDialog #ttLeaders :is(td,th){padding-inline:var(--cell-inset)}
+#ttLeaders tr>:first-child{width:var(--rank-width);text-align:center}
+#ttLeaders tr>:nth-child(n+3){width:var(--clock-width);text-align:right}
+#ttLeaders tr>:nth-child(3),.ttColumns>:nth-child(3){color:var(--strong,#376549)}
+#ttLeaders:not([data-hall]) #ttRoomCol::after,.ttColumns>:nth-child(3)::after{content:' ↓';font-weight:750}
+#dailyDialog #ttLeaders td:nth-child(n+3){font-size:var(--clock-font);font-variant-numeric:tabular-nums}
+#dailyDialog #ttLeaders td:last-child{font-weight:520}
 #ttLeaders tbody tr td{border-top:1px solid var(--dline);height:40px}
 #ttLeaders td:nth-child(2){font-weight:540}
 #ttLeaders [data-me]{color:var(--strong);background:var(--dsoft)}
@@ -1358,9 +1364,10 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttLeaders b[data-rank="1"]{background:#ffe098;color:#6e4410}
 #ttLeaders b[data-rank="2"]{background:#dce3ed;color:#3b5569}
 #ttLeaders b[data-rank="3"]{background:#f6c39a;color:#683b2f}
-#ttMine{background:var(--dbtn);color:var(--don);display:flex;align-items:center;margin-top:6px;padding:10px 12px;border-radius:10px;gap:12px;font:650 13px/1.4 var(--ui)}
-#ttMine span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#ttMine b:last-child{margin-left:auto;white-space:nowrap}
+#ttMine{display:grid;grid-template-columns:var(--rank-width) minmax(0,1fr) repeat(2,var(--clock-width));align-items:center;margin-top:6px;padding-block:10px;border-radius:10px;font:650 var(--clock-font)/1.4 var(--ui);font-variant-numeric:tabular-nums}
+#ttMine>*{padding-inline:var(--cell-inset);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#ttMine>:first-child{text-align:center}
+#ttMine>:nth-child(n+3){text-align:right}
 #ttAccount h3{font-size:17px}
 #ttAccount p{color:var(--dquiet);font-size:13px;margin:6px 0 12px}
 #ttAccount #ttCommit{min-height:41px;font:650 14px var(--ui);padding:5px 16px;border-radius:22px;background:var(--dbtn);color:var(--don)}
@@ -1417,9 +1424,8 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttBoard .ttSwitch{margin-top:14px}
 #ttBoard .ttSwitch button{padding-inline:8px}
 #ttBoard #ttLeaders{max-height:min(50dvh,420px)}
-#ttBoard #ttLeaders[data-hall] th:first-child,#ttBoard #ttLeaders[data-hall] td:first-child{width:30%;text-align:left}
+#ttBoard #ttLeaders[data-hall] tr>:first-child{width:108px;text-align:left;white-space:normal}
 #ttBoard #ttLeaders[data-hall] td:nth-child(2){font-weight:680}
-#ttBoard #ttLeaders[data-hall] :is(td,th):last-child{width:24%}
 #ttBoard #ttOlder{margin:5px auto 0;display:flex}
 #ttMyStats{margin-right:12px}
 .ttNav #ttYear[data-new]{position:relative}
@@ -1458,12 +1464,16 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
  #ttFeatured b{max-width:88px}
 }
 @media(max-width:485px){
+ #ttBoard{--rank-width:44px;--clock-width:74px;--cell-inset:3px;--clock-font:12px}
  #ttBoard .ttSwitch button{min-height:36px;padding-inline:5px;font-size:12px}
  #ttRoomBoard svg:first-child{width:17px;height:17px}
+ #ttBoard #ttLeaders[data-hall] tr>:first-child{width:82px}
  #ttBoard #ttLeaders[data-hall] td:first-child{font-size:11px}
- #ttBoard #ttLeaders[data-hall] :is(td,th):last-child{width:22%}
 }
 @media(max-width:385px){
+ #ttBoard{--rank-width:38px;--clock-width:66px;--cell-inset:2px;--clock-font:11.5px}
+ #dailyDialog #ttLeaders :is(th,td){font-size:11.5px}
+ #ttBoard #ttLeaders[data-hall] tr>:first-child{width:60px}
  #ttBoard .ttSwitch button{font-size:11px;padding-inline:3px}
  #ttUser{width:31px;height:31px}
  #ttRoomBoard{font-size:12px;gap:4px}
@@ -1486,7 +1496,7 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttHall{overflow:hidden}
 .in-cafe.focus #cafe{margin-bottom:10px}
 @media(min-width:1060px){
- body.in-cafe{--roster:clamp(288px,22.5vw,312px);--gutter:clamp(16px,1.6vw,24px);--room-frame:min(94%,calc(1060px + var(--gutter) + var(--roster)))}
+ body.in-cafe{--roster:clamp(300px,24vw,340px);--gutter:clamp(16px,1.6vw,24px);--room-frame:min(94%,calc(1060px + var(--gutter) + var(--roster)))}
  body.in-cafe main.wrap{position:relative}
  body.in-cafe:not(.focus) .wrap{width:var(--room-frame)}
  body.in-cafe:not(.focus) main.wrap{padding-inline-end:calc(var(--roster) + var(--gutter))}
@@ -1518,23 +1528,29 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
  .in-cafe #ttRack #ttRange button{min-height:31px;flex:1;font-size:13px;font-weight:630;color:#71646b;border-radius:9px;transition:background-color .16s}
  .in-cafe #ttRack #ttRange button[aria-pressed=true]{background:#fffefa;color:#342332;box-shadow:0 1px 4px #5131251f}
  .in-cafe #ttRack #ttRange button:hover{color:#a54328}
- .ttColumns{color:#786e74;display:flex;justify-content:space-between;font-size:12px;font-weight:550;padding:14px 10px 6px}
+ .ttColumns,.ttStudent{display:grid;grid-template-columns:24px minmax(0,1fr) repeat(2,clamp(65px,5vw,72px));align-items:center;gap:6px;padding-inline:5px 8px}
+ .ttColumns{color:#71646b;font-size:11.5px;font-weight:600;padding-block:14px 6px}
+ .ttColumns>:first-child{text-align:center}
+ .ttColumns>:nth-child(n+3),.ttStudent>:nth-child(n+3){text-align:right}
  #ttScroll{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#e0d6ce transparent;border-radius:11px}
  #ttPeople:empty{display:none}
- .ttStudent{display:grid;grid-template-columns:24px minmax(0,1fr) auto;align-items:center;gap:9px;min-height:42px;padding:4px 10px 4px 6px;color:#392b36;font-size:13.5px;font-weight:540;line-height:1.3;border-radius:10px}
- .ttStudent>span:nth-child(2){display:flex;align-items:center;gap:6px;min-width:0}
+ .ttStudent{min-height:42px;padding-block:4px;color:#392b36;font-size:13px;font-weight:540;line-height:1.3;border-radius:10px}
+ .ttStudent>span:nth-child(2){display:flex;align-items:center;gap:4px;min-width:0}
  .ttStudent .ttNick{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- .ttStudent .ttTime{font-size:13px;font-weight:640;letter-spacing:-.15px}
+ .ttStudent>:nth-child(n+3){font-size:12.5px;font-weight:670;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+ .ttStudent>:last-child{color:#71646b;font-weight:520}
+ #ttSide:has(#ttSideAll[aria-pressed=true]) .ttStudent>:nth-child(n+3){font-size:12px}
  .ttStudent [data-rank]{color:#887a7e;font-size:12px;font-weight:650;text-align:center;min-width:22px;height:22px;line-height:22px;border-radius:7px}
  .ttStudent [data-rank="1"]{background:#ffe29a;color:#653908}
  .ttStudent [data-rank="2"]{background:#dfe6ec;color:#424d5d}
  .ttStudent [data-rank="3"]{background:#f8cab0;color:#733919}
- .ttStudent[data-unranked] .ttTime{font-weight:480;color:#796c72}
+ .ttStudent[data-unranked]>:nth-child(n+3){font-weight:480;color:#796c72}
  .ttStudent[data-unranked] [data-rank]{font-weight:450;color:#ae9e99}
  .ttStudent[data-me]{position:sticky;top:0;bottom:0;z-index:1;isolation:isolate;background:#deeee3;color:#204a37;font-weight:730;box-shadow:0 0 0 1px #fffdf9}
- .ttStudent[data-me] .ttTime,.ttStudent[data-me] [data-rank="0"]{color:#204a37;font-weight:710}
- .ttStudent .ttYou{font-size:10px;font-weight:720;line-height:17px;color:#fffdf5;background:#387052;padding:0 6px;border-radius:9px}
+ .ttStudent[data-me]>:nth-child(n+3),.ttStudent[data-me] [data-rank="0"]{color:#204a37;font-weight:710}
+ .ttStudent .ttYou{font-size:10px;font-weight:720;line-height:17px;color:#fffdf5;background:#387052;padding:0 4px;border-radius:9px}
  #ttPinned{flex:none}
+ #ttSize{padding:8px 5px 0;font-size:11.5px;font-weight:500;color:#71646b;text-align:center}
  #ttSideHint{color:#74676d;font:12px/1.5 var(--ui);text-align:center;padding:10px 4px;white-space:normal}
  #ttSideHint:empty{display:none}
  .in-cafe #ttRack :is(#ttSideRetry,#ttMore){display:block;min-height:35px;margin:auto;color:#964529;font:640 12px var(--ui)}

@@ -24,7 +24,7 @@
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" type="image/png" sizes="192x192" href="favicon.png">
 <link rel="apple-touch-icon" href="favicon.png">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=41-watch">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=42-room">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -217,12 +217,13 @@
    <button type="button" id="ttSideToday" aria-pressed="true">Today</button>
    <button type="button" id="ttSideAll" aria-pressed="false">All time</button>
   </div>
-  <div class="ttColumns"><span id="ttSize">Study room</span><span title="Only focus time verified by the server counts here. My stats can include offline time.">Verified focus</span></div>
-  <div id="ttScroll" tabindex="0" role="region" aria-label="Room participants by focus time">
+  <div class="ttColumns"><span title="Rank">#</span><span>Name</span><span>In room</span><span>Focus</span></div>
+  <div id="ttScroll" tabindex="0" role="region" aria-label="Room participants ranked by time in the room" aria-describedby="ttSize">
    <div id="ttPeople" role="list"></div>
    <button id="ttMore" type="button" hidden>Show more</button>
   </div>
   <div id="ttPinned" hidden></div>
+  <div id="ttSize">Study room</div>
   <div id="ttSideHint" role="status">Loading today’s list…</div>
   <button type="button" id="ttSideRetry" hidden>Try again</button>
  </section>
@@ -398,9 +399,9 @@
    <button id="ttPeriodChampions" type="button" aria-pressed="false">Daily winners</button>
    <button id="ttPeriodYesterday" type="button" aria-pressed="false">Yesterday</button>
   </div>
-  <div id="ttLeaders" tabindex="0" role="region" aria-label="Focus rankings">
+  <div id="ttLeaders" tabindex="0" role="region" aria-label="Room time rankings">
    <table class="ttRanksTable">
-    <thead><tr><th id="ttCol" scope="col">Rank</th><th id="ttWho" scope="col">Name</th><th scope="col">Focus</th></tr></thead>
+    <thead><tr><th id="ttCol" scope="col">Rank</th><th id="ttWho" scope="col">Name</th><th id="ttRoomCol" scope="col" aria-sort="descending">In room</th><th scope="col">Focus</th></tr></thead>
     <tbody id="ttRows"></tbody>
    </table>
   </div>
@@ -441,12 +442,12 @@
  </div>
  <p id="ttStatus" role="status"></p>
  <div id="ttPolicy">
-  <label id="ttOpt"><input type="checkbox" id="ttListed"><span id="ttListing">Show my name and focus time on the leaderboard</span></label>
+  <label id="ttOpt"><input type="checkbox" id="ttListed"><span id="ttListing">Show my nickname, room time and focus time on the leaderboard</span></label>
   <small id="ttPrivacy"></small>
  </div>
  <details id="ttDetails"><summary id="dailyStorage">How it works</summary>
-  <p>Days roll over at midnight Pacific time. Room time counts your connected time. Public rankings count verified time only. Your personal stats may also include older or offline sessions. Only the work timer earns focus time. Pauses and breaks earn none. One minute of focus keeps your streak going. Overlapping time counts once.</p>
-  <p>Guest records belong to this browser. We keep verified daily totals under a random ID for your history, all-time rank and yearly review. Clearing browser data can disconnect you from these records. Only listed names and focus times appear publicly. You can opt out in your profile. Chat and feedback stay anonymous.</p>
+  <p>Days roll over at midnight Pacific time. The leaderboard ranks people by verified time connected to the room. Focus time counts only while your work timer runs. Pauses and breaks still count toward room time. Overlapping tabs count once. One minute of focus keeps your streak going. My stats may include older or offline sessions.</p>
+  <p>Guest records belong to this browser. We keep verified daily totals under a random ID for your history, all-time rank and yearly review. Clearing browser data can disconnect you from these records. Public rankings show your nickname, room time and focus time. You can opt out in your profile. Chat and feedback stay anonymous.</p>
   <p>Post on X opens a draft with your focus time and a public room link. Save the PNG to attach your card. Copy link shares a snapshot including your nickname, date, focus and room time, sessions, streak and daily rank. Only Copy invite creates a private seat link for one friend.</p>
  </details>
 </dialog>
@@ -467,5 +468,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=41-watch"></script>
+<script type="module" src="app.mjs?v=42-room"></script>
 </body></html>

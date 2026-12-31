@@ -360,9 +360,9 @@ test('A first visit never displays a different guest number during assignment',(
  assert.equal(d('ttAlias').textContent,'tibo031')
 })
 test('Desktop Today lists visitors before a timer, with one highlighted You across pages',async()=>{
- assert.ok(html.includes('>Verified focus</span>'))
- const me={name:'tibo051',ms:0,rank:null}
- const rows=Array.from({length:50},(_,i)=>({name:'Visitor'+i,ms:i?0:4000,rank:i?null:1}))
+ assert.ok(html.includes('>In room</span>')&&html.includes('>Focus</span>'))
+ const me={name:'tibo051',spent:0,ms:0,rank:null}
+ const rows=Array.from({length:50},(_,i)=>({name:'Visitor'+i,spent:i?0:6000,ms:i?0:4000,rank:i?null:1}))
  const m=make({desktop:true,query:p=>({ok:true,me,rows:p.offset?[me]:rows,total:51,nextOffset:p.offset?null:50})})
  const {d}=m
  m.roomMode();await frame()
@@ -372,7 +372,9 @@ test('Desktop Today lists visitors before a timer, with one highlighted You acro
  assert.equal(d('ttPeople').children.length,50)
  assert.equal(d('ttPinned').children[0].attributes['data-me'],true)
  assert.equal(d('ttPinned').children[0].children[0].textContent,'–')
- assert.equal(d('ttPinned').children[0].children[2].textContent,'0m')
+ assert.equal(d('ttPinned').children[0].children[2].textContent,'0:00')
+ assert.equal(d('ttPinned').children[0].children[3].textContent,'0:00')
+ assert.equal(m.calls[0].metric,'room')
  await m.click('ttMore')
  assert.equal(m.calls.at(-1).offset,50)
  assert.equal(d('ttPeople').children.length,51)
@@ -426,27 +428,29 @@ test('Personal time and My stats advance in seconds, independently of public rea
 test('A verified timer update supersedes an in-flight stale sidebar request and refreshes the expanded board',async()=>{
  const pending=[]
  const m=make({desktop:true,query:p=>new Promise(resolve=>pending.push(ms=>{
-  const me={name:m.record.name,ms,rank:1}
+  const me={name:m.record.name,ms,spent:ms+30000,rank:1}
   resolve({ok:true,total:1,rows:[me],me})
  }))})
- const value=()=>m.d('ttPeople').children[0].children[2].textContent
+ const value=()=>m.d('ttPeople').children[0].children[3].textContent
  m.roomMode();m.timer(true)
  assert.equal(pending.length,1)
  m.record.timerUpdate=1;m.events.ttchange()
  assert.equal(pending.length,2)
  pending[1](5000);await frame()
  pending[0](0);await frame()
- assert.equal(value(),'5s')
+ assert.equal(value(),'0:05')
+ assert.equal(m.d('ttPeople').children[0].children[2].textContent,'0:35')
  m.click('ttRanks');pending[2](5000);await frame()
  m.timer(false)
  assert.equal(pending.length,3)
  m.record.timerUpdate=2;m.events.ttchange()
  pending[3](64000);await frame()
- assert.equal(m.d('ttMine').children[2].textContent,'1m 04s')
+ assert.equal(m.d('ttMine').children[2].textContent,'1:34')
+ assert.equal(m.d('ttMine').children[3].textContent,'1:04')
  assert.equal(pending.length,4)
  m.click('dailyClose')
  pending[4](64000);await frame()
- assert.equal(value(),'1m 04s')
+ assert.equal(value(),'1:04')
 })
 test('The visible list resumes after hidden timer progress and private timers never poll every second',async()=>{
  const m=make({desktop:true})
@@ -461,18 +465,59 @@ test('The visible list resumes after hidden timer progress and private timers ne
  assert.equal(p.calls.length,1)
 })
 test('A timer update refreshes the authenticated row beyond the first 50 without collapsing loaded pages',async()=>{
- const rows=Array.from({length:65},(_,i)=>({name:'Guest'+i,ms:0,rank:null}))
+ const rows=Array.from({length:65},(_,i)=>({name:'Guest'+i,spent:0,ms:0,rank:null}))
  let me=rows[64]
  const m=make({desktop:true,query:p=>({ok:true,me,rows:rows.slice(p.offset,p.offset+50),total:65,nextOffset:p.offset?null:50})})
  m.roomMode();await frame();await m.click('ttMore')
  m.d('ttScroll').scrollTop=2100
- me={...me,ms:3667000,rank:1}
+ me={...me,spent:7267000,ms:3667000,rank:1}
  rows.pop();rows.unshift(me)
  m.record.timerUpdate=1;m.events.ttchange();await frame()
  const people=m.d('ttPeople').children
  assert.equal(m.calls.length,3)
  assert.equal(m.calls.at(-1).offset,40)
- assert.equal(people.find(item=>item.attributes['data-me']).children[2].textContent,'1h 01m 07s')
+ assert.equal(people.find(item=>item.attributes['data-me']).children[2].textContent,'2:01:07')
+ assert.equal(people.find(item=>item.attributes['data-me']).children[3].textContent,'1:01:07')
  assert.ok(people.length>50)
  assert.equal(m.d('ttScroll').scrollTop,2100)
+})
+test('Time in the room leads, focus clocks stop at deadlines, and stale leases freeze',async()=>{
+ const m=make({desktop:true,query:p=>{
+  const me={name:m.record.name,rank:2,spent:3599000,ms:59000,roomLeft:9000,focusLeft:2100}
+  const rows=[{name:'Reader',rank:1,spent:4000000,ms:0,roomLeft:65000,focusLeft:0},me]
+  return {ok:true,rows,me,total:2}
+ }})
+ m.roomMode();await frame()
+ const readings=node=>node.children.slice(2).map(el=>el.textContent)
+ const list=m.d('ttPeople')
+ assert.equal(m.d('ttPlace').textContent,'#2')
+ assert.deepEqual(readings(list.children[1]),['59:59','0:59'])
+ m.next(2000);m.tick(1000)
+ assert.deepEqual(readings(list.children[0]),['1:06:42','0:00'])
+ assert.deepEqual(readings(list.children[1]),['1:00:01','1:01'])
+ m.next(5000);m.tick(1000)
+ assert.deepEqual(readings(list.children[1]),['1:00:06','1:01'])
+ m.next(5000);m.tick(1000)
+ assert.deepEqual(readings(list.children[1]),['1:00:08','1:01'])
+ assert.equal(m.calls.length,1)
+ m.click('ttRanks');await frame()
+ m.next(1000);m.tick(1000)
+ assert.deepEqual(readings(m.d('ttMine')),['1:00:00','1:00'])
+ assert.deepEqual(readings(m.d('ttRows').children[1]),['1:00:00','1:00'])
+ assert.equal(m.calls.length,2)
+ m.next(20000);m.tick(5000);await frame()
+ assert.equal(m.calls.length,3)
+ assert.ok(m.calls.every(c=>c.op==='board'&&c.metric==='room'))
+})
+test('Daily winners and historical ranks use room totals and do not keep ticking',async()=>{
+ const m=make({query:p=>({ok:true,rows:[{date:'2026-12-29',name:'Reader',spent:5432000,ms:33000,rank:1}]})})
+ m.click('ttHall');await frame()
+ const cells=m.d('ttRows').children[0].children
+ assert.equal(cells[2].textContent,'1:30:32')
+ assert.equal(cells[3].textContent,'0:33')
+ assert.equal(m.d('ttFeatured').children[0].children[2].textContent,'1:30:32')
+ m.next(25000);m.tick(5000);m.tick(1000)
+ assert.equal(m.calls.length,1)
+ assert.equal(m.calls[0].metric,'room')
+ assert.equal(cells[2].textContent,'1:30:32')
 })

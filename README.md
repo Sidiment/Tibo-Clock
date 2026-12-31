@@ -36,13 +36,15 @@ Set the public Web client ID in the **tibo-time** Worker's text variable `GOOGLE
 
 Run `node --test tests/*` with Node.js 24. Google responses in the tests are simulated. Deploy the Worker with its existing D1 binding and schedules before updating Pages. The GitHub Pages workflow only publishes the frontend. Verify a real sign-in at the authorized origin, then check that a reload preserves the account and signing out returns to the guest desk. To disable new Google sign-ins, remove the variable and deploy the Worker again.
 
-A reload in the same tab keeps the timer deadline or paused time and tries to resume previously playing built-in audio. If the browser needs a tap, select **Resume**. External players use their own playback rules. Personal time updates in seconds. A visible timer sends its first progress after about five seconds, then about every 30 seconds and when paused or completed. The leaderboard shows verified progress.
+A reload in the same tab keeps the timer deadline or paused time and tries to resume previously playing built-in audio. If the browser needs a tap, select **Resume**. External players use their own playback rules. Personal time updates in seconds.
 
 ### Room leaderboard
 
-On desktop, **Today** appears beside the classroom. It lists everyone who visited today and shares their activity, including guests. A visit shows **0m** until a work timer earns verified focus time and a rank. The green **You** row stays visible as you scroll. The player shows how many people are online right now.
+On desktop, **Today** appears beside the classroom. It lists visitors who share their activity, including guests. **In room** counts connected time and determines rank, even without a timer. **Focus** shows time spent running a work timer. Both clocks update every second while active, estimating elapsed time between server updates. The server verifies totals and assigns ranks. Overlapping tabs count once.
 
-Switch to **All time** for lifetime focus or open **Daily winners** for past first-place finishes. Select **Leaderboard** to see the full list and yesterday's results. Smaller screens keep a compact leaderboard button. Focus mode hides the leaderboard on every screen. Days with no scores are skipped. Exact ties for the daily winner use alphabetical nickname order. People who choose to hide their scores are removed from the public results, including past days.
+The green **You** row stays visible as you scroll. The player shows how many people are online right now. Select **Leaderboard** to see the full list and yesterday’s results. Smaller screens keep a compact leaderboard button. Focus mode hides the leaderboard on every screen.
+
+Switch to **All time** for lifetime room and focus totals or open **Daily winners** to see who spent the most time in the room each day. Days with no scores are skipped. Exact ties for the daily winner use alphabetical nickname order. People who choose to hide their scores are removed from the public results, including past days.
 
 ### Tests
 

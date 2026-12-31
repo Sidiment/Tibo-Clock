@@ -2097,17 +2097,19 @@ const {ttScores,ttExpireScores}=(()=>{
  async function beat(db,p,d,now){
   for(let n=0;n<4;n++){
    if(!p||now<p.at)break
-   const old=p.rev,prev=p.at,before=p.day,hadFocus=p.ms>0,step=advance(p,d,now)
+   const room=d.metric==='room',key=room?'spent':'ms'
+   const old=p.rev,prev=p.at,before=p.day,hadScore=p[key]>0,step=advance(p,d,now)
    if(!step)return fail(429,'busy')
    const pack=[store(db,p,old,before!==p.day)]
    if(step.closed)pack.push(archive(db,p,step.closed))
    // Avoid a room-wide read every minute. Profiles/boards always get a
    // fresh rank. Both guests and accounts get one on transitions and every five minutes.
-   const updateRank=p.listed&&p.ms&&(before!==p.day||d.event!=='tick'||!hadFocus||Math.floor(prev/300000)!==Math.floor(now/300000))
-   if(updateRank)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM tt_member WHERE day=? AND listed=1 AND ms>?`,p.day,p.ms))
+   const updateRank=p.listed&&p[key]&&(before!==p.day||d.event!=='tick'||!hadScore||Math.floor(prev/300000)!==Math.floor(now/300000))
+   if(updateRank)pack.push(room?roomRank(db,p.uid,'today',now):
+    sql(db,`SELECT 1+COUNT(*) AS rank FROM tt_member WHERE day=? AND listed=1 AND ms>?`,p.day,p.ms))
    const result=await db.batch(pack)
    if(result[0].results.length)return {ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest,
-    ...(!p.listed||!p.ms?{rank:null}:updateRank?{rank:result.at(-1).results[0].rank}:{})}
+    ...(!p.listed||!p[key]?{rank:null}:updateRank?{rank:result.at(-1).results[0]?.rank??null}:{})}
    p=await member(db,p.uid).first()
   }
   return p&&now<p.at?{ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest}:fail(409,'busy')
@@ -2159,22 +2161,23 @@ const {ttScores,ttExpireScores}=(()=>{
  // Select at most a page of dates from each day index, then rank only those
  // dates. A returning visitor rolling over, hiding their name or claiming a
  // guest profile immediately updates the archive. Exact ties use board order.
- async function champions(db,today,before=today,limit=30){
+ async function champions(db,today,before=today,limit=30,room=false){
+  const key=room?'spent':'ms'
   if(!validDay(before)||!Number.isInteger(limit)||limit<1||limit>50)return fail()
   const cursor=before<today?before:today
   let rows=[]
   try{
    rows=(await sql(db,`WITH
-    hot AS (SELECT DISTINCT day FROM tt_member WHERE day<? AND listed=1 AND ms>0 ORDER BY day DESC LIMIT ?),
+    hot AS (SELECT DISTINCT day FROM tt_member WHERE day<? AND listed=1 AND ${key}>0 ORDER BY day DESC LIMIT ?),
     past AS (SELECT DISTINCT d.day FROM tt_days d JOIN tt_member m ON m.uid=d.uid
-     WHERE d.day<? AND d.ms>0 AND m.listed=1 ORDER BY d.day DESC LIMIT ?),
+     WHERE d.day<? AND d.${key}>0 AND m.listed=1 ORDER BY d.day DESC LIMIT ?),
     dates AS (SELECT day FROM hot UNION SELECT day FROM past ORDER BY day DESC LIMIT ?),
     scores AS (
-     SELECT day,name,ms FROM tt_member WHERE day IN dates AND listed=1 AND ms>0
-     UNION ALL SELECT d.day,m.name,d.ms FROM tt_days d JOIN tt_member m ON m.uid=d.uid
-     WHERE d.day IN dates AND m.listed=1 AND d.ms>0),
-    ranked AS (SELECT day,name,ms,ROW_NUMBER() OVER(PARTITION BY day ORDER BY ms DESC,name COLLATE NOCASE) AS rank FROM scores)
-    SELECT day AS date,name,ms,rank FROM ranked WHERE rank=1 ORDER BY day DESC`,
+     SELECT day,name,ms,spent FROM tt_member WHERE day IN dates AND listed=1 AND ${key}>0
+     UNION ALL SELECT d.day,m.name,d.ms,d.spent FROM tt_days d JOIN tt_member m ON m.uid=d.uid
+     WHERE d.day IN dates AND m.listed=1 AND d.${key}>0),
+    ranked AS (SELECT day,name,ms,spent,ROW_NUMBER() OVER(PARTITION BY day ORDER BY ${key} DESC,name COLLATE NOCASE) AS rank FROM scores)
+    SELECT day AS date,name,ms,${room?'spent,':''}rank FROM ranked WHERE rank=1 ORDER BY day DESC`,
     cursor,limit+1,cursor,limit+1,limit+1).all()).results
   }catch(e){if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e}
   return {ok:true,rows:rows.slice(0,limit),me:null,nextBefore:rows.length>limit?rows[limit-1].date:null}
@@ -2194,8 +2197,91 @@ const {ttScores,ttExpireScores}=(()=>{
   }catch(e){if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e}
   return {ok:true,year,days}
  }
- // Never create a profile on a read-only board request. The standings do
- // not contain account identifiers, personal room time, or timer metadata.
+ // Only public aliases, aggregate time and short remaining leases leave
+ // the server. Reads never enroll a participant or mutate the ledger.
+ // A read-only projection of the same leases as advance(). The latest live
+ // tab determines room time. Focus ends at the earlier of its deadline and
+ // its lease expiry. Never sum parallel tabs or start a visit from a read.
+ function roomScores(period,now){
+  const today=dayOf(now),yesterday=shift(today,-1)
+  const day=period==='yesterday'?yesterday:today
+  let from=midnight(day),until=midnight(shift(day,1)),between='m.day=?',args=[day]
+  let room='m.spent',focus='m.ms',include=visitSQL,history=''
+  if(period==='today'&&now-from<grace){
+   // Read just today's indexed rows outside the brief rollover window.
+   // A visitor may be straddling midnight with no new beat yet. Count
+   // just the part of that active lease belonging to the new Pacific day.
+   between='(m.day=? OR (m.day=? AND m.at>=b.cutoff))'
+   args.push(yesterday)
+   room='CASE WHEN m.day=b.today THEN m.spent ELSE 0 END'
+   focus='CASE WHEN m.day=b.today THEN m.ms ELSE 0 END'
+   include='(m.day=b.today AND '+visitSQL+')'
+  }else if(period==='yesterday'){
+   history=` UNION ALL SELECT d.uid,m.name,d.spent,d.ms,0,0 FROM tt_days d JOIN tt_member m
+    ON m.uid=d.uid WHERE d.day=? AND m.listed=1`
+   args.push(yesterday)
+  }else if(period==='all'){
+   from=0;until=now+grace
+   room='m.hours_ms';focus='m.lifetime';include='m.hours_ms>0'
+   between='m.guest<>1 AND (m.hours_ms>0 OR m.at>=b.cutoff)'
+   args=[]
+  }else if(period==='week'){
+   const first=shift(today,-((new Date(today+'T00:00Z').getUTCDay()+6)%7))
+   from=midnight(first)
+   room='(m.spent+COALESCE((SELECT SUM(d.spent) FROM tt_days d WHERE d.uid=m.uid AND d.day>=b.firstDay AND d.day<b.today),0))'
+   focus='(m.ms+COALESCE((SELECT SUM(d.ms) FROM tt_days d WHERE d.uid=m.uid AND d.day>=b.firstDay AND d.day<b.today),0))'
+   include='m.day>=b.firstDay AND '+visitSQL
+   between='m.guest<>1 AND m.day BETWEEN ? AND ?'
+   args=[first,today]
+  }
+  const first=period==='week'?args[0]:day
+  const query=`WITH bounds AS (SELECT ? AS instant,? AS cutoff,? AS opening,? AS closing,? AS today,? AS firstDay),
+   leases AS MATERIALIZED (
+    SELECT m.uid,m.name,${room} AS saved,${focus} AS timed,${include} AS here,
+     b.instant,MAX(m.at,b.opening) AS since,
+     CASE WHEN m.at>=b.cutoff THEN MIN(b.closing,
+      (SELECT MAX(json_extract(value,'$.at'))+${grace} FROM json_each(m.live,'$.tabs'))) END AS roomEnd,
+     CASE WHEN m.at>=b.cutoff THEN MIN(b.closing,
+      (SELECT MAX(MIN(json_extract(value,'$.at')+${grace},json_extract(value,'$.end')))
+       FROM json_each(m.live,'$.tabs'))) END AS focusEnd
+    FROM bounds b CROSS JOIN tt_member m WHERE m.listed=1 AND ${between}),
+   scores AS (
+    SELECT uid,name,saved+COALESCE(MAX(0,MIN(roomEnd,instant)-since),0) AS spent,
+     timed+COALESCE(MAX(0,MIN(focusEnd,instant)-since),0) AS ms,
+     COALESCE(MAX(0,roomEnd-instant),0) AS roomLeft,COALESCE(MAX(0,focusEnd-instant),0) AS focusLeft
+    FROM leases WHERE here OR roomEnd>instant${history})`
+  return {query,params:[now,now-grace,from,until,today,first,...args]}
+ }
+ function roomRank(db,uid,period,now){
+  const {query,params}=roomScores(period,now)
+  return sql(db,query+`
+   SELECT 1+(SELECT COUNT(*) FROM scores WHERE spent>self.spent) AS rank
+   FROM scores self WHERE uid=? AND spent>0`,...params,uid)
+ }
+ async function roomBoard(db,uid,period,now,offset){
+  const {query,params}=roomScores(period,now),limit=50
+  let result
+  try{
+   result=await sql(db,query+`,
+    ranked AS (SELECT *,CASE WHEN spent>0 THEN RANK() OVER(ORDER BY spent DESC) END AS rank FROM scores),
+    page AS (SELECT * FROM ranked ORDER BY spent DESC,name COLLATE NOCASE LIMIT ? OFFSET ?)
+    SELECT name,spent,ms,rank,roomLeft,focusLeft,0 AS kind FROM page
+    UNION ALL SELECT name,spent,ms,rank,roomLeft,focusLeft,1 FROM ranked WHERE uid=?
+    UNION ALL SELECT NULL,NULL,NULL,COUNT(*),NULL,NULL,2 FROM ranked
+    ORDER BY kind,spent DESC,name COLLATE NOCASE`,...params,limit,offset,uid).all()
+  }catch(e){
+   if(!/no such table: tt_(?:member|days)/.test(String(e)))throw e
+   return {ok:true,rows:[],me:null,total:0,nextOffset:null}
+  }
+  const rows=[]
+  let me=null,total=0
+  for(const {name,spent,ms,rank,roomLeft,focusLeft,kind} of result.results){
+   if(kind===2)total=rank
+   else if(kind===1)me={name,spent,ms,rank,roomLeft,focusLeft}
+   else rows.push({name,spent,ms,rank,roomLeft,focusLeft})
+  }
+  return {ok:true,rows,me,total,nextOffset:offset+limit<total?offset+limit:null}
+ }
  async function board(db,uid,period,day,offset){
   let scores=`SELECT uid,name,ms FROM tt_member WHERE listed=1 AND day=? AND ${visitSQL}`,params=[day]
   if(period==='all'){
@@ -2240,18 +2326,19 @@ const {ttScores,ttExpireScores}=(()=>{
   }
   return {ok:true,rows,me,total,nextOffset:offset+pageSize<total?offset+pageSize:null}
  }
- async function profile(db,p,now){
+ async function profile(db,p,now,room=false){
   const today=dayOf(now),yesterday=shift(today,-1),first=shift(today,p.guest===1?-6:-90)
   const days=(await history(db,p,first).all()).results.filter(row=>row.date<p.day)
   if(p.day>=first&&p.spent)days.push(dayRow(p))
-  const mine=days.find(r=>r.date===today)?.ms||0,last=days.find(r=>r.date===yesterday)?.ms||0
+  const key=room?'spent':'ms',overall=room?p.hours_ms:p.lifetime
+  const mine=days.find(r=>r.date===today)?.[key]||0,last=days.find(r=>r.date===yesterday)?.[key]||0
   const pack=[]
-  if(p.listed&&mine)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE listed=1 AND day=? AND ms>?',today,mine))
-  if(p.listed&&last)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM (
+  if(p.listed&&mine)pack.push(room?roomRank(db,p.uid,'today',now):sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE listed=1 AND day=? AND ms>?',today,mine))
+  if(p.listed&&last)pack.push(room?roomRank(db,p.uid,'yesterday',now):sql(db,`SELECT 1+COUNT(*) AS rank FROM (
    SELECT uid FROM tt_member WHERE listed=1 AND day=? AND ms>?
    UNION ALL SELECT d.uid FROM tt_days d JOIN tt_member m ON m.uid=d.uid WHERE m.listed=1 AND d.day=? AND d.ms>?)`,yesterday,last,yesterday,last))
-  if(p.listed&&p.lifetime)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest<>1 AND listed=1 AND lifetime>?',p.lifetime))
-  const ranks=pack.length?(await db.batch(pack)).map(r=>r.results[0].rank):[]
+  if(p.listed&&overall)pack.push(room?roomRank(db,p.uid,'all',now):sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest<>1 AND listed=1 AND lifetime>?',p.lifetime))
+  const ranks=pack.length?(await db.batch(pack)).map(r=>r.results[0]?.rank??null):[]
   const total=p.guest===1?days.reduce((t,d)=>({ms:t.ms+d.ms,spent:t.spent+d.spent,sessions:t.sessions+d.sessions}),{ms:0,spent:0,sessions:0}):
    {ms:p.lifetime,spent:p.hours_ms,sessions:p.completed}
   const active=new Set(days.filter(r=>r.ms>=60000).map(r=>r.date))
@@ -2262,18 +2349,19 @@ const {ttScores,ttExpireScores}=(()=>{
    for(const r of older.results){if(r.day!==cursor)break;streak++;cursor=shift(cursor,-1)}
   }
   return {ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest,days,streak,total,
-   rank:p.listed&&mine?ranks.shift():null,yesterdayRank:p.listed&&last?ranks.shift():null,overall:p.listed&&p.lifetime?ranks.shift():null}
+   rank:p.listed&&mine?ranks.shift():null,yesterdayRank:p.listed&&last?ranks.shift():null,overall:p.listed&&overall?ranks.shift():null}
  }
  async function ttScores(db,uid,guest,data,now=Date.now()){
   if(!uid||typeof guest!=='boolean'||!data||typeof data!=='object')return fail()
-  const {op,name,listed,period='today',offset=0}=data
+  const {op,name,listed,period='today',offset=0}=data,room=data.metric==='room'
   if(!['beat','profile','edit','check','board','claim','year'].includes(op)||
    op==='beat'&&!validBeat(data)||op==='board'&&(!periods.includes(period)||!Number.isSafeInteger(offset)||offset<0||offset>2147483647)||
    op==='edit'&&(typeof listed!=='boolean'||!guest&&!alias(name))||
    op==='check'&&!alias(name)||op==='claim'&&(!data.from||data.from===uid))return fail()
   if(guest&&(op==='check'||op==='claim'))return fail(403,'guest')
   if(op==='year')return yearLog(db,uid,guest,data.year,dayOf(now))
-  if(op==='board'&&period==='champions')return champions(db,dayOf(now),data.before,data.limit)
+  if(op==='board'&&period==='champions')return champions(db,dayOf(now),data.before,data.limit,room)
+  if(op==='board'&&room)return roomBoard(db,uid,period,now,offset)
   if(op==='board')return board(db,uid,period,dayOf(now),offset)
   const keep=guest&&data.keep===true
   let p
@@ -2298,9 +2386,9 @@ const {ttScores,ttExpireScores}=(()=>{
   if(op==='claim'){
    const move=await claim(db,p,data.from,now)
    if(!move)return fail(409,'busy')
-   return {...await profile(db,move.member,now),claimed:move.claimed}
+   return {...await profile(db,move.member,now,room),claimed:move.claimed}
   }
-  return profile(db,p,now)
+  return profile(db,p,now,room)
  }
  async function ttExpireScores(db,now=Date.now()){
   if(new Date(now).getUTCMinutes()>=4)return
@@ -2460,7 +2548,7 @@ const ttAuth=(()=>{
   try{
    const out=await route(db,data,request.headers.get('Authorization')||'',Date.now(),webClient(clientId)?clientId:'')
    // Older browser tabs predate pagination and stringify null ranks.
-   if(data.op==='board'&&['today','yesterday'].includes(data.period)&&!('offset' in data)&&'rows' in out&&out.ok){
+   if(data.op==='board'&&data.metric!=='room'&&['today','yesterday'].includes(data.period)&&!('offset' in data)&&'rows' in out&&out.ok){
     for(const row of out.rows)if(row.rank===null)row.rank='–'
    }
    return reply('status' in out?out.status:(out.ok?200:400),out)

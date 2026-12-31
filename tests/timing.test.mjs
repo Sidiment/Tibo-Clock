@@ -465,7 +465,8 @@ test('A visible timer syncs seconds after start, then twice per minute with no p
  a.run(2*M)
  await settle()
  const initial=a.read().timerUpdate
- assert.equal(initial,0)
+ assert.ok(initial>0,'the acknowledged start lets the board tick immediately')
+ assert.ok(a.calls.filter(r=>r.op==='beat'||r.op==='profile').every(r=>r.metric==='room'))
  for(let s=1;s<=65;s++){
   a.next(1000);a.log.step('work',deadline)
   await settle()
