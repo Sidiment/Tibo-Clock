@@ -1363,8 +1363,7 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttMine b:last-child{margin-left:auto;white-space:nowrap}
 #ttAccount h3{font-size:17px}
 #ttAccount p{color:var(--dquiet);font-size:13px;margin:6px 0 12px}
-#ttAccount :is(#ttLogin,#ttCommit){min-height:41px;font:650 14px var(--ui);padding:5px 16px;border-radius:22px;background:var(--dbtn);color:var(--don)}
-#ttAccount #ttLogin{width:100%;margin-top:16px}
+#ttAccount #ttCommit{min-height:41px;font:650 14px var(--ui);padding:5px 16px;border-radius:22px;background:var(--dbtn);color:var(--don)}
 #ttAccount #ttLogout{margin-top:10px}
 #ttRename label{font-weight:620;display:block;margin-bottom:7px}
 #ttHandle{min-width:0;flex:auto;font:16px var(--ui);color:var(--dink);padding:9px 12px;border-radius:9px;border:1px solid var(--dline);background:var(--dbg)}
@@ -1429,11 +1428,21 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttKeyForm label{font:650 14px var(--ui)}
 #ttKeyForm .ttLine{margin-top:8px}
 #ttKeyForm input:not([type=checkbox]){background:var(--dbg);border:1px solid var(--dline);color:var(--dink);font:16px var(--mono);padding:9px;border-radius:9px;min-width:0;width:100%;height:42px}
-#ttKeyForm .ttCheck{display:flex;align-items:center;gap:8px;margin:14px 0;font:500 13px/1.4 var(--ui)}
 #ttKeyForm .ttAction{background:var(--dbtn);color:var(--don);font:640 14px var(--ui);height:42px;border-radius:10px;padding:0 16px;flex:none}
-#ttKeyForm #ttRegister:disabled{cursor:default}
-#ttCreate{margin-top:6px}
-#ttStay{display:flex;margin:13px auto 0}
+#ttGuest{text-align:center}
+#ttGuest :is(#ttSignIntro,#ttGoogleNotice){max-width:38ch;margin:14px auto 18px;font:14px/1.5 var(--ui);text-wrap:pretty}
+#ttGuest #ttGoogleSignIn{min-height:42px;display:grid;place-items:center;margin:0 auto 16px}
+#ttGuest #ttCarry{width:fit-content;max-width:100%;text-align:left;margin:14px auto}
+#ttGuest #ttCarry small{margin-top:2px}
+#ttGuest #ttStay{display:flex;min-height:40px;width:min(240px,100%);margin:15px auto 0}
+#ttGuest #ttGoogleNotice:not([hidden])~#ttStay{background:var(--dbtn);color:var(--don)}
+#ttGuest #ttLegacy{border-top:1px solid var(--dline);margin-top:17px;padding-top:8px}
+#ttGuest #ttLegacy summary{padding:7px;font:550 12px/1.4 var(--ui)}
+#ttGuest #ttKeyForm{text-align:left;margin:5px 0}
+#ttGuest #ttKeyForm small{margin-top:9px}
+#ttGuest #ttLegacy summary:hover{color:var(--strong)}
+#ttGuest #ttGoogleSignIn button{min-height:40px}
+#dailyDialog:has(#ttAccount:not([hidden]) #ttGuest:not([hidden])){width:min(406px,94vw)}
 #ttYearStatus:empty{display:none}
 
 @media(max-width:1040px){#ttFeatured>span:nth-child(3){display:none}#ttFeatured>span:nth-child(2){padding:0;border:0}}

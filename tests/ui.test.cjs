@@ -6,7 +6,7 @@ const vm=require('node:vm')
 const read=p=>fs.readFileSync(path.join(process.env.RANK_SITE||path.join(__dirname,'..'),p),'utf8')
 const html=read('index.html'),app=read('app.mjs')
 const snippet=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i);assert(i>=0&&j>i);return app.slice(i,j)}
-const code=snippet('function teaShortTime(','function mountDaily(')+snippet('function mountDaily(', '\n}')+'\n}\nconst journal=mountDaily();globalThis.testMode=journal.roomMode'
+const code=snippet('function teaShortTime(','function mountDaily(')+snippet('function mountDaily(', '\n}')+'\n}\nconst journal=mountDaily();globalThis.testMode=journal.roomMode;globalThis.timer=journal.sync'
 const frame=()=>new Promise(setImmediate)
 function make({desktop=false,google=true,signed=false,localOnly=false,query,brokenCopy=false,gis=false}={}){
  const makeEl=()=>({hidden:false,style:{},classList:{toggle(){}},dataset:{},attributes:{},children:[],
@@ -19,7 +19,7 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
  for(const t of html.matchAll(/<[a-z0-9]+\b[^>]*?\bid="([^"]+)"[^>]*>/gi)){
   const id=t[1]
   if(id.startsWith('tt')||id.startsWith('daily'))assert(!nodes[id],'duplicate ID '+id)
-  nodes[id]=makeEl();nodes[id].hidden=t[0].includes(' hidden')
+  nodes[id]=makeEl();nodes[id].id=id;nodes[id].hidden=t[0].includes(' hidden')
  }
  const d=id=>nodes[id]
  const days=Array.from({length:91},(_,i)=>({ms:0,spent:0,sessions:0,date:new Date(Date.UTC(2026,11,30-90+i)).toISOString().slice(0,10)}))
@@ -27,12 +27,15 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
  Object.assign(days.at(-2),{ms:600000,spent:1380000,sessions:1})
  const data={guest:!signed,listed:!signed&&!localOnly,localOnly,online:!localOnly,saved:true,name:signed?'Toby':'matchafox_1234',
   todayMs:3120000,streak:2,yesterdayStreak:1,days,rank:localOnly?null:3,yesterdayRank:localOnly?null:8,total:{ms:3720000,spent:6780000,sessions:3}}
- const env={teaAvatar:{},URL,File,navigator:{clipboard:{async writeText(t){if(brokenCopy)throw Error('Permission denied');copied.push(t)}},share(o){files.push(o)},canShare(){return true}},
+ const intervals=new Map()
+ let now=Date.parse('2026-12-30T12:00:00-08:00')
+ const g={}
+ const env={Date:class extends Date{static now(){return now}},teaAvatar:{},URL,File,navigator:{clipboard:{async writeText(t){if(brokenCopy)throw Error('Permission denied');copied.push(t)}},share(o){files.push(o)},canShare(){return true}},
   document:{getElementById:d,createElement:makeEl,addEventListener(k,fn){listeners[k]=fn},body:makeEl()},
   TiboLog:{read:()=>({...data}),refresh:async()=>listeners.ttchange()},drawTiboCard:(_,s)=>drawn.push(s),
   teaNewFeature:(k,b)=>{b.dot=true;return ()=>{b.dot=false}},
   ttShareUrl:(url,stats)=>{links.push(stats);return url+'-public'},
-  ttGoogle:()=>google,ttLogin:async carry=>{claim=carry;Object.assign(data,{name:'Toby',guest:false,listed:false});listeners.ttchange()},
+  ttGoogle:()=>google,ttPrepareGoogle:accept=>{g.mockLogin=accept},ttLogin:async carry=>{claim=carry;Object.assign(data,{name:'Toby',guest:false,listed:false});listeners.ttchange()},
   ttLogout:async()=>{Object.assign(data,{name:'sleepycat_9999',guest:true,listed:true});listeners.ttchange()},
   ttRequest:async p=>{
    calls.push(p)
@@ -46,14 +49,13 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
    }
   },
   teaPairLink:()=> 'https://example.com/#tea-SECRET',
-  setTimeout:(fn,ms)=>{delayed.push({fn,ms});return delayed.length},clearTimeout(){},setInterval(){},
+  setTimeout:(fn,ms)=>{delayed.push({fn,ms});return delayed.length},clearTimeout(){},setInterval(fn,ms){intervals.set(ms,fn)},
   addEventListener(k,fn){listeners[k]=fn}}
  if(desktop){
   env.matchMedia=()=>({matches:true})
   env.document.body.classList.contains=k=>k==='in-cafe'||k==='focus'&&env.quiet
  }
  env.window=env
- const g={}
  let auth=''
  if(gis){
   const storage=new Map()
@@ -78,7 +80,8 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
   }
  }
  vm.runInNewContext(auth+'\n'+code,env)
- return {g,d,roomMode:(quiet=false)=>{env.quiet=quiet;env.testMode()},click:id=>d(id).click(),record:data,delayed,events:listeners,drawn,calls,copied,links,files,claim:()=>claim,download:()=>download}
+ return {g,d,timer:on=>env.timer('work',on?now+50000:null,false,25),next:n=>{now+=n},tick:ms=>intervals.get(ms)(),
+  hide:v=>{env.document.hidden=v;listeners.visibilitychange()},roomMode:(quiet=false)=>{env.quiet=quiet;env.testMode()},click:id=>d(id).click(),record:data,delayed,events:listeners,drawn,calls,copied,links,files,claim:()=>claim,download:()=>download}
 }
 test('Guest card uses selected day everywhere, never a private room code',async()=>{
  const m=make(),{d,click,drawn}=m
@@ -145,7 +148,7 @@ test('Login with explicit import, duplicate check, signed rename, listing and si
  const m=make(),{d,click}=m
  click('dailyEntry');click('ttProfile')
  assert(!d('ttClaim').checked)
- d('ttClaim').checked=true;await click('ttLogin');assert.equal(m.claim(),true)
+ d('ttClaim').checked=true;await m.g.mockLogin({credential:'mock'});assert.equal(m.claim(),true)
  assert.equal(d('ttRename').hidden,false)
  assert.equal(d('ttListed').checked,false)
  const input=d('ttHandle')
@@ -167,20 +170,21 @@ test('Official GIS UI handoff, opt-in claim, signout and stale popup rejection',
  await frame()
  assert.equal(g.box,'ttGoogleSignIn')
  assert.equal(g.nonce,'a'.repeat(64))
- assert(d('ttLogin').hidden)
- assert(!d('ttLogin').disabled)
+ assert(!d('ttGoogleSignIn').hidden)
+ assert(d('ttGoogleNotice').hidden)
  const stale=g.login
  click('ttDay')
  g.login({credential:'synthetic'})
  await frame()
  assert.equal(calls.length,1)
- click('ttProfile')
+ click('ttProfile');await frame()
  d('ttClaim').checked=true
  g.login({credential:'synthetic'})
  await frame();await frame()
- assert.equal(calls[1].op,'google')
- assert(calls[1].claim)
- assert.equal(calls[1].nonce,g.nonce)
+ assert.equal(calls[1].op,'challenge')
+ assert.equal(calls[2].op,'google')
+ assert(calls[2].claim)
+ assert.equal(calls[2].nonce,g.nonce)
  assert(!record.guest)
  assert.equal(d('ttAlias').textContent,'Toby')
  assert(!d('ttLogout').hidden)
@@ -217,30 +221,88 @@ test('Public winners open directly, paginated by date. Profile independently def
  assert(!d('ttLog').hidden)
  assert(!html.includes('id="sync"'))
 })
-test('First-party key login requires a saved key and clears the secret before sharing',async()=>{
+test('Google is primary, with no SDK call until a guest visits sign-in',async()=>{
+ const m=make({gis:true}),{d,click,g,calls}=m
+ assert.equal(calls.length,0)
+ click('ttUser');await frame()
+ assert.equal(d('dailyHeading').textContent,'Sign in')
+ assert(d('ttPersonal').hidden&&d('ttDetails').hidden)
+ assert(!d('ttGoogleSignIn').hidden&&d('ttGoogleNotice').hidden)
+ assert(!d('ttLegacy').open)
+ assert.equal(calls[0].op,'challenge')
+ const old=g.login
+ click('dailyClose');click('ttUser');await frame()
+ const n=calls.length
+ old({credential:'stale'})
+ await frame()
+ assert.equal(calls.length,n)
+ g.login({credential:'mock'})
+ g.login({credential:'duplicate'})
+ await frame();await frame()
+ assert.equal(calls.filter(c=>c.op==='google').length,1)
+ assert.equal(calls.find(c=>c.op==='google').claim,false)
+ assert.equal(m.record.guest,false)
+})
+test('Google Retry refreshes a stale challenge instead of submitting an expired credential',async()=>{
+ const {d,click,calls,g,delayed}=make({gis:true})
+ click('ttUser');await frame()
+ const before=g.login
+ delayed.find(t=>t.ms===8000).fn()
+ delayed.find(t=>t.ms===9*60000).fn()
+ const refresh=d('ttGoogleSignIn').children[0]
+ assert.equal(refresh.textContent,'Refresh Google sign-in')
+ before({credential:'stale'})
+ await frame()
+ assert.equal(calls.length,1)
+ await refresh.click();await frame()
+ assert.equal(calls.at(-1).op,'challenge')
+ assert.notEqual(g.login,before)
+})
+test('Without a Google client the guest path stays useful and no fake sign-in button appears',async()=>{
+ const {d,click,calls}=make({google:false})
+ click('ttUser')
+ assert(d('ttGoogleSignIn').hidden)
+ assert(!d('ttGoogleNotice').hidden)
+ assert(d('ttCarry').hidden)
+ assert(!d('ttLegacy').open)
+ assert(!html.includes('id="ttCreate"'))
+ assert(!html.includes('id="ttRegister"'))
+ assert.equal(calls.length,0)
+ click('ttStay')
+ assert(!d('ttLog').hidden&&!d('ttPersonal').hidden)
+})
+test('Existing Tibo keys still work and are cleared when leaving the form',async()=>{
  const m=make({gis:true}),{d,click,record,calls}=m
- click('ttUser');click('ttCreate')
- const key=d('ttKeyOut').value
- assert.match(key,/^tt(-[a-f0-9]{5}){8}$/)
- assert(d('ttRegister').disabled)
- assert(!d('ttNewKey').hidden)
- d('ttSaved').checked=true;d('ttSaved').onchange()
- d('ttClaim').checked=true;await click('ttRegister')
+ click('ttUser');await frame()
+ const key='tt-'+Array(8).fill('abcde').join('-')
+ const legacy=d('ttLegacy')
+ legacy.open=true;legacy.ontoggle()
+ d('ttKeyValue').value=key
+ legacy.open=false;legacy.ontoggle()
+ assert.equal(d('ttKeyValue').value,'')
+ legacy.open=true;legacy.ontoggle()
+ d('ttKeyValue').value=key
+ d('ttClaim').checked=true
+ await d('ttKeyForm').onsubmit({preventDefault(){}})
  const request=calls.find(c=>c.op==='tibo')
- assert.equal(request.action,'create');assert(request.claim)
- assert(!record.guest)
- assert.equal(d('ttKeyOut').value,'')
+ assert.equal(request.action,'login')
+ assert(request.claim)
+ assert(!record.guest&&!d('ttLog').hidden)
+ assert.equal(d('ttKeyValue').value,'')
+ assert(!legacy.open)
  click('ttDay');await click('ttCopyCard')
  assert(!m.copied.some(x=>x.includes(key)))
  assert(!JSON.stringify(m.links).includes(request.key))
- await click('ttLogout')
- assert(record.guest)
- click('ttProfile')
- d('ttKeyValue').value=key
- await d('ttKeyForm').onsubmit({preventDefault(){}})
- assert.equal(calls.filter(c=>c.op==='tibo').at(-1).action,'login')
- assert(!record.guest);assert(!d('ttLog').hidden)
- assert.equal(d('ttKeyValue').value,'')
+ await click('ttLogout');assert(record.guest)
+})
+test('A private guest cannot transfer local-only activity via the sign-in flow',async()=>{
+ const m=make({gis:true,localOnly:true})
+ m.click('ttUser');await frame()
+ assert(m.d('ttCarry').hidden)
+ m.d('ttClaim').checked=true
+ m.g.login({credential:'mock'})
+ await frame()
+ assert.equal(m.calls.find(c=>c.op==='google').claim,false)
 })
 test('A first visit never displays a different guest number during assignment',()=>{
  const m=make(),{d}=m
@@ -296,4 +358,73 @@ test('Returning visitor waits for check-in, a private viewer never highlights a 
  assert.equal(m.d('ttPinned').hidden,true)
  assert.equal(m.d('ttPeople').children[0].attributes['data-me'],undefined)
  assert.match(m.d('ttSideHint').textContent,/private/)
+})
+test('Personal time and My stats advance in seconds, independently of public reads',async()=>{
+ const m=make({desktop:true})
+ m.record.roomRunning=true
+ m.timer(true);m.roomMode();await frame()
+ m.click('dailyEntry')
+ const table=m.d('ttTotals'),calendar=m.d('ttMap').children
+ m.next(4000);m.timer(true);m.tick(1000)
+ assert.equal(m.d('dailyLabel').textContent,'52m 04s')
+ assert.equal(table.children[0].children[1].textContent,'1h 30m 04s')
+ assert.equal(table.children[1].children[2].textContent,'1h 02m 04s')
+ assert.equal(m.d('ttMap').children,calendar)
+ assert.equal(m.calls.length,1)
+ m.timer(false);m.next(5000);m.tick(1000)
+ assert.equal(table.children[0].children[1].textContent,'1h 30m 05s')
+ assert.equal(table.children[1].children[1].textContent,'52m')
+})
+test('A verified timer update supersedes an in-flight stale sidebar request and refreshes the expanded board',async()=>{
+ const pending=[]
+ const m=make({desktop:true,query:p=>new Promise(resolve=>pending.push(ms=>{
+  const me={name:m.record.name,ms,rank:1}
+  resolve({ok:true,total:1,rows:[me],me})
+ }))})
+ const value=()=>m.d('ttPeople').children[0].children[2].textContent
+ m.roomMode();m.timer(true)
+ assert.equal(pending.length,1)
+ m.record.timerUpdate=1;m.events.ttchange()
+ assert.equal(pending.length,2)
+ pending[1](5000);await frame()
+ pending[0](0);await frame()
+ assert.equal(value(),'5s')
+ m.click('ttRanks');pending[2](5000);await frame()
+ m.timer(false)
+ assert.equal(pending.length,3)
+ m.record.timerUpdate=2;m.events.ttchange()
+ pending[3](64000);await frame()
+ assert.equal(m.d('ttMine').children[2].textContent,'1m 04s')
+ assert.equal(pending.length,4)
+ m.click('dailyClose')
+ pending[4](64000);await frame()
+ assert.equal(value(),'1m 04s')
+})
+test('The visible list resumes after hidden timer progress and private timers never poll every second',async()=>{
+ const m=make({desktop:true})
+ m.roomMode();await frame();m.timer(true)
+ m.hide(true);m.next(45000);m.record.timerUpdate=4;m.events.ttchange()
+ m.tick(60000);assert.equal(m.calls.length,1)
+ m.hide(false);await frame()
+ assert.equal(m.calls.filter(c=>c.period==='today').length,2)
+ const p=make({desktop:true,localOnly:true})
+ p.roomMode();await frame();p.timer(true)
+ for(let i=0;i<30;i++){p.next(1000);p.timer(true);p.tick(1000)}
+ assert.equal(p.calls.length,1)
+})
+test('A timer update refreshes the authenticated row beyond the first 50 without collapsing loaded pages',async()=>{
+ const rows=Array.from({length:65},(_,i)=>({name:'Guest'+i,ms:0,rank:null}))
+ let me=rows[64]
+ const m=make({desktop:true,query:p=>({ok:true,me,rows:rows.slice(p.offset,p.offset+50),total:65,nextOffset:p.offset?null:50})})
+ m.roomMode();await frame();await m.click('ttMore')
+ m.d('ttScroll').scrollTop=2100
+ me={...me,ms:3667000,rank:1}
+ rows.pop();rows.unshift(me)
+ m.record.timerUpdate=1;m.events.ttchange();await frame()
+ const people=m.d('ttPeople').children
+ assert.equal(m.calls.length,3)
+ assert.equal(m.calls.at(-1).offset,40)
+ assert.equal(people.find(item=>item.attributes['data-me']).children[2].textContent,'1h 01m 07s')
+ assert.ok(people.length>50)
+ assert.equal(m.d('ttScroll').scrollTop,2100)
 })

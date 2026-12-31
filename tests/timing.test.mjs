@@ -16,12 +16,14 @@ function client(options={}){
  const state={time:noon,signed:false,local:false,db:memory(),changes:0,calls:[],hooks:{},...options}
  const root={crypto,Event,Date:class extends Date{ static now(){return state.time} },
   navigator:{onLine:true},localStorage:state.db,
+  document:{hidden:false,addEventListener:(type,cb)=>{state.hooks[type]=cb}},
   ttSigned:()=>state.signed,ttLocalOnly:()=>state.local,
   ttRequest:async(body,keep)=>{state.calls.push({...body,keep});return state.handler?.(body)??{ok:true}},
   addEventListener:(event,cb)=>{state.hooks[event]=cb},
   dispatchEvent:e=>{if(e.type==='ttchange')state.changes++},
   setInterval:(f,n)=>{assert.equal(n,60000);state.pulse=f}
  }
+ state.hide=hidden=>{root.document.hidden=hidden;state.fire('visibilitychange')}
  state.fire=(event,e={})=>{
   if(event==='offline')root.navigator.onLine=false
   if(event==='online')root.navigator.onLine=true
@@ -454,4 +456,52 @@ test('New guests wait for the verified number, returning guests and private jour
  assert.equal(b.read().pendingName,false);assert.equal(b.read().name,'tibo517')
  const c=client({local:true})
  assert.equal(c.read().pendingName,false)
+})
+test('A visible timer syncs seconds after start, then twice per minute with no per-second writes',async t=>{
+ const db=database(t),a=client({handler:data=>scores(db,'g',true,data,a.time)})
+ const mine=async()=>(await scores(db,'g',true,{op:'board',period:'today'},a.time)).me
+ await settle()
+ const deadline=a.time+2*M
+ a.run(2*M)
+ await settle()
+ const initial=a.read().timerUpdate
+ assert.equal(initial,0)
+ for(let s=1;s<=65;s++){
+  a.next(1000);a.log.step('work',deadline)
+  await settle()
+  if(s===4)assert.equal((await mine()).ms,0)
+  if(s===5){
+   const me=await mine()
+   assert.equal(me.ms,5000)
+   assert.equal(me.rank,1)
+   assert.ok(a.read().timerUpdate>initial)
+  }
+ }
+ assert.deepEqual(a.calls.filter(r=>r.event==='tick').map(r=>r.left),[0,115000,85000,55000])
+ assert.equal((await mine()).ms,65000)
+ const latest=a.read().timerUpdate
+ a.next(1000);a.stop();await settle()
+ assert.equal((await mine()).ms,66000)
+ assert.ok(a.read().timerUpdate>latest)
+ const count=a.calls.length
+ for(let i=0;i<20;i++){a.next(1000);a.log.step('work',null)}
+ await settle()
+ assert.equal(a.calls.length,count)
+})
+test('Switching tabs catches up a running or just-finished session without requiring reload',async t=>{
+ const db=database(t),a=client({handler:data=>scores(db,'g',true,data,a.time)})
+ await settle();a.run(2*M);await settle()
+ a.hide(true);a.next(32000);a.hide(false);await settle()
+ assert.equal(a.read().todayMs,32000)
+ const first=a.read().timerUpdate
+ assert.ok(first>0)
+ const n=a.calls.length
+ for(let i=0;i<4;i++){a.hide(true);a.next(1000);a.hide(false)}
+ await settle();assert.equal(a.calls.length,n)
+ a.hide(true);a.next(87000);a.hide(false);await settle()
+ assert.equal(a.calls.filter(r=>r.event==='finish').length,1)
+ assert.ok(a.read().timerUpdate>first)
+ assert.equal(a.read().sessions,1)
+ assert.equal(a.read().todayMs,2*M)
+ assert.equal((await scores(db,'g',true,{op:'board',period:'today'},a.time)).me.ms,2*M)
 })

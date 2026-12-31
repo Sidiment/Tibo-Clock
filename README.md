@@ -16,7 +16,9 @@ Open your nickname to see **My stats**, share today or yesterday, or save your *
 
 Guests get a numbered nickname without signing up. Verified totals are stored under a random ID. Guest history is tied to this browser, so clearing site data can disconnect you from it. Open **My stats** to hide your name and scores from all boards. Visitors using Do Not Track, Global Privacy Control or the usage opt-out can browse public boards while keeping guest records on their device.
 
-**Sign in** lets you create a private Tibo key, choose a unique name and return on a different device. Store your key in a password manager. Anyone with the key can use the account, and there is no email recovery. Moving verified guest time is optional. When dates overlap, each daily metric takes the larger value.
+**Sign in** offers Google when configured. Existing key holders can still use **Use a saved key**. Keep the original key private. A Google sign-in and a previous key are separate accounts. Moving verified guest time is optional. When dates overlap, each daily metric takes the larger value.
+
+A reload in the same tab keeps the timer deadline or paused time and tries to resume previously playing built-in audio. If the browser needs a tap, select **Resume**. External players use their own playback rules. Personal time updates in seconds. A visible timer sends its first progress after about five seconds, then about every 30 seconds and when paused or completed. The leaderboard shows verified progress.
 
 ### Room leaderboard
 

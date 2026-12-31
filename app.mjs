@@ -436,7 +436,7 @@ const roomSpeech=(()=>{
 // Tibo Time • device-bound guest record, optional Google sign-in.
 // This closure sends only a random guest or app session key to our Worker.
 // Neither value goes into a shared link, a chat message, or an analytics event.
-const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMakeKey,ttPrepareGoogle}=(()=>{
+const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPrepareGoogle,ttDismissGoogle}=(()=>{
  if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID)return {ttGoogle:()=>false,ttLocalOnly:()=>true,ttSigned:()=>false}
  const audience=''
  const idKey='tibo-time.identity.v1',deviceKey='tibo-time.anonymous.v1'
@@ -449,6 +449,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   if(!valid(x)){x=random();set(deviceKey,x)}
   return x
  }
+ const anonymousLogin=random()
  let guest=guestKey(),auth=get(idKey),identity=0,expired=auth==='expired'
  const signed=()=>valid(auth)
  const localOnly=()=>!signed()&&(expired||get('tibo-time.usage-off.v1')==='1'||navigator.globalPrivacyControl===true||
@@ -465,7 +466,8 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   if(!signed()&&localOnly()&&!['board','challenge','google','tibo'].includes(data.op))return {ok:false,error:'local'}
   if(!signed()&&['beat','profile','edit'].includes(data.op))data={...data,keep:true}
   const revision=identity,priv=signed()
-  const key=priv?'Bearer '+auth:'Guest '+(localOnly()&&['board','tibo'].includes(data.op)?random():guest)
+  const source=!localOnly()?guest:['challenge','google'].includes(data.op)?anonymousLogin:random()
+  const key=priv?'Bearer '+auth:'Guest '+source
   const res=await fetch(new URL('/study',cloudFeed),{
    method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',
    headers:{'Content-Type':'application/json','Authorization':key},
@@ -477,7 +479,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   if(!res.ok||result.ok!==true)return {ok:false,error:result.error||'unavailable'}
   return result
  }
- let script,prepared=null,current=0,receipt=null
+ let script,current=0,timeout
  function gis(){
   if(window.google?.accounts?.id)return Promise.resolve(window.google.accounts.id)
   if(!script)script=new Promise((resolve,reject)=>{
@@ -485,69 +487,77 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
    el.src='https://accounts.google.com/gsi/client';el.async=true
    const alarm=setTimeout(()=>{el.remove();script=null;reject(Error('timeout'))},14000)
    el.onerror=()=>{clearTimeout(alarm);el.remove();script=null;reject(Error('blocked'))}
-   el.onload=()=>{clearTimeout(alarm);resolve(window.google?.accounts?.id)}
+   el.onload=()=>{
+    const id=window.google?.accounts?.id
+    if(!id){el.onerror();return}
+    clearTimeout(alarm);resolve(id)
+   }
    document.head.append(el)
   })
   return script
  }
- // Mount Google's official button only when the visitor opens the sign-in pane.
- async function prepare(){
-  if(!available()||signed())return
-  const old=document.getElementById('ttLogin')
-  if(!old)return
-  let box=document.getElementById('ttGoogleSignIn')
-  if(!box){
-   box=document.createElement('div');box.id='ttGoogleSignIn'
-   box.style.cssText='display:grid;justify-items:center;width:100%;margin:6px auto;min-height:40px;align-items:center'
-   old.after(box);old.hidden=true;old.style.display='none'
-  }
-  if(prepared&&prepared.revision===identity&&Date.now()<prepared.until&&box.querySelector('iframe'))return
+ // Load Google's button only on a guest's explicit visit to the sign-in panel.
+ // A popup belongs to that visit. Closing it must invalidate its callback even
+ // if the panel is reopened before the old popup returns.
+ function dismiss(){
+  current++;clearTimeout(timeout)
+  document.getElementById('ttGoogleSignIn')?.replaceChildren()
+ }
+ async function prepare(accept){
+  const box=document.getElementById('ttGoogleSignIn')
+  if(!box||box.hidden||!available()||signed()||typeof accept!=='function')return
+  clearTimeout(timeout)
   const round=++current,rev=identity
-  prepared=null;box.textContent='Connecting to Google…'
+  const active=()=>round===current&&rev===identity&&!signed()&&document.getElementById('dailyDialog')?.open&&
+   !document.getElementById('ttAccount')?.hidden&&!box.hidden
+  const retry=(text='Google unavailable · Retry')=>{
+   if(!active())return
+   current++;clearTimeout(timeout)
+   const btn=document.createElement('button')
+   btn.type='button';btn.className='ttPill';btn.textContent=text;btn.onclick=()=>prepare(accept)
+   box.replaceChildren(btn)
+  }
+  box.textContent='Connecting to Google…'
   try{
    const [id,challenge]=await Promise.all([gis(),request({op:'challenge'})])
-   if(round!==current||rev!==identity)return
+   if(!active())return
    if(!id||!challenge.ok||!valid(challenge.nonce))throw Error()
    const {nonce}=challenge
-   prepared={revision:rev,until:Date.now()+8*60000}
    id.initialize({client_id:audience,nonce,auto_select:false,ux_mode:'popup',itp_support:false,
     callback:response=>{
-     if(rev!==identity||round!==current||!response.credential||signed())return
-     if(!document.getElementById('dailyDialog')?.open||document.getElementById('ttAccount')?.hidden)return
-     receipt={nonce,credential:response.credential}
-     old.click()
-     receipt=null
+     if(!active()||box.inert||typeof response?.credential!=='string'||!response.credential)return
+     clearTimeout(timeout);current++
+     box.textContent='Signing in…'
+     accept({nonce,credential:response.credential})
     }})
    box.replaceChildren()
    id.renderButton(box,{type:'standard',theme:'outline',size:'large',shape:'pill',text:'continue_with',width:240})
-  }catch{
-   if(round!==current||rev!==identity)return
-   const retry=document.createElement('button')
-   retry.type='button';retry.textContent='Google unavailable · Retry';retry.onclick=prepare;box.replaceChildren(retry)
-  }
+   timeout=setTimeout(()=>{
+    if(!active())return
+    if(!box.querySelector('iframe')){retry();return}
+    timeout=setTimeout(()=>retry('Refresh Google sign-in'),9*60000)
+   },8000)
+  }catch{retry()}
  }
- async function login(claim){
-  const proof=receipt
-  if(!proof||signed()||!available())throw Error('Please use the Google button.')
-  receipt=prepared=null
+ async function login(claim,proof){
+  if(!valid(proof?.nonce)||!proof.credential||signed()||!available())throw Error('Please use the Google button.')
   const original=identity,keep=!!claim&&!localOnly()
   try{
    await globalThis.TiboLog?.leave?.()
    if(identity!==original)throw Error()
-   const result=await request({op:'google',...proof,claim:keep})
+   const result=await request({op:'google',nonce:proof.nonce,credential:proof.credential,claim:keep})
    if(!result.ok||!valid(result.session)||original!==identity)throw Error()
    changed(result.session,keep&&result.claimed===true)
   }catch{
-   if(original===identity){globalThis.TiboLog?.reset();void prepare()}
+   if(original===identity)globalThis.TiboLog?.reset()
    throw Error('Sign-in could not be verified. Please try again.')
   }
  }
- // Only a signed-in session persists, never the reusable sign-in key.
- function makeKey(){return 'tt-'+random().slice(0,40).match(/.{5}/g).join('-')}
+ // Existing key accounts remain accessible. All new sign-ins use Google.
  async function keyLogin(action,input,claim){
   const key=String(input).trim().toLowerCase().replace(/^tt-/,'').replace(/[-\s]/g,'')
   if(!/^[a-f0-9]{40}$/.test(key))throw Error('Paste the entire Tibo key, including all eight groups.')
-  if(signed()||!['create','login'].includes(action))throw Error('Already signed in.')
+  if(signed()||action!=='login')throw Error('Already signed in.')
   const original=identity,keep=!!claim&&!localOnly()
   try{
    await globalThis.TiboLog?.leave?.()
@@ -570,7 +580,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
    if(rev===identity){
     changed('')
     try{window.google?.accounts?.id?.disableAutoSelect()}catch{}
-    prepared=null;receipt=null;current++
+    dismiss()
    }
   }
  }
@@ -583,7 +593,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
    window.dispatchEvent(new Event('ttchange'))
   }else if(e.key===deviceKey&&valid(e.newValue))guest=e.newValue
  })
- return {ttSigned:signed,ttLocalOnly:localOnly,ttRequest:request,ttLogin:login,ttLogout:logout,ttGoogle:available,ttKeyLogin:keyLogin,ttMakeKey:makeKey,ttPrepareGoogle:prepare}
+ return {ttSigned:signed,ttLocalOnly:localOnly,ttRequest:request,ttLogin:login,ttLogout:logout,ttGoogle:available,ttKeyLogin:keyLogin,ttPrepareGoogle:prepare,ttDismissGoogle:dismiss}
 })()
 
 // Tea Time • Pacific study days. The private guest journal is independent of
@@ -827,6 +837,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   }
   const localOnly=local()
   return {todayMs:t.ms,sessions:t.sessions,streak,yesterdayStreak,saved:guest?!!db:success,days,total,
+   roomRunning:active&&here,timerUpdate:meta.timerUpdate||0,
    awaitingVisit:!localOnly&&connected()&&!latest,
    pendingName:guest&&!localOnly&&connected()&&!meta.name&&!load(firstSync)&&!latest,
    guest,name:guest?name():meta.name||'Member',listed:!localOnly&&(meta.listed??guest),localOnly,online:success&&connected()&&!localOnly,
@@ -878,7 +889,12 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
       fence=snapshot||at
       for(const [k,v] of records)if(v[1]<=fence)records.delete(k)
      }
-    }else if(fresh)ack=at
+    }else if(fresh){
+     ack=at
+     // A timer change is visible on the public board only after the
+     // server has saved this beat. A local tick never grants a rank.
+     if(data.work&&data.event!=='start'&&data.event!=='leave')meta.timerUpdate=id
+    }
     signal()
     return result
    }catch{
@@ -904,7 +920,12 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
   const end=mode==='work'&&valid(deadline)&&deadline>now&&deadline-now<=limit?deadline:null
   const changed=(work?.end??null)!==end
   observe(now,changed)
-  if(!changed)return
+  if(!changed){
+   // Piggyback on the visible countdown. Make a short first session visible
+   // promptly, then sync twice a minute. Hidden tabs use the normal pulse.
+   if(work&&!root.document?.hidden&&work.end-now>1500&&now-lastBeat>=(lastBeat===work.start?5000:30000))beat('tick',now)
+   return
+  }
   const old=work
   work=end?{start:now,end,id:uuid()}:null
   if(old)beat(now>=old.end?'finish':'pause',now,old)
@@ -987,6 +1008,16 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttMak
  root.addEventListener?.('online',()=>{
   if(!active)return
   arrival=last=persisted=Date.now();stay=uuid();here=true;pulse(true)
+ })
+ root.document?.addEventListener?.('visibilitychange',()=>{
+  if(!active)return
+  const now=Date.now()
+  // A backgrounded tab may suspend its timers. Check the real deadline
+  // and renew the server lease when it becomes visible again.
+  if(root.document.hidden){observe(now,true);return}
+  if(work&&work.end<=now){transition('work',null,now);return}
+  if(work&&now-lastBeat>=15000){observe(now,true);beat('tick',now)}
+  else if(now-lastBeat>=45000||now<lastBeat)pulse()
  })
  root.addEventListener?.('pagehide',()=>{
   if(!active)return
@@ -1261,13 +1292,21 @@ function mountDaily(){
  let view='ttDay',previous=false,period='today',generation=0,checking=0,wait=0
  let lastRead=0,baseTime=0,settings=false,busy=false,selected='',stamp='',info=''
  const refresh=()=>Promise.resolve(log.refresh?.()).catch(()=>{})
+ // Keep seconds visible while time is advancing. Stable widths also keep
+ // the nickname and the timer controls from jumping around every second.
+ function precise(ms){
+  const sec=Math.floor(ms/1000),min=Math.floor(sec/60)
+  const pad=n=>String(n).padStart(2,'0')
+  if(!min)return sec+'s'
+  return (min>=60?Math.floor(min/60)+'h '+pad(min%60):min)+'m '+pad(sec%60)+'s'
+ }
  function label(now=Date.now(),force=false){
   if(force||!lastRead||now-lastRead>=15000||now<lastRead){
    record=log.read(now)
    if(record.pendingName)record={...record,name:'Guest'}
    baseTime=record.todayMs;lastRead=now
   }
-  const elapsed=short(baseTime+(running?Math.max(0,now-lastRead):0))
+  const elapsed=running?precise(baseTime+Math.max(0,now-lastRead)):elapsedLabel(baseTime)
   const name=record.name||'',place=rank(record.rank)
   const title=(name?name+' · ':'')+elapsed+' focused today'+(place&&!focused()?' · '+place+' today':'')+
    (record.overall&&!focused()?' · '+rank(record.overall)+' all time':'')+' · My stats'
@@ -1283,25 +1322,26 @@ function mountDaily(){
  }
  function identity(){
   const guest=record.guest!==false,local=record.localOnly
-  set('dailyHeading',view==='ttRanks'?'Leaderboard':record.name||'My desk')
-  by('ttPersonal').hidden=view==='ttRanks'
+  const signing=guest&&view==='ttProfile',google=signing&&canLogin()
+  set('dailyHeading',signing?'Sign in':view==='ttRanks'?'Leaderboard':record.name||'My desk')
+  by('ttPersonal').hidden=signing||view==='ttRanks'
   by('ttPolicy').hidden=view!=='ttHistory'&&(view!=='ttProfile'||guest)
-  by('ttDetails').hidden=view==='ttRanks'||view==='ttYear'
+  by('ttDetails').hidden=signing||view==='ttRanks'||view==='ttYear'
   set('ttProfile',guest?'Sign in':'Account')
   by('ttProfile').hidden=view==='ttProfile'
   by('ttGuest').hidden=!guest
-  by('ttLogin').hidden=true
-  by('ttRegister').disabled=busy||!by('ttSaved').checked
-  by('ttEnter').disabled=busy
-  by('ttStay').hidden=!guest
-  by('ttCarry').hidden=!!local
+  by('ttSignIntro').hidden=by('ttGoogleSignIn').hidden=!google
+  by('ttGoogleSignIn').inert=busy
+  by('ttGoogleNotice').hidden=!signing||google
+  by('ttStay').disabled=by('ttEnter').disabled=claim.disabled=busy
+  by('ttCarry').hidden=!!local||!signing||(!google&&!by('ttLegacy').open)
   by('ttRename').hidden=guest
   by('ttLogout').hidden=guest
   if(guest){handle.value='';say(nameNote)}
   else if(!settings&&record.online!==false){handle.value=record.name;say(nameNote,simpleName)}
   const editable=record.online!==false||guest
   handle.disabled=busy||!editable;by('ttCommit').disabled=busy||!editable
-  by('ttLogin').disabled=by('ttLogout').disabled=busy
+  by('ttLogout').disabled=busy
   by('ttOpt').hidden=!!local
   listed.disabled=busy||!editable
   if(!busy)listed.checked=!!record.listed
@@ -1397,17 +1437,31 @@ function mountDaily(){
    list.append(cell)
   }
  }
+ function liveTotals(now=Date.now()){
+  const today=record.days.at(-1),total=record.total||today
+  const delta=Math.max(0,now-lastRead),rows=by('ttTotals').children
+  // Patch the four live cells only. Rebuilding the whole calendar once
+  // a second would steal focus from keyboard users and reset selection.
+  for(const [index,key,active] of [[0,'spent',record.roomRunning],[1,'ms',running]]){
+   if(!active||!rows[index])continue
+   for(const [col,value] of [[1,today[key]],[2,total[key]]]){
+    const cell=rows[index].children[col],text=precise((value||0)+delta)
+    if(cell.textContent!==text)cell.textContent=text
+   }
+  }
+ }
  function historyView(){
   const today=record.days.at(-1),total=record.total||today
   set('ttTotalTitle','All time')
   const table=by('ttTotals')
   table.replaceChildren()
   for(const [field,t,a] of [['In room',short(today.spent||0),short(total.spent||0)],
-   ['Focused',short(today.ms),short(total.ms)],['Sessions',today.sessions,total.sessions],
+   ['Focused',elapsedLabel(today.ms),elapsedLabel(total.ms)],['Sessions',today.sessions,total.sessions],
    ['Rank',rank(record.rank)||'—',rank(record.overall)||'—']]){
    const tr=el('tr',''),th=el('th',field)
    th.scope='row';tr.append(th,el('td',String(t)),el('td',String(a)));table.append(tr)
   }
+  liveTotals()
   week()
   const map=by('ttMap'),days=record.days.slice(-91)
   set('ttStreak',record.streak+'-day streak')
@@ -1449,10 +1503,36 @@ function mountDaily(){
  const focused=()=>document.body?.classList?.contains?.('focus')
  const sideVisible=()=>wide?.matches&&document.body?.classList?.contains?.('in-cafe')&&!focused()&&!document.hidden
  let sidePeriod='today',sideTicket=0,sideNext=null,sidePending=false,sideAt=0,sideOwner='',sideDay='',sideCount=0
- let afterTimer=false,sideReady=false
- const elapsedLabel=ms=>ms>0&&ms<1000?'<1s':short(ms)
+ let lastTimerUpdate=0,sideReady=false,boardAt=0
+ const elapsedLabel=ms=>ms>0&&ms<1000?'<1s':Math.floor(ms/1000)%60?precise(ms):short(ms)
+ // For a long list, renew one visible window plus the authenticated You
+ // row. Preserve previously opened pages instead of snapping back to #1.
+ const detailsByRow=new WeakMap()
+ async function rankingPage(period,offset,container,scroller){
+  const count=container.children.length
+  const keep=!offset&&count>50&&scroller.scrollTop>0
+  const start=keep?Math.max(0,Math.floor(scroller.scrollTop/(container.children[0].offsetHeight||42))-10):offset
+  const result=await ttRequest({op:'board',period,offset:start})
+  if(!keep||!result?.ok||!Array.isArray(result.rows)||!Number.isSafeInteger(result.total))return result
+  const rows=Array.from(container.children,node=>detailsByRow.get(node)).slice(0,result.total)
+  const displaced=rows.splice(start,result.rows.length,...result.rows)
+  // Moving between pages may displace a previously loaded participant.
+  // Reuse the authoritative self row even when it crossed this boundary.
+  if(result.me&&displaced.some(row=>row?.name===result.me.name))rows.push(result.me)
+  const fresh=new Map(result.rows.map(r=>[r.name,r]))
+  if(result.me)fresh.set(result.me.name,result.me)
+  const names=new Set(),updated=[]
+  for(const row of rows){
+   if(!row||names.has(row.name))continue
+   names.add(row.name)
+   updated.push(fresh.get(row.name)||row)
+  }
+  updated.sort((a,b)=>b.ms-a.ms)
+  return {...result,rows:updated,nextOffset:updated.length<result.total?updated.length:null}
+ }
  function memberRow(row,mine){
   const item=el('div',''),position=el('span',row.rank?String(row.rank):'–')
+  detailsByRow.set(item,row)
   item.className='ttStudent';item.setAttribute('role','listitem')
   item.toggleAttribute('data-unranked',!row.rank)
   position.dataset.rank=String(row.rank||0)
@@ -1485,7 +1565,7 @@ function mountDaily(){
   const ticket=++sideTicket,offset=append?sideNext:0
   sidePending=true;sidebarRetry.hidden=true;more.disabled=true
   try{
-   const result=await ttRequest({op:'board',period:sidePeriod,offset})
+   const result=await rankingPage(sidePeriod,offset,roster,viewport)
    if(ticket!==sideTicket||!sideVisible())return
    if(!result?.ok||!Array.isArray(result.rows))throw Error()
    const {rows,me}=result
@@ -1533,13 +1613,13 @@ function mountDaily(){
     return
    }
   }
-  if(!sideReady&&record.online){
-   sideReady=true;force=true
-   if(sidePending){sideTicket++;sidePending=false}
-  }
-  // Do not reorder the list under someone reading an older page.
-  if(!force&&sideCount>50&&viewport.scrollTop>0)return
-  if(force||Date.now()-sideAt>=55000||!sideAt)void loadSide()
+  if(!sideReady&&record.online){sideReady=true;force=true}
+  // A pre-save read may still be in flight. Never let it overwrite the
+  // response for a newer, confirmed timer update.
+  if(force&&sidePending){sideTicket++;sidePending=false}
+  // Active timers already trigger a read after each acknowledged beat.
+  const cadence=running&&record.online&&record.listed?90000:55000
+  if(force||!sideAt||Date.now()-sideAt>=cadence)void loadSide()
  }
  function roomMode(){
   const quiet=!!focused()
@@ -1628,9 +1708,10 @@ function mountDaily(){
   older.disabled=true;retry.hidden=true
   try{
    const page=hall?(earlier&&cursor?{before:cursor}:{}):{offset:earlier&&cursor?cursor:0}
-   const result=await ttRequest({op:'board',period,...page})
+   const result=hall?await ttRequest({op:'board',period,...page}):await rankingPage(period,page.offset,rowsEl,list)
    if(ticket!==generation||!dialog.open||view!=='ttRanks')return
    if(!result?.ok||!Array.isArray(result.rows))throw Error('No scores')
+   boardAt=Date.now()
    const {rows,me}=result
    const lines=rows.map(row=>{
     const tr=el('tr',''),place=el('td','')
@@ -1639,6 +1720,7 @@ function mountDaily(){
      const badge=el('b',row.rank?String(row.rank):'–')
      badge.dataset.rank=String(row.rank||0);place.append(badge)
     }
+    detailsByRow.set(tr,row)
     tr.toggleAttribute('data-me',row.name===me?.name)
     tr.append(place,el('td',row.name),el('td',elapsedLabel(row.ms)))
     return tr
@@ -1654,11 +1736,11 @@ function mountDaily(){
    let note=rows.length?'Only verified focus time counts. Days reset at midnight PT.':'No focus times yet.'
    if(hall)note=rows.length?'First place for each completed day with public scores. Midnight PT.':'The first winner appears after a day with public scores ends at midnight PT.'
    else if(record.localOnly||!record.listed)note+=' Your score is private.'
-   else if(!me&&period==='today'&&running)note+=' Your timer is running. Scores update about once a minute.'
+   else if(!me&&period==='today'&&running)note+=' Your timer is running. Scores sync as you focus.'
    else if(!me&&period==='today'&&record.todayMs>0)note='Only verified focus time counts. Older or offline time stays in My stats.'
    else if(!me&&period==='today')note+=' Start a work timer to earn a rank.'
    else if(!me&&period==='all'&&record.total?.ms>0)note='Only verified focus time counts toward the all-time board.'
-   else if(me&&!me.rank&&period==='today')note=running?'Scores update about once a minute.':'Start a work timer to earn a rank.'
+   else if(me&&!me.rank&&period==='today')note=running?'Scores sync as you focus.':'Start a work timer to earn a rank.'
    else if(me?.rank&&period!=='yesterday'){
     const above=rows.filter(row=>row.ms>me.ms).at(-1)
     if(above&&above.rank===me.rank-1)note=Math.ceil((above.ms-me.ms+1)/60000)+' min to pass #'+above.rank+' at their current time.'
@@ -1673,7 +1755,11 @@ function mountDaily(){
  function display(now=Date.now()){
   label(now,true)
   if(hallDate&&hallDate!==journalDate()){announceYear();featured()}
-  syncSide(afterTimer);afterTimer=false
+  const progress=!!record.timerUpdate&&record.timerUpdate!==lastTimerUpdate
+  lastTimerUpdate=record.timerUpdate||0
+  const expanded=dialog.open&&view==='ttRanks'
+  if(!expanded)syncSide(progress)
+  else if(progress)sideAt=0
   if(!dialog.open)return
   const key=[record.guest,record.name,record.days.at(-1).date].join('/')
   const changed=info!==key
@@ -1681,12 +1767,15 @@ function mountDaily(){
   identity()
   if(view==='ttDay')draw()
   if(view==='ttHistory')historyView()
-  if(view==='ttRanks'&&changed)board()
+  if(expanded){
+   if(changed)board()
+   else if(progress&&(period==='today'||period==='all'))board(false)
+  }
   if(view==='ttYear'&&changed)yearView()
   if(changed&&!record.guest)clearKey()
  }
  function show(next){
-  if(next!=='ttProfile')clearKey()
+  if(next!=='ttProfile'){clearKey();dismissGoogle()}
   view=next;generation++;stamp='';checking++;settings=false;clearTimeout(wait)
   for(const [id,pane] of Object.entries(panels)){if(id!=='ttRanks')press(id,id===view);by(pane).hidden=id!==view}
   say(status);resetHint();label(Date.now(),true)
@@ -1696,7 +1785,7 @@ function mountDaily(){
   if(view==='ttHistory')historyView()
   if(view==='ttRanks')board()
   if(view==='ttYear'){annualDot?.();yearView()}
-  if(view==='ttProfile'&&record.guest&&canLogin()&&typeof ttPrepareGoogle==='function')void ttPrepareGoogle()
+  if(view==='ttProfile'&&record.guest)prepareGoogle()
   dialog.scrollTop=0
  }
  for(const id of Object.keys(panels))by(id).onclick=()=>show(id===view&&id==='ttProfile'?'ttDay':id)
@@ -1725,8 +1814,8 @@ function mountDaily(){
  dialog.addEventListener('close',()=>{
   generation++;checking++;clearTimeout(wait);settings=false
   clearKey();by('ttYearBook').replaceChildren()
-  dialog.querySelector('details').open=false
-  resetHint();label(Date.now(),true)
+  dismissGoogle();by('ttDetails').open=false;claim.checked=false
+  resetHint();label(Date.now(),true);syncSide()
  })
  // Check availability without touching the public name. Save still enforces uniqueness.
  const valid=s=>/^[A-Za-z0-9_]{3,20}$/.test(s)
@@ -1770,62 +1859,59 @@ function mountDaily(){
  }
  by('ttRename').onsubmit=e=>{e.preventDefault();return edit(true)}
  listed.onchange=()=>edit(false)
+ const dismissGoogle=()=>{if(typeof ttDismissGoogle==='function')ttDismissGoogle()}
+ const prepareGoogle=()=>{
+  if(canLogin()&&typeof ttPrepareGoogle==='function')void ttPrepareGoogle(signIn)
+ }
  function clearKey(){
-  by('ttKeyValue').value='';by('ttKeyOut').value='';by('ttKeyOut').type='password'
-  by('ttKeyWelcome').hidden=false;by('ttNewKey').hidden=true
-  by('ttSaved').checked=false;by('ttRegister').disabled=true;set('ttReveal','Show')
+  by('ttKeyValue').value='';by('ttLegacy').open=false
  }
- by('ttCreate').onclick=()=>{
-  if(busy)return
-  clearKey()
-  if(typeof ttMakeKey!=='function'){say(status,'Sign-in needs a secure browser.',true);return}
-  say(status)
-  by('ttNewKey').hidden=false;by('ttKeyWelcome').hidden=true
-  by('ttKeyOut').value=ttMakeKey()
+ by('ttLegacy').ontoggle=()=>{
+  if(!by('ttLegacy').open)by('ttKeyValue').value=''
+  if(dialog.open&&view==='ttProfile'&&record.guest)identity()
  }
- by('ttSaved').onchange=()=>{by('ttRegister').disabled=busy||!by('ttSaved').checked}
- by('ttCancelKey').onclick=()=>{if(!busy){clearKey();say(status)}}
- by('ttSaveKey').onclick=async()=>{
-  try{
-   await navigator.clipboard.writeText(by('ttKeyOut').value)
-   if(view==='ttProfile')say(status,'Copied. Save your key privately.')
-  }catch{say(status,'Use Show to copy the key manually.')}
+ const carry=()=>!!claim.checked&&!record.localOnly&&!by('ttCarry').hidden
+ by('ttKeyForm').onsubmit=e=>{
+  e.preventDefault()
+  if(!by('ttLegacy').open||!record.guest||view!=='ttProfile')return
+  return change(async()=>{
+   try{await ttKeyLogin('login',by('ttKeyValue').value,carry())}
+   catch(e){say(status,e?.message||'Sign-in interrupted. Try again.',true);return}
+   clearKey();dismissGoogle();await refresh();featured(true)
+   if(dialog.open)show('ttHistory')
+  })
  }
- by('ttReveal').onclick=()=>{
-  const box=by('ttKeyOut'),hide=box.type==='text'
-  box.type=hide?'password':'text';set('ttReveal',hide?'Show':'Hide')
-  if(!hide)box.select()
+ by('ttStay').onclick=()=>show('ttHistory')
+ function signIn(proof){
+  if(!dialog.open||view!=='ttProfile'||!record.guest||!canLogin()||busy)return
+  return change(async()=>{
+   try{await ttLogin(carry(),proof)}
+   catch(e){
+    if(dialog.open&&view==='ttProfile'&&record.guest){
+     say(status,e?.message||'Sign-in interrupted. Try again.',true)
+     prepareGoogle()
+    }
+    return
+   }
+   dismissGoogle();await refresh();featured(true)
+   if(!dialog.open)return
+   show('ttProfile')
+   if(!record.guest)say(status,'Signed in. Choose your name and whether to join the leaderboard.')
+  })
  }
- const useKey=action=>change(async()=>{
-  if(action==='create'&&!by('ttSaved').checked)return
-  try{
-   await ttKeyLogin(action,by(action==='login'?'ttKeyValue':'ttKeyOut').value,!!claim.checked&&!record.localOnly)
-  }catch(e){say(status,e?.message||'Sign-in interrupted. Try again.',true);return}
-  clearKey();await refresh();featured(true)
-  if(!dialog.open)return
-  if(action==='create'){show('ttProfile');say(status,'Signed in. Choose your name and whether to join the leaderboard.')}
-  else show('ttHistory')
- })
- by('ttKeyForm').onsubmit=e=>{e.preventDefault();if(!by('ttKeyWelcome').hidden)return useKey('login')}
- by('ttRegister').onclick=()=>useKey('create')
- by('ttStay').onclick=()=>{clearKey();show('ttHistory')}
- by('ttLogin').onclick=()=>change(async()=>{
-  try{await ttLogin(!!claim.checked&&!record.localOnly)}
-  catch(e){say(status,e?.message||'Sign-in interrupted. Try again.',true);return}
-  await refresh()
-  if(!dialog.open)return
-  show('ttProfile')
-  if(!record.guest)say(status,'Signed in. Pick a name and choose whether to join the leaderboard.')
- })
  by('ttLogout').onclick=()=>change(async()=>{
   await ttLogout()
   if(dialog.open){show('ttHistory');say(status,'Signed out. You’re back at your guest desk.')}
  })
  const renew=()=>{
   if(document.hidden)return
+  const expanded=dialog.open&&view==='ttRanks'
+  if(!expanded&&!running&&Date.now()-sideAt>=15000)sideAt=0
+  const prior=lastTimerUpdate
   display()
   featured()
-  if(dialog.open&&view!=='ttRanks')refresh()
+  if(expanded&&lastTimerUpdate===prior&&period!=='champions'&&Date.now()-boardAt>=15000)board(false)
+  if(dialog.open&&!expanded)refresh()
  }
  document.addEventListener('visibilitychange',renew)
  window.addEventListener('ttchange',()=>{if(!document.hidden)display()})
@@ -1853,10 +1939,15 @@ function mountDaily(){
  announceYear()
  if(globalThis.location?.hostname)Promise.resolve().then(()=>{if(!focused())featured()})
  setInterval(()=>{
+  if(document.hidden||!dialog.open||view!=='ttHistory')return
+  const now=Date.now()
+  label(now);liveTotals(now)
+ },1000)
+ setInterval(()=>{
   if(document.hidden)return
   if(hallDate&&Date.now()-hallSeen>=900000)featured()
   if(!dialog.open)syncSide()
-  if(dialog.open&&view==='ttRanks'&&period!=='champions'&&by('ttRows').children.length<=50)board(false)
+  if(dialog.open&&view==='ttRanks'&&period!=='champions'&&Date.now()-boardAt>=(running&&record.online&&record.listed?90000:55000))board(false)
   else if(dialog.open&&view!=='ttProfile')display()
   else if(!running)label(Date.now(),true)
  },60000)
@@ -1866,7 +1957,6 @@ function mountDaily(){
    const next=mode==='work'&&!!deadline
    const changed=running!==next
    const justFinished=mode==='work'&&done&&!finished
-   if(running&&!next)afterTimer=true
    running=next;finished=mode==='work'&&done;minutes=workMinutes
    if((changed||justFinished)&&dialog.open)display()
    else label(Date.now(),changed||justFinished)
@@ -2571,7 +2661,7 @@ function setupPresence(cafe){
 
 // Tea Time's live station. Render the next phrase ahead of playback so the
 // main thread's frame rate never controls the beat. All sounds are made here.
-function teaInstruments(song='sunset'){
+function teaInstruments(song='sunset',position=0){
  const night=song==='midnight', terrace=song==='terrace'
  const porch=song==='porch', drift=song==='drift', lantern=song==='lantern'
  const rate=24000, beat=porch?.84:drift?1.08:lantern?.72:night?.96:terrace?.64:.8, pi=Math.PI*2, rnd=Math.random
@@ -2725,8 +2815,8 @@ function teaInstruments(song='sunset'){
   [29,[48,52,57,60],[64,67,69,72]], [40,[50,55,59,64],[64,66,67,71]],
   [38,[53,57,60,64],[65,69,72,76]], [31,[48,53,57,62],[62,65,67,69]]
  ]
- let index=0
  const duration=16*beat
+ let index=4*Math.floor(position/duration)
  function phrase(){
   const a=new Float32Array(Math.round((duration+3.6)*rate))
   const mix=(wave,start,gain,hold=4)=>{
@@ -3346,7 +3436,7 @@ function makeSeating(){
   return layout
  }
 }
-// Session state stays in memory. Store only the two duration preferences.
+// Preferences persist. The countdown can survive a reload of this tab only.
 function setupPomodoro(onChange){
  const byId=id=>document.getElementById(id)
  const play=byId('pomoPlay'),reset=byId('pomoRestart')
@@ -3707,8 +3797,41 @@ function setupPomodoro(onChange){
  }
  document.addEventListener('visibilitychange',returnToClock)
  document.defaultView?.addEventListener('pageshow',returnToClock)
+ // Never start a timer from a copied URL, a duplicate tab or a new visit.
+ // The deadline drives the clock. Session storage never grants public time.
+ const checkpoint=key('reload')
+ window.addEventListener?.('pagehide',()=>{
+  try{
+   const store=window.sessionStorage
+   if(!paused&&deadline===null){store.removeItem(checkpoint);return}
+   store.setItem(checkpoint,JSON.stringify({
+    at:Date.now(),mode,minutes:durations[mode],deadline,left,checkOutput:held||!!sink,
+    visible:indicator?.getAttribute('aria-pressed')==='true',
+    focus:document.body?.classList?.contains('focus')===true
+   }))
+  }catch{}
+ })
+ let restored=null
+ try{
+  const store=window.sessionStorage,raw=store.getItem(checkpoint)
+  store.removeItem(checkpoint)
+  if(raw&&window.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload'){
+   const item=JSON.parse(raw),now=Date.now(),age=now-item.at
+   const ms=item.minutes*60000,stopped=item.deadline===null
+   const remain=stopped?item.left:item.deadline-item.at
+   if(Number.isSafeInteger(item.at)&&age>=0&&age<=300000&&['work','break'].includes(item.mode)&&
+    parse(item.minutes)===item.minutes&&Number.isSafeInteger(remain)&&remain>0&&remain<=ms&&
+    (stopped||Number.isSafeInteger(item.deadline))){
+    restored=item
+    mode=item.mode;durations[mode]=item.minutes;freshInvite=false
+    paused=stopped;deadline=item.deadline;left=remain
+    held=item.checkOutput===true
+    if(!stopped&&deadline>now)arm()
+   }
+  }
+ }catch{}
  refresh()
- return {refresh}
+ return {refresh,restored}
 }
 
 // The three top clock choices share a display area. Running a timer never
@@ -3770,13 +3893,15 @@ function setupFocus(clock){
   if(e.isTrusted&&typeof siteUsage!=='undefined')siteUsage?.exit()
   control.focus({preventScroll:true});show(false)
  })
- setupPomodoro(({running,mode,done})=>{
+ const timer=setupPomodoro(({running,mode,done})=>{
   panel.classList.toggle('resting',mode==='break')
   panel.classList.toggle('running',running)
   pick.classList.toggle('activeTimer',running)
   board.classList.toggle('finished',done)
  })
+ if(timer?.restored?.visible)manualTimer=true
  select()
+ if(timer?.restored?.focus)show(true)
  return {show,active:()=>focused}
 }
 
@@ -4237,12 +4362,34 @@ function setupCafe(){
   station.toggleAttribute('data-open',next)
   watch?.(inUse())
  }
- let paused=read('paused')==='true',playing=false,last=30,mode=read('mode')==='noise'?'noise':'lofi'
+ // Shared preferences identify a track, never permission to start a new tab.
+ // A one-use checkpoint applies only to an actual reload of this tab.
+ const checkpoint=key+'reload.v1'
+ const navigation=window.performance?.getEntriesByType?.('navigation')?.[0]?.type
+ function reloading(){
+  try{
+   const store=window.sessionStorage,raw=store.getItem(checkpoint)
+   store.removeItem(checkpoint)
+   if(navigation!=='reload'||!raw)return
+   const data=JSON.parse(raw),age=Date.now()-data.at
+   if(!(age>=0&&age<=300000)||!['lofi','noise'].includes(data.mode)||
+      !groups[data.mode].includes(data.track))return
+   return data
+  }catch{}
+ }
+ const priorMix=reloading()
+ const percent=v=>Number.isFinite(v)&&v>=0&&v<=100
+ let paused=priorMix?priorMix.radio!==true:!!navigation||read('paused')!=='false'
+ let playing=false,last=percent(priorMix?.last)&&priorMix.last>0?priorMix.last:30
+ let mode=priorMix?.mode||(read('mode')==='noise'?'noise':'lofi')
+ let restoreDock=priorMix?.inRoom===true
+ let seek=Number.isFinite(priorMix?.position)&&priorMix.position>=0?priorMix.position:0,startedAt=0
  const current={}
  for(const [name,tracks] of Object.entries(groups)){
   const prior=read(name)
   current[name]=tracks.includes(prior)?prior:tracks[0]
  }
+ if(priorMix)current[mode]=priorMix.track
  let ctx,master,bank,channel,filter,sources=[],timer,next=0,generation=0
  let song,sound,ambience
  function ramp(node,value,sec=.06){
@@ -4291,14 +4438,14 @@ function setupCafe(){
   release();paint(false)
   if(ctx)setTimeout(()=>{if(generation===ticket&&!playing)ctx.suspend().catch(()=>{})},320)
  }
- function add(a,time,loop=false){
+ function add(a,time,loop=false,offset=0){
   const samples=Array.isArray(a)?a:[a]
   const b=ctx.createBuffer(samples.length,samples[0].length,loop?24000:bank.rate)
   samples.forEach((wave,i)=>b.copyToChannel(wave,i))
   const src=ctx.createBufferSource();src.buffer=b;src.loop=loop
   src.connect(channel);sources.push(src)
   src.onended=()=>{src.disconnect();sources=sources.filter(s=>s!==src)}
-  src.start(time)
+  src.start(time,offset)
  }
  function fill(){
   if(!channel||mode!=='lofi'||ctx.state!=='running')return
@@ -4318,15 +4465,21 @@ function setupCafe(){
   if(mode==='noise'){
    if(sound!==current.noise){ambience=teaAmbience(current.noise,24000);sound=current.noise}
    ramp(channel,1.18,.11)
-   add(ambience,ctx.currentTime,true)
+   startedAt=ctx.currentTime-seek
+   add(ambience,ctx.currentTime,true,seek%(ambience[0].length/24000))
   }else{
-   if(song!==current.lofi){bank=teaInstruments(current.lofi);song=current.lofi}
+   if(song!==current.lofi){bank=teaInstruments(current.lofi,seek);song=current.lofi}
    const a=bank.phrase()
    ramp(channel,.94,.11)
    next=ctx.currentTime+.04
-   add(a,next);next+=bank.duration
+   // The generator schedules several phrases ahead. Save audible time, not the queue tail.
+   startedAt=next-seek
+   const offset=seek%bank.duration
+   add(a,next,false,offset);next+=bank.duration-offset
+   if(next<ctx.currentTime+5){add(bank.phrase(),next);next+=bank.duration}
    timer=setInterval(fill,4000)
   }
+  seek=0
   recoverable=true
   paint(true)
  }
@@ -4436,7 +4589,10 @@ function setupCafe(){
   const devices=window.navigator?.mediaDevices,output=$('teaOutput')
   const selectable=typeof devices?.selectAudioOutput==='function'&&
    typeof (window.AudioContext||window.webkitAudioContext)?.prototype?.setSinkId==='function'
-  let prior=null,held=false,sink='',revision=0,debounce,notified=false
+  // Never resume on speakers when a selected or disconnected output needs confirmation.
+  // Store only the need to recheck, not a device ID or a headphone name.
+  let verifyOutput=!!(priorMix?.held||priorMix?.pinned)
+  let prior=null,held=verifyOutput,sink='',revision=0,debounce,notified=false
   const observers=new Set()
   const seen=selectable&&output&&typeof teaNewFeature==='function'?teaNewFeature('output-v1',output):null
   async function scan(){
@@ -4470,6 +4626,7 @@ function setupCafe(){
     const choice=await devices.selectAudioOutput(sink?{deviceId:sink}:{})
     if(!choice?.deviceId)return
     if(!held)notify(true)
+    verifyOutput=false
     sink=choice.deviceId==='default'?'':choice.deviceId
     remember();notify(false)
    }catch(e){if(e?.name!=='NotAllowedError'&&e?.name!=='AbortError')toast('Choose an output in your device settings.')}
@@ -4479,7 +4636,7 @@ function setupCafe(){
    output.onclick=chooseOutput
   }
   async function check(rev){
-   if(!held&&!sink&&!prior?.key)return
+   if(verifyOutput||!held&&!sink&&!prior?.key)return
    const now=await scan()
    if(rev!==revision)return
    const match=sink?now?.ids.includes(sink):prior?.key&&now?.key===prior.key&&
@@ -4506,11 +4663,11 @@ function setupCafe(){
   devices?.addEventListener?.('devicechange',changed)
   if(devices?.addEventListener)remember()
   return {
-   get held(){return held},get sink(){return sink},
+   get held(){return held},get sink(){return sink},get pinned(){return !!sink||verifyOutput&&priorMix?.pinned===true},
    accept(){
     if(!held)return true
-    if(sink){chooseOutput();return false}
-    remember();notify(false);return true
+    if(sink||verifyOutput&&priorMix?.pinned&&selectable){chooseOutput();return false}
+    verifyOutput=false;remember();notify(false);return true
    },
    watch(fn){observers.add(fn);fn({held,sink});return ()=>observers.delete(fn)},
    failed(){if(!held)notify(true);toast('Check your audio output and try again.')},
@@ -4546,6 +4703,10 @@ function setupCafe(){
    station.toggleAttribute('data-ambient',active)
    box.toggleAttribute('data-ambient',active)
    toggle.toggleAttribute('data-ambient',active)
+   if(paused&&priorMix?.ambient){
+    toggle.querySelector('span').textContent=retry?'Resume':active?'Ambient':mode==='lofi'?'Lo-fi':'Sounds'
+    toggle.setAttribute('aria-label',retry?'Resume classroom ambience':active?'Open player · Ambient':btn.title)
+   }
    watch?.(inUse())
   }
   function gain(){
@@ -4622,6 +4783,7 @@ function setupCafe(){
    show()
   }
   function off(){wanted=false;cut(false)}
+  const acBlocked=ac=>ac?.state==='suspended'||ac?.state==='interrupted'
   async function run(){
    if(!wanted||audioRoute.held||pending)return
    if(engine?.state==='running'&&loop){show();return}
@@ -4656,6 +4818,7 @@ function setupCafe(){
     pending=false;clearTimeout(timeout);show()
    }catch{
     if(!valid())return
+    if(priorMix?.ambient&&acBlocked(engine)){cut();return}
     wanted=false;cut()
     toast('Classroom sound unavailable. Check your audio output.')
    }
@@ -4681,6 +4844,7 @@ function setupCafe(){
   }
   sw.onclick=()=>{
    seen?.()
+   if(pending&&priorMix?.ambient&&acBlocked(engine)){cut();run();return}
    if(active||pending){off();return}
    if(audioRoute.held&&!audioRoute.accept())return
    wanted=true;run()
@@ -4691,14 +4855,18 @@ function setupCafe(){
   window.addEventListener('focus',wake)
   document.addEventListener('visibilitychange',wake)
   audioRoute.watch(({held})=>{if(held)cut();else if(wanted)run()})
-  return {off,get active(){return active},volume(value){level=value;gain()}}
+  return {off,get active(){return active},get wanted(){return wanted},
+   restore(){wanted=true;if(audioRoute.held||document.hidden)show();else run()},
+   retry(){if(wanted&&!active&&!audioRoute.held){if(pending)cut();run()}},
+   volume(value){level=value;gain()}}
  }
  audioRoute.watch(({held,sink})=>{
   if(typeof CustomEvent==='function')window.dispatchEvent?.(new CustomEvent('tea-output-route',{detail:{held,sink}}))
  })
  roomBed=roomSounds()
- const saved=Number(read('volume')??30)
- volume(Number.isFinite(saved)&&saved>=0&&saved<=100?saved:30)
+ const saved=percent(priorMix?.volume)?priorMix.volume:Number(read('volume')??30)
+ volume(percent(saved)?saved:30)
+ recoverable=priorMix?.radio===true
  paint(false)
  slider.oninput=()=>{volume(+slider.value);save('volume',slider.value)}
  mute.onclick=()=>{volume(+slider.value===0?last:0);save('volume',slider.value)}
@@ -4707,6 +4875,7 @@ function setupCafe(){
   if(!playing&&audioRoute.held){
    if(!audioRoute.accept()||playing)return
   }
+  if(!playing)roomBed?.retry()
   paused=playing;save('paused',paused)
   if(paused)stop();else play()
  }
@@ -4714,6 +4883,7 @@ function setupCafe(){
   if(!groups[m]?.includes(track)||playing&&mode===m&&current[m]===track)return
   if(m==='lofi'&&['porch','drift','lantern'].includes(track))tracksSeen?.()
   if(audioRoute.held&&!audioRoute.accept())return
+  if(mode!==m||track!==current[m])seek=0
   mode=m;current[mode]=track;paused=false
   save('mode',mode);save(mode,track);save('paused',false)
   release();paint(false);play()
@@ -4742,13 +4912,34 @@ function setupCafe(){
  count.onkeydown=e=>{if(e.key==='Escape')hint(false)}
  toggle.onclick=()=>{
   expand(true)
-  if(roomBed?.active){$('roomSound').focus({preventScroll:true});return}
+  if(paused&&roomBed?.wanted){
+   if(!audioRoute.held||audioRoute.accept())roomBed.retry()
+   $('roomSound').focus({preventScroll:true});return
+  }
+  if(!playing)roomBed?.retry()
   if(!playing&&audioRoute.held&&!audioRoute.accept())return
   if(!playing){paused=false;save('paused',false);play()}
   btn.focus({preventScroll:true})
  }
  let linkSeat=''
- const links=typeof setupTeaLinks==='function'?setupTeaLinks({station,expand,pauseLocal(){roomBed?.off();paused=true;stop()}}):null
+ const links=typeof setupTeaLinks==='function'?setupTeaLinks({station,expand,pauseLocal(){roomBed?.off();paused=true;seek=0;stop()}}):null
+ function rememberMix(){
+  try{
+   const radio=recoverable&&!paused,ambient=!!roomBed?.wanted
+   const position=radio?(channel?Math.max(0,ctx.currentTime-startedAt):seek):0
+   window.sessionStorage.setItem(checkpoint,JSON.stringify({
+    at:Date.now(),inRoom,expanded,radio,ambient,position,mode,track:current[mode],
+    volume:+slider.value,last,held:audioRoute.held,pinned:audioRoute.pinned
+   }))
+  }catch{}
+ }
+ window.addEventListener('pagehide',rememberMix)
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)rememberMix()})
+ if(priorMix){
+  expand(priorMix.expanded===true)
+  if(priorMix.ambient===true)roomBed?.restore()
+  if(!paused&&!document.hidden)play()
+ }
  hide.onclick=()=>{hint(false);if(links?.minimize())return;links?.close();expand(false);toggle.focus({preventScroll:true})}
  station.onkeydown=e=>{if(e.key==='Escape'&&e.target!==select){if(station.hasAttribute?.('data-link'))$('linkBack').click();else hide.onclick()}}
  return {
@@ -4764,8 +4955,9 @@ function setupCafe(){
     if(links?.minimize())return
     links?.close()
    }
-   expand(!!on)
-   if(on&&!paused&&!playing)play()
+   expand(!!on&&(!restoreDock||priorMix.expanded===true))
+   restoreDock=false
+   if(on&&!paused&&!playing&&!waiting&&!priorMix)play()
   },
   setSeat(id){linkSeat=id;seats?.setSeat?.(id)},
   setOnline(n,readers,buddy){
