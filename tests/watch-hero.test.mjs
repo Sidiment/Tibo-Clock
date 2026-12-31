@@ -10,7 +10,7 @@ assert.ok(start>=0&&Number.isFinite(end),'Countdown helper should be independent
 const {teaWatchTop:top}=runInNewContext(app.slice(start,end)+'\n;({teaWatchTop})',{})
 const worker=readFileSync(new URL('../worker.mjs',import.meta.url),'utf8')
 const engine=Function(worker.replace('export default {','const handler={')+
- '\nreturn {teaWatchSignal,teaWatchWindows,teaWatchForecast}')()
+ '\nreturn {teaWatchSignal,teaWatchWindows,teaWatchForecast,teaWatchTimePoll}')()
 const at='2026-12-31T00:10:57.945Z',now=Date.parse('2026-12-31T00:11:00Z')
 const midnight=Date.parse('2026-12-31T08:00Z'),six=Date.parse('2026-12-31T02:00Z')
 const denial={id:'2138427656140116438',at,text:'Not today, not today',isReply:true,
@@ -22,7 +22,9 @@ function watch(p,votes={},chat=[]){
  const counts={today:0,tomorrow:0,later:0,unsure:0,...votes}
  const forecast=engine.teaWatchForecast(signal,counts,chat,now)
  const total=Object.values(counts).reduce((sum,n)=>sum+n,0)
- return {ok:true,now,signal,windows,forecast,counts,total,history:[]}
+ const times=engine.teaWatchTimePoll({signal,windows})
+ const timePoll=times&&{...times,counts:{noon:0,four:0},total:0}
+ return {ok:true,now,signal,windows,forecast,counts,total,history:[],timePoll}
 }
 const copy=v=>[v.label,v.note].join(' ')
 
@@ -50,15 +52,28 @@ test('A time qualified by “around” is visibly an estimate',()=>{
  assert.equal(v.digits,'01:49:00')
  assert.match(copy(v),/around|approx|estimate|rough|about/i)
 })
-test('Not today counts to Pacific midnight as a boundary and becomes ANYTIME when it arrives',()=>{
- const data=watch(denial)
- assert.equal(data.signal.notBefore,midnight)
- assert.equal(data.forecast.estimateAt,null)
- const v=top(data,now)
- assert.equal(v.digits,'07:49:00')
- assert.match(v.label,/midnight PT/i)
- assert.match(v.note,/no reset time confirmed|unconfirmed/i)
- assert.equal(top(data,midnight).digits,'ANYTIME')
+test('Dec 30 Tomorrow? keeps the original vote and counts to noon, then 4 PM Pacific',()=>{
+ const noon=Date.parse('2026-12-31T20:00Z'),four=Date.parse('2027-01-01T00:00Z')
+ for(const data of [watch(denial),watch(denial,{tomorrow:9,later:3,unsure:3})]){
+  assert.equal(data.signal.notBefore,midnight)
+  const v=top(data,now)
+  assert.equal(v.digits,'19:49:00')
+  assert.match(v.label,/Tomorrow.*12 PM PT/i)
+  assert.match(v.note,/unconfirmed/i)
+  assert.equal(top(data,midnight).digits,'12:00:00')
+  assert.match(top(data,midnight).label,/Today/)
+  assert.equal(top(data,noon-1).digits,'00:00:01')
+  assert.equal(top(data,noon).digits,'04:00:00')
+  assert.match(top(data,noon).label,/4 PM PT/i)
+  assert.equal(top(data,four).digits,'ANYTIME')
+  assert.equal(top(data,midnight+86400000),null)
+ }
+ const later=watch(denial,{tomorrow:2,later:3})
+ assert.match(top(later,now).label,/Later/)
+ assert.equal(top(later,now).digits,'31:49:00')
+ const other=watch({...denial,id:'123456'})
+ assert.equal(top(other,now).digits,'07:49:00')
+ assert.equal(top(other,midnight).digits,'ANYTIME')
 })
 test('Only an actual poll or chat estimate supplies a time for a vague hint',()=>{
  const hint=post('Reset soon')
@@ -75,4 +90,24 @@ test('Only an actual poll or chat estimate supplies a time for a vague hint',()=
   assert.match(v.note,/window.*unconfirmed/i)
   assert.equal(top(data,midnight).digits,'ANYTIME')
  }
+})
+test('Time vote overrides a vague date guess, never a confirmed time, and ties do not claim a leader',()=>{
+ const d=watch(denial,{tomorrow:7,later:2})
+ const choose=(noon,four)=>Object.assign(d.timePoll,{counts:{noon,four},total:noon+four})
+ choose(1,3)
+ assert.equal(top(d,now).digits,'23:49:00')
+ assert.match(top(d,now).note,/75% picked 4 PM PT.*Unconfirmed/)
+ assert.equal(top(d,d.timePoll.noonAt).digits,'04:00:00')
+ choose(2,2)
+ assert.equal(top(d,now).digits,'19:49:00')
+ assert.match(top(d,now).note,/Tie/)
+ choose(3,1)
+ assert.match(top(d,now).note,/75% picked 12 PM PT/)
+ assert.equal(top(d,d.timePoll.noonAt).digits,'04:00:00')
+ assert.doesNotMatch(top(d,d.timePoll.noonAt).note,/picked/)
+ assert.equal(top(d,d.timePoll.fourAt).digits,'ANYTIME')
+ d.signal.confirmedAt=six
+ d.forecast.label='Tibo’s announced time'
+ assert.equal(top(d,now).digits,'01:49:00')
+ assert.equal(d.counts.tomorrow,7)
 })

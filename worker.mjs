@@ -2720,6 +2720,16 @@ function teaWatchForecast(signal,counts,chatRows,now=Date.now()){
 // The prediction poll is independent from the old reset and rollout poll.
 // D1 keeps a single choice per round-specific digest and durable aggregate rows.
 const teaWatchKeys=['today','tomorrow','later','unsure']
+// This one-off follow-up uses its own round and voter digest. Never infer a
+// noon or 4 PM prompt for a different Tibo post or an actual announcement.
+const teaWatchTimeKeys=['noon','four']
+function teaWatchTimePoll({signal,windows}){
+ if(signal.round!=='event-2138427656140116438-2026-12-30'||signal.confirmedAt||signal.approximateAt)return null
+ const day=pacificDate.format(windows.tomorrow[0])
+ const noonAt=signals.instant(day,12*60),fourAt=signals.instant(day,16*60)
+ if(day!=='2026-12-31'||signal.closesAt<=fourAt)return null
+ return {round:'time-2138427656140116438-2026-12-30',noonAt,fourAt,closesAt:noonAt}
+}
 async function teaWatchSweep(db,now=Date.now()){
  if(!db||new Date(now).getUTCMinutes()>=2)return
  try{
@@ -2739,7 +2749,7 @@ async function teaWatchBody(request){
   }
   const item=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(buf.subarray(0,n)))
   return item&&Object.keys(item).length===3&&typeof item.round==='string'&&item.round.length<=100&&
-   teaWatchKeys.includes(item.choice)&&typeof item.id==='string'&&
+   (teaWatchKeys.includes(item.choice)||teaWatchTimeKeys.includes(item.choice))&&typeof item.id==='string'&&
    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)?item:null
  }catch{return null}finally{reader.releaseLock()}
 }
@@ -2780,14 +2790,22 @@ async function teaWatchApi(request,env){
   const signal=teaWatchSignal(feed,now)
   if(signal.kind!=='event')return post?fail(409,'round-changed'):reply(200,{ok:true,now,signal:null})
   const primary=poll(signal),weekly=poll(teaWatchSignal({},now))
+  const timePoll=teaWatchTimePoll(primary)
   const rounds=[primary.signal.round,weekly.signal.round]
+  if(timePoll)rounds.push(timePoll.round)
   const query=(sql,...args)=>db.prepare(sql).bind(...args)
   const statements=[]
   if(item){
-   const target=item.round===weekly.signal.round?weekly:primary
+   const timing=timePoll&&item.round===timePoll.round
+   const target=timing?{signal:{...timePoll,kind:'time'},allowed:teaWatchTimeKeys}:
+    item.round===weekly.signal.round?weekly:primary
    const {round,kind,closesAt}=target.signal
-   if(item.round!==round||!target.allowed.includes(item.choice))return fail(409,'round-changed')
+   if(item.round!==round||now>=closesAt||!target.allowed.includes(item.choice))return fail(409,'round-changed')
+   // Reuse the first two fixed D1 slots only within the separate time round.
+   // Map both the aggregate and the stored choice for atomic replacements.
+   const choice=timing?teaWatchKeys[teaWatchTimeKeys.indexOf(item.choice)]:item.choice
    const voter=await seatDigest('watch:'+round+':'+item.id.toLowerCase())
+   if(Date.now()>=closesAt)return fail(409,'round-changed')
    // The feed can change between reading and writing. Check its revision in
    // both statements in the same transaction, so stale choices cannot land.
    const guard="COALESCE((SELECT json_extract(v,'$.checkedAt') FROM tibo_time WHERE k='feed'),'')=?"
@@ -2797,13 +2815,14 @@ async function teaWatchApi(request,env){
    statements.push(query(`INSERT INTO tt_watch_round(round,kind,expires,touched,today,tomorrow,later,unsure)
     SELECT ?,?,?,?,?,?,?,? WHERE ${guard}
     ON CONFLICT(round) DO UPDATE SET ${delta},touched=excluded.touched,expires=excluded.expires
-    RETURNING round`,round,kind,closesAt,now,...teaWatchKeys.map(k=>+(item.choice===k)),stamp,...teaWatchKeys.map(()=>voter)),
+    RETURNING round`,round,kind,closesAt,now,...teaWatchKeys.map(k=>+(choice===k)),stamp,...teaWatchKeys.map(()=>voter)),
     query(`INSERT INTO tt_watch_vote(round,voter,choice,expires) SELECT ?,?,?,? WHERE ${guard}
      ON CONFLICT(round,voter) DO UPDATE SET choice=excluded.choice,expires=excluded.expires`,
-     round,voter,item.choice,closesAt,stamp))
+     round,voter,choice,closesAt,stamp))
   }
-  statements.push(query('SELECT * FROM tt_watch_round WHERE round IN (?,?)',...rounds),
-   query(`SELECT * FROM tt_watch_round WHERE round NOT IN (?,?) AND (kind='event' OR expires<=?)
+  const slots=rounds.map(()=>'?').join(',')
+  statements.push(query(`SELECT * FROM tt_watch_round WHERE round IN (${slots})`,...rounds),
+   query(`SELECT * FROM tt_watch_round WHERE round NOT IN (${slots}) AND (kind='event' OR (kind='weekly' AND expires<=?))
     ORDER BY touched DESC,round DESC LIMIT 6`,...rounds,now))
   let rows
   try{rows=await db.batch(statements)}
@@ -2836,6 +2855,11 @@ async function teaWatchApi(request,env){
   }
   const response=result(primary)
   response.weekly=result(weekly)
+  if(timePoll){
+   const row=active.find(r=>r.round===timePoll.round)
+   const counts={noon:row?.today||0,four:row?.tomorrow||0}
+   response.timePoll={...timePoll,counts,total:counts.noon+counts.four}
+  }
   return reply(200,response)
  }catch{return fail(503,'unavailable')}
 }

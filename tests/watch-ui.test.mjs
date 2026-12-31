@@ -14,6 +14,7 @@ function event(){
  return {ok:true,now,signal:{
    round:'event-2138427656140116438-2026-12-30',kind:'event',notBefore:midnight,confirmedAt:null,closesAt:midnight+day,
    source:{at:new Date(now).toISOString(),text:'Not today, not today',id:'2138427656140116438'},reason:'Today is ruled out.'},
+  timePoll:{round:'time-2138427656140116438-2026-12-30',noonAt:midnight+43200000,fourAt:midnight+57600000,closesAt:midnight+43200000,total:0,counts:{noon:0,four:0}},
   forecast:{basis:'none',estimateAt:null,chatCounts:empty(),label:'Tomorrow?'},
   allowed:['tomorrow','later','unsure'],counts:empty(),total:0,history:[],
   windows:{today:[midnight-day,midnight],tomorrow:[midnight,midnight+day],later:[midnight+day,null]}}
@@ -42,7 +43,7 @@ test('Only count actual votes, keep room chat distinct and label the window',()=
  const chat=api.teaWatchView(data,now)
  assert.equal(chat.chat,2)
  assert.equal(chat.options[1].count,0)
- assert.match(chat.detail,/^Chat guess · Tomorrow\? · window starts in 7h 50m$/)
+ assert.match(chat.detail,/^Chat guess · Tomorrow\?$/)
  data.total=data.counts.tomorrow=1
  data.forecast.basis='votes'
  assert.match(api.teaWatchView(data,now).detail,/^Poll leader/)
@@ -119,14 +120,17 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  const context={document,window:document,URL,Date:Clock,AbortController,crypto,focusRoom:{presentEvent:model=>clocks.push(model)},
   cloudFeed:'https://tibo-time.2230252278.workers.dev/feed.json',
   localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
-  setTimeout:(fn,ms)=>{timers.push({fn,ms})},clearTimeout(){},setInterval(){},clearInterval(){},
+  setTimeout:(fn,ms)=>{timers.push({fn,ms})},clearTimeout(){},setInterval(fn,ms){timers.push({fn,ms})},clearInterval(){},
   fetch:async(url,opts)=>{
    assert.equal(url.pathname,'/watch')
    const data=event(),post=opts.body&&JSON.parse(opts.body)
    requests.push(post)
    if(idle)return {ok:true,status:200,json:async()=>({ok:true,now:t,signal:null})}
    if(post&&conflict)return {ok:false,status:409}
-   if(post)data.total=data.counts[post.choice]=1
+   if(post?.round===data.timePoll.round){
+    data.timePoll.total=data.timePoll.counts[post.choice]=1
+    data.total=data.counts.later=1
+   }else if(post)data.total=data.counts[post.choice]=1
    return {ok:true,status:200,json:async()=>data}
   }}
  const flush=()=>new Promise(resolve=>setImmediate(resolve))
@@ -185,6 +189,34 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  await timers.filter(x=>x.ms===60000).at(-1).fn()
  assert.equal(panel.hidden,false)
  assert.equal(clocks.at(-1).round,event().signal.round)
+ conflict=false
+ assert.equal(find('#ttTimePoll').hidden,false)
+ await find('#ttFour').onclick()
+ assert.equal(requests.at(-1).round,event().timePoll.round)
+ assert.equal(requests.at(-1).choice,'four')
+ assert.equal(requests.at(-1).id,requests[1].id)
+ assert.equal(find('#ttFour').attrs['aria-pressed'],'true')
+ assert.equal(buttons[1].attrs['aria-pressed'],'true')
+ assert.match(clocks.at(-1).label,/4 PM PT/)
+ await find('#ttNoon').onclick()
+ assert.equal(find('#ttFour').attrs['aria-pressed'],'false')
+ assert.equal(find('#ttNoon').attrs['aria-pressed'],'true')
+ assert.match(clocks.at(-1).label,/12 PM PT/)
+ await find('#ttFour').onclick()
+ const tick=timers.filter(x=>x.ms===1000).at(-1).fn
+ const before=requests.length
+ t+=event().timePoll.closesAt-now-1000
+ tick()
+ assert.equal(find('.ttTimeTitle').textContent,'What time today?')
+ assert.equal(find('#ttFour').disabled,false)
+ t+=1000
+ tick()
+ assert.equal(find('.ttTimeTitle').textContent,'Time vote closed')
+ assert.equal(find('#ttFour').disabled,true)
+ assert.equal(find('#ttNoon').disabled,true)
+ assert.match(clocks.at(-1).label,/4 PM PT/)
+ await find('#ttFour').onclick()
+ assert.equal(requests.length,before)
 })
 
 test('A phase change with inline polls keeps the classroom mounted unless the user chooses #reset',()=>{

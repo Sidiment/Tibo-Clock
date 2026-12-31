@@ -5365,7 +5365,7 @@ function setupUsage(){
   else if(b.matches('#stream a,#hero a,#detail a.original,#ttWatchPoll .ttWatchSource,#eventInfo'))add('post_source')
   else if(b.matches('#windowOptions [data-window="fiveHour"]'))add('reset_5h')
   else if(b.matches('#windowOptions [data-window="weekly"]'))add('reset_weekly')
-  else if(b.matches('#poll button[data-choice],#ttWatchPoll .choices button'))add('poll_vote',1,'vote')
+  else if(b.matches('#poll button[data-choice],#ttWatchPoll .choices button,#ttTimePoll button'))add('poll_vote',1,'vote')
   else if(b.matches('#poll [data-vote="got"]'))add('got_mine',1,'vote')
   else if(b.matches('#poll [data-vote="waiting"]'))add('still_waiting',1,'vote')
   else if(id==='aboutPoll'||id==='ttWatchInfo')add('poll_info',1,'vote')
@@ -6659,6 +6659,7 @@ function teaWatchTop(data,now){
   teaWatchTop.fmt??=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
   return teaWatchTop.fmt.format(t)+' PT'
  }
+ const slots=teaTomorrowSlots(data,now)
  let target=0,label='Reset watch',note='No reset time confirmed'
  if(s.confirmedAt>now){
   target=s.confirmedAt
@@ -6668,6 +6669,12 @@ function teaWatchTop(data,now){
   target=s.approximateAt
   label='Tibo’s estimate'
   note='Around '+when(target)
+ }else if(slots?.show){
+  target=slots.target
+  if(target){
+   label=slots.day+' · '+slots.time
+   note=(slots.leader?slots.share+'% picked '+slots.time:slots.fallback)+' · Unconfirmed'
+  }
  }else if(f?.estimateAt>now&&(f.basis==='votes'||f.basis==='chat')){
   target=f.estimateAt
   label=(f.basis==='chat'?'Chat guess':'Poll guess')+' · '+f.label
@@ -6680,6 +6687,24 @@ function teaWatchTop(data,now){
  const digits=left?[Math.floor(left/3600),Math.floor(left/60%60),left%60].map(n=>String(n).padStart(2,'0')).join(':'):'ANYTIME'
  return {round:s.round,id:s.source.id,digits,label,note}
 }
+// The server only offers this second ballot for a specific post.
+// Date votes never become time votes, even when the calendar rolls over.
+function teaTomorrowSlots(data,now){
+ const s=data.signal,p=data.timePoll
+ if(!p||s.kind!=='event'||s.confirmedAt||s.approximateAt||s.closesAt<=now)return null
+ const [start,end]=data.windows.tomorrow
+ const {noonAt,fourAt,counts,total,closesAt}=p
+ if(!(start<noonAt&&noonAt<fourAt&&fourAt<end&&closesAt===noonAt)||
+  ![counts?.noon,counts?.four,total].every(n=>Number.isSafeInteger(n)&&n>=0)||total!==counts.noon+counts.four)return null
+ const winner=counts.noon===counts.four?null:counts.noon>counts.four?'noon':'four'
+ const target=now>=fourAt?0:now>=noonAt||winner==='four'?fourAt:noonAt
+ const leader=target&&winner&&target===p[winner+'At']?winner:null
+ const fallback=now>=noonAt?'Next guess':total?'Tie · Earlier guess':'First guess'
+ const time=target===noonAt?'12 PM PT':target?'4 PM PT':''
+ return {day:now<start?'Tomorrow?':'Today?',show:total>0||!data.forecast.estimateAt||data.forecast.estimateAt===start,
+  target,time,winner,leader,fallback,share:leader?Math.round(counts[leader]/total*100):0,
+  closed:now>=closesAt,options:now<noonAt?'12 PM or 4 PM PT':now<fourAt?'4 PM PT':'Both guesses have passed'}
+}
 function teaWatchView(data,now){
  const {signal:s,forecast:f,allowed,windows,counts}=data
  const weekly=s.kind==='weekly',confirmed=!!s.confirmedAt,closed=s.closesAt<=now
@@ -6689,7 +6714,8 @@ function teaWatchView(data,now){
   const enabled=!closed&&allowed.includes(key)&&(confirmed||end==null||end>Math.max(s.notBefore||0,now))
   return {key,label:labels[index],enabled,count:counts[key],show:enabled||counts[key]>0}
  })
- const left=Math.max(0,Math.ceil(((s.confirmedAt||f.estimateAt||0)-now)/1000))
+ const slots=teaTomorrowSlots(data,now)
+ const left=Math.max(0,Math.ceil(((slots?.show?slots.target:s.confirmedAt||f.estimateAt||0)-now)/1000))
  const pad=n=>String(n).padStart(2,'0')
  const time=left>=86400?Math.floor(left/86400)+'d '+Math.floor(left/3600%24)+'h':
   [Math.floor(left/3600),Math.floor(left/60%60),left%60].map(pad).join(':')
@@ -6697,10 +6723,10 @@ function teaWatchView(data,now){
  const estimated=!closed&&!confirmed&&((f.basis==='votes'&&data.total>0)||(f.basis==='chat'&&chat>0))
  const minutes=Math.ceil(left/60)
  const wait=minutes<60?minutes+'m':Math.floor(minutes/60)+'h'+(minutes%60?' '+minutes%60+'m':'')
- const windowText=left?' · window starts in '+wait:''
+ const windowText=slots?.show?'':left?' · window starts in '+wait:''
  const detail=estimated?(f.basis==='chat'?'Chat guess':'Poll leader')+' · '+f.label+windowText:''
  const badge=confirmed?(left?time:'Reset time'):heading==='Tomorrow?'?'Tomorrow?':weekly?'Weekly poll':'Reset poll'
- return {heading,badge,options,chat,detail,time,closed,confirmed}
+ return {heading,badge,options,chat,detail,time,closed,confirmed,slots}
 }
 // Keep the ballot on the room page. Changing the question never opens a
 // dialog or moves focus. The separate rollout recap stays below the desks.
@@ -6710,6 +6736,7 @@ function teaWatchCards(view,v){
   v.confirmed?['Ahead of schedule.','Like clockwork.','Still watching.','I can wait.']:
   ['I’m out of tokens.','One more sleep.','One last prompt…','Just here for tea.']
  if(!v.confirmed&&s.kind!=='weekly'&&v.options[1].label==='Today')lines[1]='Today’s the day.'
+ if(v.slots)lines[1]=v.slots.options
  const cards=v.options.filter(o=>o.show)
  const art=cards.length===4?['fire','button','cup','cat']:cards.length===3?['fire','cup','cat']:['fire','cat']
  return cards.map((o,i)=>{
@@ -6730,6 +6757,10 @@ function teaWatchCards(view,v){
  const status=get('.ttWatchStatus'),retry=get('.ttWatchRetry'),box=get('.choices')
  const info=get('#ttWatchInfo'),details=get('#ttWatchDetails'),swap=get('.ttWatchSwitch')
  const seen=typeof teaNewFeature==='function'?teaNewFeature('reset-watch-v1',info):null
+ const timeBox=get('#ttTimePoll'),timeTitle=get('.ttTimeTitle')
+ const timeButtons={noon:get('#ttNoon'),four:get('#ttFour')}
+ for(const key of Object.keys(timeButtons))timeButtons[key].onclick=()=>request(key)
+ let timeSeen,timePhase
  const pt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
  const stamp=at=>pt.format(new Date(at))+' PT'
  const votes=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
@@ -6765,11 +6796,35 @@ function teaWatchCards(view,v){
   if(typeof focusRoom!=='undefined')focusRoom?.presentEvent?.(model)
   return !!model
  }
+ function drawTimes(view,slots){
+  timeBox.hidden=!slots
+  if(!slots)return
+  const p=view.timePoll,selected=read('choice.time')
+  // Noon closes voting even when the winning countdown stays at 4 PM.
+  timePhase=slots.day+slots.options
+  timeTitle.textContent=slots.closed?'Time vote closed':slots.day==='Tomorrow?'?'What time tomorrow?':'What time today?'
+  if(!timeSeen&&typeof teaNewFeature==='function')timeSeen=teaNewFeature('time-poll-v1',timeTitle)
+  if(slots.closed||selected?.startsWith(p.round+'/'))timeSeen?.()
+  for(const [key,b] of Object.entries(timeButtons)){
+   const n=p.counts[key],pct=p.total?Math.round(100*n/p.total):0
+   const selectedHere=n>0&&selected===p.round+'/'+key
+   b.disabled=busy||slots.closed
+   b.setAttribute('aria-pressed',String(selectedHere))
+   if(key===slots.winner)b.setAttribute('data-leading','')
+   else b.removeAttribute('data-leading')
+   const hour=key==='noon'?'12 PM PT':'4 PM PT'
+   b.querySelector('small').textContent=p.total?n+' · '+pct+'%':'0'
+   b.setAttribute('aria-label',hour+' · '+votes(n)+(p.total?' · '+pct+'%':''))
+   b.title=hour+' · '+votes(n)+(selectedHere?' · Your pick':'')
+  }
+  get('.ttTimeStatus').textContent=p.total&&!slots.winner?'Tied':votes(p.total)
+ }
  function render(){
   if(!updateHero())return
   const view=current()
   const {signal:s,total,forecast,history}=view
   const v=teaWatchView(view,now()),cards=teaWatchCards(view,v)
+  drawTimes(view,v.slots)
   swap.hidden=!data.weekly
   swap.disabled=busy
   swap.textContent=weeklyOpen?'← Tibo’s poll':'Weekly poll →'
@@ -6813,6 +6868,7 @@ function teaWatchCards(view,v){
    s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
    'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
    'One vote per browser. '+(saved?'Tap another choice to change yours. ':'You can change your vote. ')+'Poll ends '+stamp(s.closesAt)+'.'
+  if(v.slots)get('#ttWatchDetails p').textContent+='\n\nThe time vote is separate. Pick noon or 4 PM Pacific on December 31. You can change your pick until noon PT. The leading time sets the countdown. A tie shows the earlier guess. Once noon passes, the next guess is 4 PM. Neither time is confirmed by Tibo.'
   get('#ttWatchDetails div').textContent=history.slice(0,3).map(h=>(h.kind==='weekly'?'Week of ':'Event · ')+h.round.slice(-10)+' · '+votes(h.total)).join('\n')
  }
  function schedule(){
@@ -6823,13 +6879,23 @@ function teaWatchCards(view,v){
   poll=setTimeout(()=>request(),deadline>0?Math.min(deadline+100,delay):delay)
   if(data?.signal.kind==='event'&&data.signal.closesAt>now())tick=setInterval(()=>{
    if(!updateHero()){clearInterval(tick);return}
+   const slots=teaTomorrowSlots(current(),now())
+   if(slots&&slots.day+slots.options!==timePhase)render()
    if(current()?.signal.confirmedAt)get('.ttWatchClock strong').textContent=teaWatchView(current(),now()).time
   },1000)
  }
  async function request(choice){
   if(busy||!visible())return
   const ballot=current()
-  if(choice&&(!ballot||data.signal.closesAt<=now()||!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled)))return
+  const timing=choice==='noon'||choice==='four'
+  if(choice){
+   if(!ballot||data.signal.closesAt<=now())return
+   if(timing){
+    if(teaTomorrowSlots(ballot,now())?.closed!==false)return
+    timeSeen?.()
+   }else if(!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled))return
+  }
+  const round=timing?ballot.timePoll.round:ballot?.signal.round
   clearTimeout(poll)
   busy=true;retry.hidden=true;lastRead=Date.now()
   if(choice){markSeen();status.textContent='Saving…';render()}
@@ -6839,7 +6905,7 @@ function teaWatchCards(view,v){
    if(choice){
     const id=read('voter')||crypto.randomUUID()
     save('voter',id)
-    Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,round:ballot.signal.round,choice})})
+    Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,round,choice})})
    }
    const res=await fetch(endpoint,options)
    if(res.status===409&&choice){
@@ -6859,7 +6925,7 @@ function teaWatchCards(view,v){
    if(!next.weekly)weeklyOpen=false
    if(next.signal.round!==data?.signal.round){weeklyOpen=false;expand(false)}
    data=next;offset=data.now-Date.now()
-   if(choice)save('choice.'+ballot.signal.kind,ballot.signal.round+'/'+choice)
+   if(choice)save('choice.'+(timing?'time':ballot.signal.kind),round+'/'+choice)
    if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
    if(data.signal.source&&read('event')!==String(data.signal.source.id))info.setAttribute('data-new','')
   }catch{

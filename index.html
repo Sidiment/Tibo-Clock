@@ -24,7 +24,7 @@
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" type="image/png" sizes="192x192" href="favicon.png">
 <link rel="apple-touch-icon" href="favicon.png">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=42-room">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=43-times">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -325,6 +325,12 @@
   <div id="ttWatchDetails" hidden><p></p><div></div></div>
   <div class="ttWatchClock" hidden><strong></strong><span></span></div>
   <div class="choices" role="group" aria-label="Your guess, Pacific time"></div>
+  <div id="ttTimePoll" role="group" aria-labelledby="ttTimeQuestion" hidden>
+   <span id="ttTimeQuestion" class="ttTimeTitle">What time tomorrow?</span>
+   <button type="button" id="ttNoon" aria-pressed="false">12 PM PT<small></small></button>
+   <button type="button" id="ttFour" aria-pressed="false">4 PM PT<small></small></button>
+   <span class="ttTimeStatus" role="status"></span>
+  </div>
   <div class="ttWatchFoot"><span class="ttWatchEstimate"></span><span class="ttWatchChat"></span><span class="ttWatchStatus" role="status">Checking the poll…</span><button type="button" class="ttWatchRetry" hidden>Try again</button></div>
  </div></div>
 </section>
@@ -468,5 +474,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=42-room"></script>
+<script type="module" src="app.mjs?v=43-times"></script>
 </body></html>

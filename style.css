@@ -1629,6 +1629,27 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 #ttWatchPoll button:disabled[aria-pressed=false]{opacity:.74}
 #ttWatchPoll .choices b{line-height:1.3}
 #ttWatchPoll .choices small{font-variant-numeric:tabular-nums}
+#ttTimePoll{display:grid;grid-template-columns:max-content repeat(2,minmax(0,156px)) minmax(0,1fr);align-items:center;gap:10px;margin-top:15px;line-height:1.25;font-variant-numeric:tabular-nums}
+.ttTimeTitle[data-new]::after{content:"";display:inline-block;vertical-align:top;margin:1px 0 0 3px;width:6px;height:6px;border-radius:50%;background:#ee4146}
+.ttTimeTitle{font-size:14px;font-weight:660;letter-spacing:-.3px;margin-right:4px}
+#ttTimePoll button{min-height:36px;min-width:0;justify-content:space-between;gap:6px;padding:5px 12px;border:1px solid #e0d4cc;border-radius:12px;background:#fffdf9;color:#432e3b;font-size:13px;font-weight:680;white-space:nowrap}
+#ttTimePoll small,.ttTimeStatus{font-size:12px;font-weight:500;color:#75666d}
+#ttTimePoll small{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ttTimeStatus:empty{display:none}
+#ttTimePoll button[data-leading]{background:#fff6de;border-color:#ebd49c}
+#ttTimePoll button[data-leading] small{color:#815113;font-weight:690}
+#ttTimePoll button:enabled:hover{border-color:#be7458}
+#ttTimePoll button[aria-pressed=true]{border-color:#ad4724;box-shadow:inset 0 0 0 1px #ad4724;background:#fff0e9;color:#903618}
+#ttTimePoll button:disabled{cursor:default;transform:none}
+@container(max-width:565px){
+ #ttTimePoll{grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr));column-gap:7px;row-gap:2px}
+ .ttTimeTitle,.ttTimeStatus{grid-column:1}
+ .ttTimeTitle{font-size:13px;text-wrap:balance;align-self:end}
+ .ttTimeStatus{grid-row:2;align-self:start;font-size:11px}
+ #ttTimePoll button{grid-row:1/3;flex-direction:column;justify-content:center;min-height:45px;padding:4px;gap:2px;font-size:12px}
+ #ttTimePoll button small{font-size:11px;max-width:100%}
+ #ttTimePoll:has(.ttTimeStatus:empty) .ttTimeTitle{grid-row:1/3;align-self:center}
+}
 .ttWatchFoot{display:flex;gap:2px 14px;flex-wrap:wrap;color:#75666d;font-size:12px}
 .ttWatchFoot>*:empty{display:none}
 .ttWatchFoot:has(.ttWatchRetry:not([hidden]),span:not(:empty)){padding-top:11px}
