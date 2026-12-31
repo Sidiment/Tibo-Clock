@@ -59,8 +59,9 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
  let auth=''
  if(gis){
   const storage=new Map()
-  auth=snippet('const {ttSigned,ttLocalOnly','// Tea Time • Pacific study days').replace(/const audience='[^']*'/,"const audience='mock.apps.googleusercontent.com'")
-  const id={initialize(o){g.login=o.callback;g.nonce=o.nonce},renderButton(box){g.box=box.id},disableAutoSelect(){g.disabled=true}}
+  auth=snippet('const {ttSigned,ttLocalOnly','// Tea Time • Pacific study days')
+  const id={initialize(o){g.login=o.callback;g.nonce=o.nonce;g.clientId=o.client_id},renderButton(box){g.box=box.id},disableAutoSelect(){g.disabled=true}}
+  g.enabled=google
   Object.assign(env,{crypto,AbortSignal,Event,google:{accounts:{id}},cloudFeed:'https://tibo.example.org/',location:new URL('https://sidiment.github.io/Tibo-Clock/'),
    dispatchEvent(e){listeners[e.type]?.(e)},
    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)},
@@ -68,7 +69,7 @@ function make({desktop=false,google=true,signed=false,localOnly=false,query,brok
     const body=JSON.parse(params.body)
     if(body.op==='board')return Response.json({ok:true,rows:[]})
     calls.push(body)
-    if(body.op==='challenge')return Response.json({ok:true,nonce:'a'.repeat(64)})
+    if(body.op==='challenge')return g.enabled?Response.json({ok:true,nonce:'a'.repeat(64),clientId:'1234567890-uifixture.apps.googleusercontent.com'}):Response.json({ok:false,error:'google-disabled'},{status:503})
     if(body.op==='google'||body.op==='tibo')return Response.json({ok:true,session:'c'.repeat(64),claimed:body.claim})
     if(body.op==='logout')return Response.json({ok:true})
     throw Error('Unexpected mock request')
@@ -169,6 +170,7 @@ test('Official GIS UI handoff, opt-in claim, signout and stale popup rejection',
  click('ttProfile')
  await frame()
  assert.equal(g.box,'ttGoogleSignIn')
+ assert.equal(g.clientId,'1234567890-uifixture.apps.googleusercontent.com')
  assert.equal(g.nonce,'a'.repeat(64))
  assert(!d('ttGoogleSignIn').hidden)
  assert(d('ttGoogleNotice').hidden)
@@ -243,6 +245,37 @@ test('Google is primary, with no SDK call until a guest visits sign-in',async()=
  assert.equal(calls.find(c=>c.op==='google').claim,false)
  assert.equal(m.record.guest,false)
 })
+test('Leaving sign-in cancels guest transfer, even when the same dialog stays open',async()=>{
+ const {d,click,g,calls}=make({gis:true})
+ click('ttUser');await frame()
+ d('ttClaim').checked=true
+ click('ttStay');click('ttProfile');await frame()
+ assert.equal(d('ttClaim').checked,false)
+ d('ttClaim').checked=true
+ click('ttDay');click('ttProfile');await frame()
+ assert.equal(d('ttClaim').checked,false)
+ g.login({credential:'mock'});await frame()
+ assert.equal(calls.find(c=>c.op==='google').claim,false)
+})
+test('An open Account panel initializes Google once when the session ends, even across repeated refreshes',async()=>{
+ const {d,click,calls,g,events,record}=make({gis:true,signed:true})
+ click('ttUser');await frame()
+ assert.equal(calls.length,0)
+ Object.assign(record,{guest:true,name:'tibo234'})
+ events.ttchange();events.ttchange();await frame()
+ assert(!d('ttGoogleSignIn').hidden)
+ assert.equal(g.box,'ttGoogleSignIn')
+ const original=g.login
+ record.name='tibo235';events.ttchange();await frame()
+ assert.equal(g.login,original)
+ assert.equal(calls.filter(c=>c.op==='challenge').length,1)
+ Object.assign(record,{guest:false,name:'Toby'})
+ events.ttchange()
+ original({credential:'stale'});await frame()
+ assert(!calls.some(c=>c.op==='google'))
+ assert(d('ttGoogleSignIn').hidden)
+ assert(!d('ttLogout').hidden)
+})
 test('Google Retry refreshes a stale challenge instead of submitting an expired credential',async()=>{
  const {d,click,calls,g,delayed}=make({gis:true})
  click('ttUser');await frame()
@@ -257,6 +290,21 @@ test('Google Retry refreshes a stale challenge instead of submitting an expired 
  await refresh.click();await frame()
  assert.equal(calls.at(-1).op,'challenge')
  assert.notEqual(g.login,before)
+})
+test('A disabled Worker keeps guest access, then supplies the Web client when configured',async()=>{
+ const {d,g,click}=make({gis:true,google:false})
+ click('ttUser');await frame()
+ assert.equal(g.login,undefined)
+ assert(d('ttGoogleSignIn').hidden)
+ assert(!d('ttGoogleNotice').hidden)
+ assert(d('ttCarry').hidden)
+ click('ttStay')
+ assert(!d('ttLog').hidden)
+ g.enabled=true
+ click('ttProfile');await frame()
+ assert(!d('ttGoogleSignIn').hidden)
+ assert(d('ttGoogleNotice').hidden)
+ assert.equal(g.clientId,'1234567890-uifixture.apps.googleusercontent.com')
 })
 test('Without a Google client the guest path stays useful and no fake sign-in button appears',async()=>{
  const {d,click,calls}=make({google:false})

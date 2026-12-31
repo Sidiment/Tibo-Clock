@@ -316,7 +316,7 @@
 <div id="list" aria-live="polite"></div><button hidden id="more">Show more</button></section>
 <p id="aboutTibo"><strong>Tibo Time</strong> tracks Codex reset announcements from <a href="https://x.com/thsottiaux" target="_blank" rel="noopener noreferrer">Tibo on X</a>. Reset times are estimates and can vary by account. Between resets, join <a href="#tea">Tea Time</a> for a Pomodoro timer, lo-fi music and a shared pixel study room.</p>
 </main>
-<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks, referral counts and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
+<footer class="wrap"><span>Built by <a href="https://x.com/TobyZhao999" target="_blank" rel="noopener noreferrer">@TobyZhao999</a> · Not affiliated with OpenAI<small id="usagePrivacy" hidden><button type="button" id="usageOpt" aria-describedby="usageNote">Usage stats</button><span id="usageNote">Hourly clicks, referral counts and time totals. A daily random group estimates browsers. No message content.</span></small></span><button id="visitors" title="How visitors are counted">Visitors …</button><a href="privacy.html" target="_blank" rel="noopener">Privacy</a><button id="sources">Sources</button><a href="https://github.com/Sidiment/Tibo-Clock">GitHub ↗</a></footer>
 <dialog id="dailyDialog" aria-labelledby="dailyHeading">
  <div class="dailyHead">
   <h2 id="dailyHeading">My desk</h2>
@@ -388,7 +388,7 @@
  </div>
  <div id="ttAccount" hidden>
   <div id="ttGuest" hidden>
-   <p id="ttSignIntro" hidden>Keep your name and focus history across devices. Your Google name and email stay off the leaderboard.</p>
+   <p id="ttSignIntro" hidden>Keep your name and focus history across devices. Your Google name and email stay off the leaderboard. <a href="privacy.html" target="_blank" rel="noopener" style="text-decoration:underline">Privacy</a></p>
    <div id="ttGoogleSignIn" hidden></div>
    <p id="ttGoogleNotice" role="status" hidden>Google sign-in isn’t available yet. You can still use the timer, join the leaderboard and share your day as a guest.</p>
    <label id="ttCarry" hidden><input type="checkbox" id="ttClaim"><span>Move my verified guest time to this account<small>For overlapping days, we keep the higher totals.</small></span></label>
@@ -443,5 +443,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=37-sync"></script>
+<script type="module" src="app.mjs?v=38-google"></script>
 </body></html>

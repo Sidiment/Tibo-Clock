@@ -787,7 +787,7 @@ export default {
   async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),ttExpireScores(env.DB).catch(()=>{}),ttAuth.expire(env.DB).catch(()=>{}),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
-    if(path==='/study')return ttAuth.api(request,env.DB)
+    if(path==='/study')return ttAuth.api(request,env.DB,env.GOOGLE_CLIENT_ID)
     if(path==='/feedback')return receiveFeedback(request,env.DB)
     if(path==='/insights'||path==='/insights/setup'||path==='/insights/feedback')return ownerReport(request,env.DB,path)
     if(path==='/usage')return usage(request,env.DB)
@@ -2118,7 +2118,9 @@ const {ttScores,ttExpireScores}=(()=>{
   const today=dayOf(now)
   for(let n=0;n<4;n++){
    const guest=await member(db,from).first()
-   if(!guest||!guest.guest)return p
+   // Sign-in can still succeed without a source. Only a committed move
+   // permits the browser to clear its local guest journal.
+   if(!guest||!guest.guest)return {member:p,claimed:false}
    const start=guest.guest===1?shift(today,-6):'0000-01-01'
    const old=p.rev,prior=dayRow(p),wasHere=visited(JSON.parse(p.live))
    for(const k of ['ms','spent','sessions'])p[k]=Math.max(p.day===today?p[k]:0,guest.day===today?guest[k]:0)
@@ -2143,7 +2145,7 @@ const {ttScores,ttExpireScores}=(()=>{
      tt_member.sessions+COALESCE(SUM(d.sessions),0) FROM tt_days d WHERE d.uid=tt_member.uid)
     WHERE uid=? AND rev=? RETURNING *`,p.uid,p.rev))
    const updated=(await db.batch(pack)).at(-1).results[0]
-   if(updated)return updated
+   if(updated)return {member:updated,claimed:true}
    p=await member(db,p.uid).first()
   }
   return null
@@ -2293,8 +2295,9 @@ const {ttScores,ttExpireScores}=(()=>{
    if(!p)return fail(409,'taken')
   }
   if(op==='claim'){
-   p=await claim(db,p,data.from,now)
-   if(!p)return fail(409,'busy')
+   const move=await claim(db,p,data.from,now)
+   if(!move)return fail(409,'busy')
+   return {...await profile(db,move.member,now),claimed:move.claimed}
   }
   return profile(db,p,now)
  }
@@ -2318,10 +2321,11 @@ const {ttScores,ttExpireScores}=(()=>{
  return {ttScores,ttExpireScores}
 })()
 
-// Optional identity. No Google secrets in the site. Only the public OAuth audience is configured.
+// Optional identity. The Worker configures the Web client ID. The browser learns it
+// with the challenge. Never accept an audience supplied by the requester.
 // No emails, names, photos, access tokens or raw Google identifiers in the database.
-const ttAudience=''
 const ttAuth=(()=>{
+ const webClient=id=>typeof id==='string'&&id.length<=256&&/^\d+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(id)
  const minute=60000,ttl=30*86400000
  const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')
  const enc=new TextEncoder()
@@ -2357,7 +2361,7 @@ const ttAuth=(()=>{
   if(!match)return null
   return crypto.subtle.importKey('jwk',match,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify'])
  }
- async function verify(token,nonce,now){
+ async function verify(token,nonce,now,ttAudience){
   if(!ttAudience||!valid(nonce)||typeof token!=='string'||token.length>6500)return null
   const parts=token.split('.')
   if(parts.length!==3)return null
@@ -2375,15 +2379,16 @@ const ttAuth=(()=>{
   return 'u'+await digest('tt-google-v1:'+p.sub)
  }
  const invalid=(status=400,error='invalid')=>({ok:false,status,error})
- async function route(db,d,auth,now){
+ async function route(db,d,auth,now,ttAudience){
   const logged=auth.startsWith('Bearer '),raw=auth.slice(logged?7:6)
   if(!valid(raw)||(!logged&&!auth.startsWith('Guest ')))return invalid(401,'session')
   const hash=await digest((logged?'tt-login:':'tt-guest:')+raw)
   const guest='g'+hash
-  if(d.op==='challenge'&&!logged&&ttAudience){
+  if(d.op==='challenge'&&!logged){
+   if(!ttAudience)return invalid(503,'google-disabled')
    const nonce=random(),key=await digest('tt-challenge:'+nonce)
    await made(db,()=>db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(key,guest,now+10*minute).run())
-   return {ok:true,nonce}
+   return {ok:true,nonce,clientId:ttAudience}
   }
   // A Tibo key is a randomly generated 160-bit sign-in secret. Only its
   // domain-separated digest identifies the account. It never becomes a session.
@@ -2399,18 +2404,18 @@ const ttAuth=(()=>{
    }
    const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
    if(!account.ok)return account
-   return startSession(db,uid,d.claim,now)
+   return startSession(db,uid,account.claimed===true,now)
   }
   if(d.op==='google'&&!logged&&ttAudience){
    if(typeof d.claim!=='boolean'||!valid(d.nonce))return invalid()
    const key=await digest('tt-challenge:'+d.nonce)
-   const uid=await verify(d.credential,d.nonce,now)
+   const uid=await verify(d.credential,d.nonce,now,ttAudience)
    if(!uid)return invalid(401,'verification')
    const proof=await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=? AND subject=? AND until>? RETURNING subject').bind(key,guest,now).first())
    if(!proof)return invalid(401,'expired')
    const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
    if(!account.ok)return account
-   return startSession(db,uid,d.claim,now)
+   return startSession(db,uid,account.claimed===true,now)
   }
   if(logged&&d.op==='logout'){
    await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=?').bind(hash).run())
@@ -2427,7 +2432,7 @@ const ttAuth=(()=>{
   await made(db,()=>db.prepare('INSERT INTO tt_login(hash,subject,until) VALUES(?,?,?)').bind(saved,uid,now+ttl).run())
   return {ok:true,session,claimed}
  }
- async function api(request,db){
+ async function api(request,db,clientId){
   const h={'Content-Type':'application/json; charset=utf-8','Cache-Control':'private, no-store','Vary':'Origin, Authorization',
    'Access-Control-Allow-Methods':'POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type, Authorization',
    'Access-Control-Max-Age':'1200','X-Content-Type-Options':'nosniff','X-Robots-Tag':'noindex'}
@@ -2452,7 +2457,7 @@ const ttAuth=(()=>{
   }catch{return reply(400)}finally{reader.releaseLock()}
   if(!data||typeof data!=='object'||typeof data.op!=='string'||(n>1024&&data.op!=='google'))return reply(400)
   try{
-   const out=await route(db,data,request.headers.get('Authorization')||'',Date.now())
+   const out=await route(db,data,request.headers.get('Authorization')||'',Date.now(),webClient(clientId)?clientId:'')
    // Older browser tabs predate pagination and stringify null ranks.
    if(data.op==='board'&&['today','yesterday'].includes(data.period)&&!('offset' in data)&&'rows' in out&&out.ok){
     for(const row of out.rows)if(row.rank===null)row.rank='–'

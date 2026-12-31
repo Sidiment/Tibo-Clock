@@ -18,6 +18,14 @@ Guests get a numbered nickname without signing up. Verified totals are stored un
 
 **Sign in** offers Google when configured. Existing key holders can still use **Use a saved key**. Keep the original key private. A Google sign-in and a previous key are separate accounts. Moving verified guest time is optional. When dates overlap, each daily metric takes the larger value.
 
+#### Google sign-in configuration
+
+Create an external [Google Web application](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) for Tibo Time. Use `https://sidiment.github.io` as the authorized JavaScript origin. The popup uses a JavaScript callback and needs no redirect URI. Use only the basic sign-in scopes.
+
+Set the public Web client ID in the **tibo-time** Worker's text variable `GOOGLE_CLIENT_ID`. The Worker only returns that ID when a guest opens **Sign in** and requests a one-time challenge. Never add the client secret or a credentials file. If this variable is absent, guests and saved keys still work.
+
+Run `node --test tests/*` with Node.js 24. Google responses in the tests are simulated. Deploy the Worker with its existing D1 binding and schedules before updating Pages. The GitHub Pages workflow only publishes the frontend. Verify a real sign-in at the authorized origin, then check that a reload preserves the account and signing out returns to the guest desk. To disable new Google sign-ins, remove the variable and deploy the Worker again.
+
 A reload in the same tab keeps the timer deadline or paused time and tries to resume previously playing built-in audio. If the browser needs a tap, select **Resume**. External players use their own playback rules. Personal time updates in seconds. A visible timer sends its first progress after about five seconds, then about every 30 seconds and when paused or completed. The leaderboard shows verified progress.
 
 ### Room leaderboard

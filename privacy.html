@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Privacy · Tibo Time</title>
+<link rel="icon" href="tibo.jpg">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light dark;--paper:#fcfaf7;--ink:#281e2c;--muted:#665961;--link:#a33d20;--line:#e3dcd6}
+@media(prefers-color-scheme:dark){:root{--paper:#191a1c;--ink:#f3ede7;--muted:#c1b8b2;--link:#ffb494;--line:#413c3a}}
+body{margin:auto;max-width:44rem;padding:clamp(1.25rem,5vw,3rem) 1.4rem 5rem;background:var(--paper);color:var(--ink);font:1rem/1.6 system-ui,sans-serif}
+header,footer{display:flex;gap:.8rem;flex-wrap:wrap;align-items:center;justify-content:space-between;color:var(--muted);font-size:.9rem}
+header{padding-bottom:1.2rem;border-bottom:1px solid var(--line)}
+footer{margin-top:2rem;padding-top:1.2rem;border-top:1px solid var(--line)}
+a{color:var(--link);text-underline-offset:.18em}
+header a{color:var(--ink);font-size:1.15rem;letter-spacing:-.04em;font-weight:800;text-decoration:none}
+a:focus-visible{outline:2px solid currentColor;outline-offset:4px}
+h1,h2{letter-spacing:-.035em;line-height:1.22}
+h1{font-size:clamp(2rem,6vw,2.8rem);margin:1em 0 .35em}
+h2{font-size:1.22rem;margin:1.75em 0 .5em}
+p{margin:.55em 0;color:var(--muted)}
+strong{color:var(--ink)}
+</style>
+</head>
+<body>
+<header><a href="./">← Tibo Time</a><time datetime="2026-12-30">December 30, 2026</time></header>
+<main>
+<h1>Privacy at Tibo Time</h1>
+<p>You can study as a guest. Google sign-in is optional and lets you keep the same nickname and focus history across devices.</p>
+<h2>What Google sign-in shares</h2>
+<p>Opening the sign-in panel loads Google's sign-in service when available. If you continue, Google sends a signed ID token that may contain your account ID, email, name and profile picture. Our server verifies the token and uses a hash of your Google account ID to find or create your Tibo Time account.</p>
+<p>We do not save your Google email, name, photo, raw account ID or Google token in our database. We do not sell Google account data, use it for ads or send it to other visitors or music players. Signing in does not grant access to Gmail, Drive or your ChatGPT account.</p>
+<p>Your browser stores a Tibo Time session. The server stores a hash of its key. The session expires after 30 days or you can end it with <strong>Account → Sign out</strong>. Signing out leaves your history available for your next visit. You can also <a href="https://myaccount.google.com/connections">manage your Google connection</a>.</p>
+<h2>Your desk and rankings</h2>
+<p>The browser stores your preferences, timer state and local records. To sync your desk, we save a nickname, daily room and focus times, session counts and timing information under a guest or account identifier. We keep synced history for rankings and year-end summaries without a scheduled deletion date. Personal reset settings and any reset file you choose stay on your device.</p>
+<p><strong>Guest scores appear publicly by default.</strong> New signed-in accounts start private. You can hide your nickname and focus time from the boards in My stats. If you choose to move verified guest history during sign-in, overlapping daily totals use the higher value. Clearing browser data can disconnect you from guest records without deleting server records.</p>
+<h2>What other people can see</h2>
+<p>Anyone with a shared card link can read the nickname, date, times, sessions, streak and rank included in the link. A paired listening invite can share the selected media link, track and playback position with your partner.</p>
+<p>Chat messages appear in the room under a temporary name, including speech bubbles. The room keeps at most 40 messages for up to 30 minutes. Feedback goes to the site owner separately and stays until deleted. Avoid posting personal details. Polls use a separate identifier to count votes and display totals.</p>
+<h2>Usage and hosting</h2>
+<p>GitHub Pages serves this site. Cloudflare runs the backend and database. Like other web services, these providers receive connection information such as your IP address. Count API receives the site counter key and connection information to show an approximate visit count. If you use an external player such as YouTube or Bilibili, that provider receives playback requests under its own privacy policy.</p>
+<p>To understand which features people use, we keep hourly counts, time totals, referral categories and daily browser estimates for 30 Pacific calendar days. These statistics exclude message content and Google identities. Turn off <strong>Usage stats</strong> in the footer or use Do Not Track or Global Privacy Control to opt out of these statistics and keep guest study records local. Signed-in records still sync.</p>
+<h2>Questions and deletion requests</h2>
+<p>Send a private note through <strong>Chat → Feedback</strong> in <a href="./#tea">Tea Time</a> to ask about your data or request deletion. Include your Tibo Time nickname so the owner can identify the record. Never send passwords, sign-in keys or tokens.</p>
+</main>
+<footer><a href="./">Back to Tibo Time</a><a href="https://policies.google.com/privacy">Google Privacy Policy</a></footer>
+</body>
+</html>

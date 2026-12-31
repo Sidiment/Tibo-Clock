@@ -42,7 +42,7 @@ jobs:
       - name: Stage public site
         run: |
           mkdir public
-          cp index.html style.css tibo.webp tibo.jpg app.mjs ingest.mjs quick.mjs calendar.mjs engine.mjs forecast.mjs feed.json public/
+          cp index.html privacy.html style.css tibo.webp tibo.jpg app.mjs ingest.mjs quick.mjs calendar.mjs engine.mjs forecast.mjs feed.json public/
       - uses: actions/upload-pages-artifact@v4
         with:
           path: public

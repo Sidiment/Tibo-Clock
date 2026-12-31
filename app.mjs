@@ -438,7 +438,7 @@ const roomSpeech=(()=>{
 // Neither value goes into a shared link, a chat message, or an analytics event.
 const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPrepareGoogle,ttDismissGoogle}=(()=>{
  if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID)return {ttGoogle:()=>false,ttLocalOnly:()=>true,ttSigned:()=>false}
- const audience=''
+ let googleDisabled=false
  const idKey='tibo-time.identity.v1',deviceKey='tibo-time.anonymous.v1'
  const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')
  const valid=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x)
@@ -454,7 +454,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
  const signed=()=>valid(auth)
  const localOnly=()=>!signed()&&(expired||get('tibo-time.usage-off.v1')==='1'||navigator.globalPrivacyControl===true||
   [navigator.doNotTrack,navigator.msDoNotTrack,window.doNotTrack].some(v=>/^(1|yes)$/i.test(v)))
- const available=()=>!!audience&&location.origin==='https://sidiment.github.io'&&location.pathname.startsWith('/Tibo-Clock/')
+ const available=()=>!googleDisabled&&location.origin==='https://sidiment.github.io'&&location.pathname.startsWith('/Tibo-Clock/')
  const changed=(next,claimed=false)=>{
   identity++;auth=next;expired=next==='expired'
   if(claimed){guest=random();set(deviceKey,guest)}
@@ -500,7 +500,7 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
  // A popup belongs to that visit. Closing it must invalidate its callback even
  // if the panel is reopened before the old popup returns.
  function dismiss(){
-  current++;clearTimeout(timeout)
+  current++;clearTimeout(timeout);googleDisabled=false
   document.getElementById('ttGoogleSignIn')?.replaceChildren()
  }
  async function prepare(accept){
@@ -519,10 +519,20 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
   }
   box.textContent='Connecting to Google…'
   try{
-   const [id,challenge]=await Promise.all([gis(),request({op:'challenge'})])
+   // Wait for the server's configuration before contacting Google. An older
+   // Worker can still serve guests and saved keys during a rolling release.
+   const challenge=await request({op:'challenge'})
    if(!active())return
-   if(!id||!challenge.ok||!valid(challenge.nonce))throw Error()
-   const {nonce}=challenge
+   if(challenge.error==='google-disabled'||challenge.error==='invalid'||(challenge.ok&&!challenge.clientId)){
+    googleDisabled=true
+    box.replaceChildren()
+    window.dispatchEvent(new Event('ttchange'))
+    return
+   }
+   const {nonce,clientId:audience}=challenge
+   if(!challenge.ok||!valid(nonce)||typeof audience!=='string'||!/^\d+-[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/.test(audience))throw Error()
+   const id=await gis()
+   if(!active())return
    id.initialize({client_id:audience,nonce,auto_select:false,ux_mode:'popup',itp_support:false,
     callback:response=>{
      if(!active()||box.inert||typeof response?.credential!=='string'||!response.credential)return
@@ -1290,7 +1300,7 @@ function mountDaily(){
  const rank=r=>Number.isSafeInteger(r)&&r>0?'#'+r:''
  let minutes=25,running=false,finished=false,record,invite,stats,png,revision=0
  let view='ttDay',previous=false,period='today',generation=0,checking=0,wait=0
- let lastRead=0,baseTime=0,settings=false,busy=false,selected='',stamp='',info=''
+ let lastRead=0,baseTime=0,settings=false,busy=false,signingOut=false,selected='',stamp='',info=''
  const refresh=()=>Promise.resolve(log.refresh?.()).catch(()=>{})
  // Keep seconds visible while time is advancing. Stable widths also keep
  // the nickname and the timer controls from jumping around every second.
@@ -1763,8 +1773,14 @@ function mountDaily(){
   if(!dialog.open)return
   const key=[record.guest,record.name,record.days.at(-1).date].join('/')
   const changed=info!==key
+  const wasGuest=!by('ttGuest').hidden
   if(changed){settings=false;info=key;checking++;if(record.guest)claim.checked=false}
   identity()
+  // A session may expire or change in another tab while Account stays open.
+  if(view==='ttProfile'&&wasGuest!==record.guest){
+   if(!record.guest)dismissGoogle()
+   else if(!signingOut)prepareGoogle()
+  }
   if(view==='ttDay')draw()
   if(view==='ttHistory')historyView()
   if(expanded){
@@ -1775,7 +1791,7 @@ function mountDaily(){
   if(changed&&!record.guest)clearKey()
  }
  function show(next){
-  if(next!=='ttProfile'){clearKey();dismissGoogle()}
+  if(next!=='ttProfile'){clearKey();dismissGoogle();claim.checked=false}
   view=next;generation++;stamp='';checking++;settings=false;clearTimeout(wait)
   for(const [id,pane] of Object.entries(panels)){if(id!=='ttRanks')press(id,id===view);by(pane).hidden=id!==view}
   say(status);resetHint();label(Date.now(),true)
@@ -1900,7 +1916,8 @@ function mountDaily(){
   })
  }
  by('ttLogout').onclick=()=>change(async()=>{
-  await ttLogout()
+  signingOut=true
+  try{await ttLogout()}finally{signingOut=false}
   if(dialog.open){show('ttHistory');say(status,'Signed out. You’re back at your guest desk.')}
  })
  const renew=()=>{
