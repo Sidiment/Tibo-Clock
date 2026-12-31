@@ -1580,61 +1580,85 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 .ttRecap .ttRecapHint{margin-top:8px;text-align:center;color:var(--dquiet);font:13px/1.4 var(--ui)}
 @media(max-width:365px){.ttRecap .ttRecapTools button{padding-inline:10px;font-size:12px}}
 
-/* Reset watch */
-#ttWatch{position:relative;flex:none;gap:6px;border-radius:99px;padding:8px 12px;color:#a03d24;background:#f8eade;font:650 13px/1.2 var(--ui);white-space:nowrap;font-variant-numeric:tabular-nums}
-#ttWatch svg{width:15px;height:15px}
-#ttWatch:hover{color:#82321c;background:#f6dbca}
-#ttWatch[data-new]::after{content:"";position:absolute;right:1px;top:0;width:7px;height:7px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px #fcfaf7}
-.focus #ttWatch{display:none}
-@media(min-width:801px){
- body:not(.focus) #normalBrand:has(+#ttWatch){margin-right:17px}
- #ttWatch{margin-right:auto}
+/* Reset watch · use the original in-room ballot, above the classroom. */
+#ttWatchPoll{display:none;container-type:inline-size}
+.in-cafe #ttWatchPoll{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:1fr;transition:grid-template-rows var(--fade) var(--ease),opacity var(--fade) var(--ease)}
+.in-cafe.focus #ttWatchPoll{grid-template-rows:0fr;visibility:hidden;opacity:0;pointer-events:none}
+.ttWatchWrap{overflow:clip;min-height:0;min-width:0;margin-inline:-5px}
+.ttWatchInner{padding:6px 5px 21px}
+#ttWatchPoll .ballot-head{display:flex;align-items:center;gap:12px;margin:0 1px 11px;min-height:28px}
+#ttWatchPoll h2{margin:0;gap:5px;flex:none}
+#ttWatchInfo{position:relative;width:24px;height:24px;color:#907e85}
+#ttWatchInfo:hover,#ttWatchInfo[aria-expanded=true]{color:var(--accent)}
+#ttWatchInfo[data-new]::after{content:"";position:absolute;right:1px;top:0;width:6px;height:6px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px #fcfaf7}
+.ttWatchActions{margin-left:auto;display:flex;align-items:center;gap:12px;font-size:13px;white-space:nowrap}
+.ttWatchMeta{color:#75666d;font-variant-numeric:tabular-nums}
+.ttWatchSwitch{font-weight:630;border-left:1px solid #dfd5d0;padding-left:12px;line-height:1.15;min-height:16px}
+.ttWatchSwitch:hover{text-decoration:underline;text-underline-offset:3px}
+.ttWatchSource{min-width:0;justify-content:start;gap:7px;color:#65535d;font-size:13px;line-height:1.5}
+.ttWatchSource img{flex:none;border-radius:50%;object-fit:cover}
+.ttWatchSource q{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ttWatchSource time{white-space:nowrap;font-size:12px;color:#786e74}
+.ttWatchSource svg{width:13px;height:13px;margin-left:-4px}
+.ttWatchSource:hover q{text-decoration:underline}
+#ttWatchDetails{font:13px/1.5 var(--ui);color:#66545c;padding:0 0 12px;max-width:82ch;white-space:pre-line;overflow-wrap:anywhere}
+#ttWatchDetails div:not(:empty){margin-top:5px}
+#ttWatchPoll .choices{grid-template-columns:repeat(3,minmax(0,1fr))}
+#ttWatchPoll .choices[data-size="4"]{grid-template-columns:repeat(4,minmax(0,1fr))}
+#ttWatchPoll .choices[data-size="2"]{grid-template-columns:repeat(2,minmax(0,1fr))}
+#ttWatchPoll .choices[data-size="1"]{grid-template-columns:1fr}
+#ttWatchPoll [data-art=cup]{--tone:#fff6de;--shadow:#ebd49c;--bar:#ffdf82;--edge:#945905}
+#ttWatchPoll [data-art=cat]{--tone:#f1edff;--shadow:#d5c7eb;--bar:#d6c5ff;--edge:#755094}
+#ttWatchPoll [data-art=button]{--tone:#e6f6ee;--shadow:#b6decb;--bar:#9ce1c5;--edge:#2a7355}
+#ttWatchPoll button:disabled[aria-pressed=false]{opacity:.74}
+#ttWatchPoll .choices b{line-height:1.3}
+#ttWatchPoll .choices small{font-variant-numeric:tabular-nums}
+.ttWatchFoot{display:flex;gap:2px 14px;flex-wrap:wrap;color:#75666d;font-size:12px}
+.ttWatchFoot>*:empty{display:none}
+.ttWatchFoot:has(.ttWatchRetry:not([hidden]),span:not(:empty)){padding-top:11px}
+.ttWatchEstimate{font-weight:600;color:#883e23}
+.ttWatchRetry{color:var(--accent);text-decoration:underline}
+.ttWatchClock{display:flex;gap:10px;align-items:center;margin:0 0 12px;flex-wrap:wrap}
+.ttWatchClock strong{font:750 24px/1 var(--ui);letter-spacing:-.9px;font-variant-numeric:tabular-nums}
+.ttWatchClock span{font-size:13px;color:#70636a}
+@container(max-width:930px){
+ #ttWatchPoll .choices{gap:10px}
+ #ttWatchPoll .choices button{padding:11px 12px;gap:10px}
+ #ttWatchPoll .choices b{font-size:14px}
+ #ttWatchPoll .choices small{font-size:12px}
+ #ttWatchPoll .choices strong{font-size:16px}
+ #ttWatchPoll .pickIcon{width:26px;height:26px}
+ #ttWatchPoll [data-size="4"] button{gap:7px;padding-inline:9px}
 }
-@media(max-width:800px){
- body:not(.focus) #normalBrand:has(+#ttWatch){transform:translateY(-11px)}
- body:not(.focus) #normalBrand:has(+#ttWatch) .mark{height:27px}
- #ttWatch{position:absolute;left:0;bottom:2px;padding:4px 8px;gap:4px;font-size:11px}
- #ttWatch svg{height:13px;width:13px}
+@container(max-width:820px){
+ #ttWatchPoll .ballot-head{flex-wrap:wrap;gap:5px 10px}
+ .ttWatchSource{order:3;flex:1 1 100%}
+ #ttWatchPoll .choices[data-size="4"]{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
-#ttWatchDialog{padding:24px;width:min(92vw,400px);max-height:90dvh;color:#281e2c;background:#fffdf9;border:none;border-radius:22px;text-align:left;font:14px/1.45 var(--ui);overflow-wrap:anywhere}
-#ttWatchDialog::backdrop{background:#27192759;backdrop-filter:blur(4px)}
-#ttWatchDialog .ttWatchTop{display:flex;align-items:center;gap:7px;font-weight:650;color:#a03d24;font-size:13px}
-.ttWatchTop button{margin:-5px -5px -5px auto;height:34px;width:34px;border-radius:50%;color:#5b5056;background:#f3efea}
-.ttWatchTop button:hover{background:#ebe4da}
-#ttWatchDialog h2{font:750 31px/1.12 var(--ui);letter-spacing:-1.1px;margin:17px 0 14px}
-.ttWatchSource{display:grid;gap:4px;justify-items:start;margin:0 0 18px;padding-left:12px;border-left:3px solid #f1c696}
-.ttWatchSource q{font-size:15px;white-space:pre-line;max-height:21dvh;overflow:auto}
-.ttWatchSource a{font-size:12px;color:#735b52}
-.ttWatchSource a:hover{text-decoration:underline}
-.ttWatchChoices{display:grid;gap:7px}
-#ttWatchDialog .ttWatchChoices button{position:relative;isolation:isolate;justify-content:space-between;padding:12px 14px;border-radius:13px;border:1px solid #e7e1d9;overflow:hidden;font-weight:600;background:#fff;color:#382b37;min-height:46px}
-.ttWatchChoices button::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--result);background:#f2eee7;z-index:-1;transition:width .25s ease-out}
-#ttWatchDialog .ttWatchChoices button:enabled:hover,#ttWatchDialog .ttWatchChoices button[aria-pressed=true]{border-color:#c95a30;color:#9d3819}
-.ttWatchChoices button[aria-pressed=true]::before{background:#fce2ce}
-.ttWatchChoices button[aria-pressed=true] span::after{content:" ✓"}
-.ttWatchChoices button:disabled{cursor:default}
-.ttWatchChoices b{font-variant-numeric:tabular-nums;font-size:13px}
-.ttWatchMeta,.ttWatchChat,.ttWatchEstimate,.ttWatchStatus,#ttWatchDialog details,.ttWatchClock span{color:#70636a;font-size:12px}
-.ttWatchMeta,.ttWatchStatus:not(:empty){margin-top:12px}
-.ttWatchEstimate:not(:empty){font-weight:600;color:#883e23;margin-top:5px}
-.ttWatchChat:not(:empty){margin-top:4px}
-.ttWatchClock{display:grid;gap:3px;font-variant-numeric:tabular-nums}
-.ttWatchClock strong{font-size:32px}
-#ttWatchDialog details{border-top:1px solid #efe8df;padding-top:12px;margin-top:15px}
-#ttWatchDialog details div{white-space:pre-line}
-#ttWatchDialog summary{cursor:pointer}
-.ttWatchRetry{color:#a03d24;margin-top:12px;text-decoration:underline}
-@media(max-width:365px){#ttWatchDialog{padding:18px}#ttWatchDialog h2{font-size:27px}}
-@media(prefers-reduced-motion:reduce){.ttWatchChoices button::before{transition:none}}
-.ttWatchTop img{image-rendering:pixelated}
-.ttWatchClock{margin:0 0 16px}
-.ttWatchClock strong{letter-spacing:-1px;line-height:1.1}
-.ttWatchFoot{border-top:1px solid #efe8df;margin-top:15px;padding-top:12px}
-#ttWatchDialog .ttWatchFoot details{border:0;margin:0;padding:0;line-height:1.6}
-.ttWatchFoot summary{width:max-content}
-.ttWatchFoot p{clear:both;padding-top:7px}
-.ttWatchSwitch{float:right;color:#9d3819;font:650 12px/1.6 var(--ui)}
-.ttWatchSwitch:hover{text-decoration:underline}
-#ttWatchDialog .ttWatchChoices button{gap:10px;text-align:left}
-.ttWatchChoices b{flex-shrink:0}
-@media(max-width:350px){#ttWatchDialog .ttWatchChoices button{font-size:13px;padding:10px}}
+@container(max-width:730px){
+ #ttWatchPoll .ballot-head h2{font-size:17px;gap:2px;flex:0 1 auto}
+ #ttWatchPoll .choices button{flex-direction:column;justify-content:center;gap:5px;text-align:center;padding:10px 3px}
+ #ttWatchPoll .choices b{font-size:clamp(12px,3.6cqw,15px)}
+ #ttWatchPoll .choices strong{margin:0;font-size:15px;line-height:1}
+ #ttWatchPoll .choices small{display:none}
+ #ttWatchPoll .choices [aria-pressed=true] b:after{position:absolute;right:7px;top:5px}
+ #ttWatchPoll .choices[data-size="4"] button{flex-direction:row;padding:10px 5px;gap:5px}
+ #ttWatchPoll .choices[data-size="4"] b{font-size:12px}
+ #ttWatchPoll .choices[data-size="4"] strong{font-size:13px}
+ #ttWatchPoll .choices[data-size="4"] .pickIcon{width:19px;height:19px}
+ .ttWatchInner{padding:2px 5px 17px}
+ .ttWatchActions{gap:8px;font-size:12px}
+ .ttWatchSwitch{padding-left:8px;min-height:19px}
+ .ttWatchSource{font-size:12px;gap:5px}
+ .ttWatchSource time{font-size:11px}
+ .ttWatchSource img{width:18px;height:18px}
+}
+@container(max-width:460px){
+ #ttWatchPoll .choices{gap:8px}
+ #ttWatchPoll .choices[data-size="4"] button{flex-direction:column;gap:3px}
+ #ttWatchPoll .choices .pickIcon{width:24px;height:24px}
+ #ttWatchPoll .choices b{font-size:clamp(11px,3.45cqw,14px);letter-spacing:-.4px}
+ #ttWatchPoll .choices button{min-height:63px}
+ .ttWatchSource{justify-content:flex-start}
+ .ttWatchClock{gap:4px 9px}
+}

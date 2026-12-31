@@ -8,7 +8,7 @@ The tracker follows public updates from [Tibo on X](https://x.com/thsottiaux). C
 
 ## Reset polls
 
-**Weekly poll** opens a new round every Monday in Pacific time. A relevant timing hint in Tibo’s feed also opens a separate event poll, with the source text and timestamp. The two votes are independent. The room shows a new event once while idle and stays quiet during Focus or a running timer.
+**Weekly poll** opens a new round every Monday in Pacific time. A relevant timing hint in Tibo’s feed also opens a separate event poll, with the source text and timestamp. The two votes are independent. The active poll stays between the timer and the classroom. Switch between the event and weekly polls in place. Focus mode hides the whole ballot and pauses its updates.
 
 The Worker checks post text, reply context and existing classifier scores when available. A denial such as “Not today” can prompt “Tomorrow?” without promising a reset. Changed votes replace earlier ones. A leading prediction sets a community window. If there is no leader, two or more distinct public chat participants can tip the estimate. The chat check runs locally on the Worker. An announced time stays fixed while people guess whether their own reset will arrive early, on time or late.
 

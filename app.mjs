@@ -2127,7 +2127,7 @@ function setupBallot(){
  }
  function mountVote(){
   box.className='voting'
-  box.innerHTML="\n<div class=\"ballot-head\"><h2 id=\"voteTitle\">Should Tibo press the button?<button id=\"aboutPoll\" aria-label=\"About this poll\"><svg aria-hidden=\"true\"><use href=\"#info\"/></svg></button></h2>\n<span id=\"voteTotal\" role=\"status\">Loading votes…</span><button id=\"voteMode\" disabled>See results</button></div>\n<div class=\"choices\">\n<button data-choice=\"now\" data-line=\"I’m out of tokens.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#311b30\" d=\"M7 0h2v1h-2zM7 1h1v1h-1zM9 1h1v2h-1zM6 2h1v1h-1zM5 3h1v3h-1zM10 3h1v4h-1zM2 4h2v1h-2zM2 5h1v2h-1zM4 5h1v1h-1zM12 5h1v1h-1zM11 6h1v1h-1zM13 6h1v3h-1zM1 7h1v2h-1zM0 9h1v3h-1zM14 9h1v3h-1zM1 12h1v2h-1zM13 12h1v3h-1zM2 14h2v1h-2zM12 14h1v1h-1zM4 15h8v1h-8z\"/><path fill=\"#fc4030\" d=\"M8 1h1v2h-1zM7 2h1v3h-1zM6 3h1v3h-1zM9 3h1v4h-1zM13 3h1v2h-1zM3 5h1v3h-1zM4 6h2v1h-2zM12 6h1v4h-1zM2 7h1v3h-1zM4 7h1v1h-1zM10 7h2v1h-2zM1 9h1v3h-1zM13 9h1v3h-1zM2 12h1v1h-1zM12 12h1v1h-1zM3 13h1v1h-1zM11 13h1v1h-1zM5 14h1v1h-1zM10 14h1v1h-1z\"/><path fill=\"#ffab43\" d=\"M3 2h1v1h-1zM8 3h1v2h-1zM8 7h1v4h-1zM7 8h1v2h-1zM9 8h1v6h-1zM3 9h1v3h-1zM6 9h1v2h-1zM4 10h2v3h-2zM10 10h2v1h-2zM11 11h1v1h-1zM10 12h1v1h-1zM5 13h2v1h-2zM8 13h1v1h-1z\"/><path fill=\"#ff7925\" d=\"M7 5h2v2h-2zM6 6h1v3h-1zM5 7h1v3h-1zM7 7h1v1h-1zM9 7h1v1h-1zM3 8h2v1h-2zM10 8h2v2h-2zM4 9h1v1h-1zM2 10h1v2h-1zM12 10h1v2h-1zM10 11h1v1h-1zM3 12h1v1h-1zM11 12h1v1h-1zM4 13h1v1h-1zM10 13h1v1h-1zM6 14h4v1h-4z\"/><path fill=\"#fff6da\" d=\"M7 10h1v4h-1zM6 11h1v2h-1zM8 11h1v2h-1z\"/><path fill=\"#a83037\" d=\"M2 13h1v1h-1zM12 13h1v1h-1zM4 14h1v1h-1zM11 14h1v1h-1z\"/></svg><span><b>Reset now</b><small>I’m out of tokens.</small></span><strong></strong></button>\n<button data-choice=\"wait\" data-line=\"One last prompt…\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#95675f\" d=\"M4 0h1v4h-1zM8 0h1v4h-1zM3 1h1v1h-1zM7 1h1v1h-1zM5 2h1v1h-1zM9 2h1v1h-1z\"/><path fill=\"#311b30\" d=\"M1 5h10v1h-10zM0 6h1v6h-1zM11 6h1v7h-1zM12 7h3v1h-3zM15 8h1v3h-1zM14 11h1v1h-1zM1 12h1v2h-1zM10 12h1v1h-1zM12 12h2v1h-2zM9 13h1v1h-1zM2 14h7v1h-7z\"/><path fill=\"#fff6da\" d=\"M1 6h2v1h-2zM9 6h2v1h-2zM1 7h1v2h-1zM10 7h1v2h-1zM2 8h8v1h-8zM3 9h1v3h-1zM6 9h1v3h-1zM2 10h1v1h-1zM4 10h2v3h-2zM7 10h1v1h-1z\"/><path fill=\"#763e26\" d=\"M3 6h6v2h-6zM2 7h1v1h-1zM9 7h1v1h-1z\"/><path fill=\"#fc4030\" d=\"M12 8h1v1h-1zM1 9h2v1h-2zM4 9h2v1h-2zM7 9h3v1h-3zM1 10h1v2h-1zM8 10h2v2h-2zM2 11h1v2h-1zM7 11h1v2h-1zM12 11h1v1h-1zM3 12h1v1h-1zM6 12h1v1h-1zM8 12h1v1h-1z\"/><path fill=\"#a83037\" d=\"M13 8h2v1h-2zM10 9h1v3h-1zM14 9h1v2h-1zM13 11h1v1h-1zM9 12h1v1h-1zM2 13h7v1h-7z\"/></svg><span><b>Give me time</b><small>One last prompt…</small></span><strong></strong></button>\n<button data-choice=\"skip\" data-line=\"I’m good for now.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#fc4030\" d=\"M11 0h5v1h-5zM14 1h2v1h-2zM13 2h2v1h-2zM12 3h2v2h-2zM11 4h1v1h-1zM14 4h2v1h-2z\"/><path fill=\"#311b30\" d=\"M2 3h2v1h-2zM2 4h1v3h-1zM4 4h1v1h-1zM5 5h5v1h-5zM12 5h2v1h-2zM10 6h2v1h-2zM13 6h1v3h-1zM1 7h1v2h-1zM0 9h1v3h-1zM3 9h1v2h-1zM10 9h1v2h-1zM14 9h1v3h-1zM4 10h2v1h-2zM8 10h2v1h-2zM7 11h1v1h-1zM1 12h1v1h-1zM6 12h1v1h-1zM8 12h1v1h-1zM13 12h1v1h-1zM2 13h1v1h-1zM12 13h1v1h-1zM3 14h2v1h-2zM10 14h2v1h-2zM5 15h5v1h-5z\"/><path fill=\"#ffab43\" d=\"M3 4h1v1h-1zM4 5h1v1h-1zM7 6h3v1h-3zM12 6h1v1h-1zM2 7h1v1h-1zM9 7h2v1h-2zM10 8h3v1h-3z\"/><path fill=\"#ff927b\" d=\"M3 5h1v2h-1zM11 7h2v1h-2zM2 11h2v1h-2zM11 11h2v1h-2z\"/><path fill=\"#fff6da\" d=\"M4 6h3v4h-3zM3 7h1v2h-1zM7 7h2v3h-2zM2 8h1v3h-1zM9 8h1v2h-1zM1 9h1v3h-1zM11 9h3v2h-3zM6 10h2v1h-2zM4 11h3v1h-3zM8 11h3v1h-3zM13 11h1v1h-1zM2 12h4v1h-4zM7 12h1v3h-1zM9 12h4v1h-4zM3 13h4v1h-4zM8 13h4v1h-4zM5 14h2v1h-2zM8 14h2v1h-2z\"/></svg><span><b>Skip this one</b><small>I’m good for now.</small></span><strong></strong></button>\n</div>\n<div class=\"goal\" id=\"rounds\">\n<svg viewBox=\"0 0 17 17\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#351d30\" d=\"M2 1h2v1h11v7H9v2H4v5H2zM0 15h6v2H0z\"/><path fill=\"#f85635\" d=\"M4 3h9v4H7v2H4z\"/><path fill=\"#ffbb4e\" d=\"M4 3h2v6H4z\"/></svg>\n<p id=\"goalText\"><b id=\"roundNo\"></b> · Closes at rollout or <b>1,000 votes</b>. <button id=\"roundLog\">Rounds &amp; resets <svg aria-hidden=\"true\"><use href=\"#arrow\"/></svg></button></p>\n<div class=\"goalMeter\"><progress id=\"goalProgress\" max=\"1000\" aria-label=\"Votes toward 1,000\"></progress><b id=\"goalCount\"></b></div>\n</div>\n"
+  box.innerHTML="\n<div class=\"ballot-head\"><h2 id=\"voteTitle\">Should Tibo press the button?<button id=\"aboutPoll\" aria-label=\"About this poll\"><svg aria-hidden=\"true\"><use href=\"#info\"/></svg></button></h2>\n<span id=\"voteTotal\" role=\"status\">Loading votes…</span><button id=\"voteMode\" disabled>See results</button></div>\n<div class=\"choices\">\n<button data-choice=\"now\" data-line=\"I’m out of tokens.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><use href=\"#vote-fire\"/></svg><span><b>Reset now</b><small>I’m out of tokens.</small></span><strong></strong></button>\n<button data-choice=\"wait\" data-line=\"One last prompt…\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><use href=\"#vote-cup\"/></svg><span><b>Give me time</b><small>One last prompt…</small></span><strong></strong></button>\n<button data-choice=\"skip\" data-line=\"I’m good for now.\" aria-pressed=\"false\" disabled><svg class=\"pickIcon\" viewBox=\"0 0 16 16\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><use href=\"#vote-cat\"/></svg><span><b>Skip this one</b><small>I’m good for now.</small></span><strong></strong></button>\n</div>\n<div class=\"goal\" id=\"rounds\">\n<svg viewBox=\"0 0 17 17\" aria-hidden=\"true\" shape-rendering=\"crispEdges\"><path fill=\"#351d30\" d=\"M2 1h2v1h11v7H9v2H4v5H2zM0 15h6v2H0z\"/><path fill=\"#f85635\" d=\"M4 3h9v4H7v2H4z\"/><path fill=\"#ffbb4e\" d=\"M4 3h2v6H4z\"/></svg>\n<p id=\"goalText\"><b id=\"roundNo\"></b> · Closes at rollout or <b>1,000 votes</b>. <button id=\"roundLog\">Rounds &amp; resets <svg aria-hidden=\"true\"><use href=\"#arrow\"/></svg></button></p>\n<div class=\"goalMeter\"><progress id=\"goalProgress\" max=\"1000\" aria-label=\"Votes toward 1,000\"></progress><b id=\"goalCount\"></b></div>\n</div>\n"
   buttons=[...box.querySelectorAll('[data-choice]')]
   results=names.includes(stored())
   one('#roundLog').onclick=showHistory
@@ -5261,13 +5261,13 @@ function setupUsage(){
   else if(b.matches('a.creator'))add('follow')
   else if(b.matches('#messages .byline button'))add('chat_mute')
   else if(b.matches('#list button.item'))add('post_detail')
-  else if(b.matches('#stream a,#hero a,#detail a.original'))add('post_source')
+  else if(b.matches('#stream a,#hero a,#detail a.original,#ttWatchPoll .ttWatchSource'))add('post_source')
   else if(b.matches('#windowOptions [data-window="fiveHour"]'))add('reset_5h')
   else if(b.matches('#windowOptions [data-window="weekly"]'))add('reset_weekly')
-  else if(b.matches('#poll button[data-choice]'))add('poll_vote',1,'vote')
+  else if(b.matches('#poll button[data-choice],#ttWatchPoll .choices button'))add('poll_vote',1,'vote')
   else if(b.matches('#poll [data-vote="got"]'))add('got_mine',1,'vote')
   else if(b.matches('#poll [data-vote="waiting"]'))add('still_waiting',1,'vote')
-  else if(id==='aboutPoll')add('poll_info',1,'vote')
+  else if(id==='aboutPoll'||id==='ttWatchInfo')add('poll_info',1,'vote')
   else if(id==='voteMode'||b.matches('#poll summary'))add('poll_results',1,'vote')
   else if(id==='roundLog'||id==='olderRounds'||b.matches('#poll .round-history'))add('poll_history',1,'vote')
   else if(b.matches('#tabs button')&&['all','reset','promo','event'].includes(b.dataset.tab))add('filter_'+b.dataset.tab)
@@ -6572,88 +6572,80 @@ function teaWatchView(data,now){
  const badge=confirmed?(left?time:'Reset time'):heading==='Tomorrow?'?'Tomorrow?':weekly?'Weekly poll':'Reset poll'
  return {heading,badge,options,chat,detail,time,closed,confirmed}
 }
-function teaWatchIdle(doc){
- return !doc.hidden&&doc.hasFocus()&&doc.body.classList.contains('in-cafe')&&!doc.body.classList.contains('focus')&&
-  !doc.querySelector('dialog[open],#chat:not([hidden]),#timerPanel.running,#linkPanel:not([hidden]),#station[data-screen],[aria-expanded="true"]:not([hidden])')&&
-  !doc.activeElement?.matches('input,textarea,select,[contenteditable],iframe,button,a')&&
-  !/pause|resume/i.test(doc.getElementById('pomoPlay')?.textContent||'')
+// Keep the ballot on the room page. Changing the question never opens a
+// dialog or moves focus. The separate rollout recap stays below the desks.
+function teaWatchCards(view,v){
+ const s=view.signal
+ const lines=s.kind==='weekly'?['Off to a good start.','Midweek rescue.','Weekend plans saved.','See you Monday.']:
+  v.confirmed?['Ahead of schedule.','Like clockwork.','Still watching.','I can wait.']:
+  ['I’m out of tokens.','One more sleep.','One last prompt…','Just here for tea.']
+ if(!v.confirmed&&s.kind!=='weekly'&&v.options[1].label==='Today')lines[1]='Today’s the day.'
+ const cards=v.options.filter(o=>o.show)
+ const art=cards.length===4?['fire','button','cup','cat']:cards.length===3?['fire','cup','cat']:['fire','cat']
+ return cards.map((o,i)=>{
+  const icon=art[i]||'cat'
+  const index=v.options.indexOf(o)
+  return {...o,icon,label:o.label==='No clue, just tea'?'No clue':o.label,line:lines[index]}
+ })
 }
 ;(()=>{
  if(typeof document==='undefined'||typeof window==='undefined'||!document.getElementById||typeof cloudFeed==='undefined')return
- const logo=document.getElementById('normalBrand')
- if(!logo?.after||document.getElementById('ttWatch'))return
+ const panel=document.getElementById('ttWatchPoll')
+ if(!panel?.querySelector||!document.body?.classList||!document.createElement)return
  const endpoint=new URL('/watch',cloudFeed),prefix='tibo-time.watch.'
  const memory=new Map()
  function read(key){try{return localStorage.getItem(prefix+key)||memory.get(key)}catch{return memory.get(key)}}
  function save(key,value){memory.set(key,value);try{localStorage.setItem(prefix+key,value)}catch{}}
- const clock='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>'
- const chip=document.createElement('button')
- chip.id='ttWatch';chip.type='button'
- chip.setAttribute('aria-haspopup','dialog');chip.setAttribute('aria-controls','ttWatchDialog')
- chip.innerHTML=clock+'<span>Reset poll</span>'
- logo.after(chip)
- const seen=typeof teaNewFeature==='function'?teaNewFeature('reset-watch-v1',chip):null
- const modal=document.createElement('dialog')
- modal.id='ttWatchDialog';modal.setAttribute('aria-labelledby','ttWatchTitle')
- modal.innerHTML=`
-  <div class="ttWatchTop"><img src="favicon.png" width="20" height="20" alt=""><span>Tibo Time · Reset poll</span>
-   <button type="button" aria-label="Close reset poll" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
-  </div>
-  <h2 id="ttWatchTitle">Reset poll</h2>
-  <div class="ttWatchBody" hidden>
-   <div class="ttWatchSource" hidden><q></q><a target="_blank" rel="noopener noreferrer"></a></div>
-   <div class="ttWatchClock" hidden><strong></strong><span></span></div>
-   <div class="ttWatchChoices" role="group" aria-label="Your guess, Pacific time"></div>
-   <div class="ttWatchMeta"></div>
-   <div class="ttWatchEstimate"></div>
-   <div class="ttWatchChat"></div>
-   <div class="ttWatchFoot"><button type="button" class="ttWatchSwitch" hidden>Weekly poll →</button>
-    <details><summary>About this poll</summary><p></p><div></div></details>
-   </div>
-  </div>
-  <div role="status" class="ttWatchStatus">Checking the poll…</div>
-  <button type="button" class="ttWatchRetry" hidden>Try again</button>`
- document.body.append(modal)
- const get=selector=>modal.querySelector(selector)
- const body=get('.ttWatchBody'),status=get('[role="status"]'),retry=get('.ttWatchRetry')
+ const get=selector=>panel.querySelector(selector)
+ const status=get('.ttWatchStatus'),retry=get('.ttWatchRetry'),box=get('.choices')
+ const info=get('#ttWatchInfo'),details=get('#ttWatchDetails'),swap=get('.ttWatchSwitch')
+ const seen=typeof teaNewFeature==='function'?teaNewFeature('reset-watch-v1',info):null
  const pt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
  const stamp=at=>pt.format(new Date(at))+' PT'
  const votes=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
  const rows=new Map()
- let data,offset=0,busy=false,poll,tick,automatic,lastInput=Date.now(),lastRead=0
- let weeklyOpen=false
+ for(const key of ['today','tomorrow','later','unsure']){
+  const btn=document.createElement('button')
+  btn.type='button';btn.hidden=true
+  btn.innerHTML='<svg class="pickIcon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><use width="16" height="16"/></svg><span><b></b><small></small></span><strong></strong>'
+  btn.addEventListener('click',()=>request(key))
+  box.append(btn);rows.set(key,{btn,key})
+ }
+ let data,offset=0,busy=false,poll,tick,lastRead=0,weeklyOpen=false
  const current=()=>weeklyOpen&&data?.weekly||data
- const swap=get('.ttWatchSwitch')
+ const now=()=>Date.now()+offset
+ const visible=()=>!document.hidden&&document.body.classList.contains('in-cafe')&&!document.body.classList.contains('focus')
+ function markSeen(){
+  seen?.()
+  if(data?.signal.source)save('event',String(data.signal.source.id))
+  info.removeAttribute('data-new')
+ }
+ function expand(on){
+  details.hidden=!on
+  info.setAttribute('aria-expanded',String(on))
+ }
+ info.onclick=()=>{markSeen();expand(details.hidden)}
  swap.onclick=()=>{
   if(busy||!data?.weekly)return
-  weeklyOpen=!weeklyOpen
-  get('details').open=false
-  render()
+  markSeen();weeklyOpen=!weeklyOpen;expand(false);render();schedule()
  }
- const now=()=>Date.now()+offset
  function render(){
   if(!data)return
-  const primary=teaWatchView(data,now())
-  chip.lastElementChild.textContent=primary.badge
-  chip.title='Tibo Time · '+primary.heading
-  chip.setAttribute('aria-label','Tibo Time · '+primary.badge+' · Open reset poll')
-  if(!modal.open)return
   const view=current()
   const {signal:s,total,forecast,history}=view
-  const v=view===data?primary:teaWatchView(view,now())
-  body.hidden=false
+  const v=teaWatchView(view,now()),cards=teaWatchCards(view,v)
   swap.hidden=!data.weekly
   swap.disabled=busy
   swap.textContent=weeklyOpen?'← Tibo’s poll':'Weekly poll →'
-  get('.ttWatchTop span').textContent=s.kind==='weekly'?'Tibo Time · Weekly poll':'Tibo Time · Reset poll'
-  get('h2').textContent=v.heading
-  const source=s.source
-  get('.ttWatchSource').hidden=!source
+  get('#ttWatchTitle').textContent=v.heading
+  const source=s.source,link=get('.ttWatchSource')
+  link.hidden=!source
   if(source){
    get('q').textContent=source.text
-   const a=get('a')
-   a.href='https://x.com/thsottiaux/status/'+encodeURIComponent(source.id)
-   a.textContent='@thsottiaux · '+stamp(source.at)+' ↗'
+   link.href='https://x.com/thsottiaux/status/'+encodeURIComponent(source.id)
+   link.title='@thsottiaux · '+stamp(source.at)+'\n'+source.text
+   get('time').dateTime=source.at
+   get('time').textContent=stamp(source.at)
   }
   get('.ttWatchClock').hidden=!v.confirmed
   if(v.confirmed){
@@ -6661,57 +6653,51 @@ function teaWatchIdle(doc){
    get('.ttWatchClock span').textContent=forecast.label+' · '+stamp(s.confirmedAt)
   }
   const selected=read('choice.'+s.kind)
-  for(const {key,label,enabled,count,show} of v.options){
-   if(!rows.has(key)){
-    const btn=document.createElement('button')
-    btn.type='button'
-    btn.innerHTML='<span></span><b></b>'
-    btn.addEventListener('click',()=>request(key))
-    get('.ttWatchChoices').append(btn);rows.set(key,btn)
-   }
-   const btn=rows.get(key),pct=total?Math.round(count/total*100):0
-   btn.hidden=!show;btn.disabled=!enabled||busy
+  const saved=cards.some(o=>o.count>0&&selected===s.round+'/'+o.key)
+  panel.classList.toggle('results',total>0)
+  box.setAttribute('data-size',String(cards.length))
+  for(const row of rows.values())if(!cards.some(o=>o.key===row.key))row.btn.hidden=true
+  for(const {key,label,icon,line,enabled,count} of cards){
+   const {btn}=rows.get(key),pct=total?Math.round(count/total*100):0
+   btn.hidden=false;btn.disabled=!enabled||busy
+   btn.setAttribute('data-art',icon)
    btn.setAttribute('aria-pressed',String(count>0&&selected===s.round+'/'+key))
-   btn.style.setProperty('--result',pct+'%')
-   btn.firstElementChild.textContent=label
-   btn.lastElementChild.textContent=total?pct+'%':''
-   btn.title=votes(count)
+   btn.setAttribute('aria-label',label+(total?' · '+votes(count)+' · '+pct+'%':''))
+   btn.style.setProperty('--share',pct+'%')
+   btn.querySelector('use').setAttribute('href','#vote-'+icon)
+   btn.querySelector('b').textContent=label
+   btn.querySelector('small').textContent=total?votes(count):line
+   btn.querySelector('strong').textContent=total?pct+'%':''
+   btn.title=label+' · '+votes(count)
   }
-  get('.ttWatchMeta').textContent=v.closed?(total?votes(total)+' · Poll closed':'Poll closed'):
-   votes(total)+' · Pacific time'+(total&&selected?.startsWith(s.round+'/')?' · Tap to change':'')
+  get('.ttWatchMeta').textContent=votes(total)+(v.closed?' · Closed':'')
   get('.ttWatchEstimate').textContent=v.detail
-  get('.ttWatchChat').textContent=v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in the last 30 min':''
-  get('details p').textContent=s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
+  get('.ttWatchChat').textContent=v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in 30 min':''
+  get('#ttWatchDetails p').textContent=(source?'@thsottiaux · '+stamp(source.at)+'\n“'+source.text+'”\n\n':'')+
+   s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
    'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
-   'Poll ends '+stamp(s.closesAt)+'.'
-  get('details div').textContent=history.slice(0,3).map(h=>(h.kind==='weekly'?'Week of ':'Event · ')+h.round.slice(-10)+' · '+votes(h.total)).join('\n')
- }
- function markSeen(){
-  seen?.()
-  chip.removeAttribute('data-new')
-  if(data?.signal.source)save('event',String(data.signal.source.id))
- }
- function open(){
-  if(modal.open||document.body.classList.contains('focus'))return
-  weeklyOpen=false;modal.showModal();markSeen();render()
-  if(!busy&&Date.now()-lastRead>15000)request()
-  else schedule()
+   'One vote per browser. '+(saved?'Tap another choice to change yours. ':'You can change your vote. ')+'Poll ends '+stamp(s.closesAt)+'.'
+  get('#ttWatchDetails div').textContent=history.slice(0,3).map(h=>(h.kind==='weekly'?'Week of ':'Event · ')+h.round.slice(-10)+' · '+votes(h.total)).join('\n')
  }
  function schedule(){
   clearTimeout(poll);clearInterval(tick)
-  if(document.hidden)return
-  const delay=modal.open?30000:data?.signal.kind==='event'?120000:300000
-  const deadline=data?.signal.closesAt-now()
+  if(!visible())return
+  const delay=data?.signal.kind==='event'?30000:60000
+  const deadline=Math.min(data?.signal.closesAt||Infinity,current()?.signal.closesAt||Infinity)-now()
   poll=setTimeout(()=>request(),deadline>0?Math.min(deadline+100,delay):delay)
-  if(data&&(modal.open||data.signal.confirmedAt))tick=setInterval(render,data.signal.confirmedAt?1000:15000)
+  if(current()?.signal.confirmedAt)tick=setInterval(()=>{
+   const v=teaWatchView(current(),now())
+   get('.ttWatchClock strong').textContent=v.time
+   if(v.closed){clearInterval(tick);render()}
+  },1000)
  }
  async function request(choice){
-  if(busy||document.hidden)return
+  if(busy||!visible())return
   const ballot=current()
   if(choice&&!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled))return
   clearTimeout(poll)
   busy=true;retry.hidden=true;lastRead=Date.now()
-  if(choice){status.textContent='Saving…';render()}
+  if(choice){markSeen();status.textContent='Saving…';render()}
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000)
   try{
    const options={cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal}
@@ -6731,42 +6717,26 @@ function teaWatchIdle(doc){
    teaWatchView(next,next.now)
    if(next.weekly)teaWatchView(next.weekly,next.now)
    if(!next.weekly)weeklyOpen=false
-   else if(modal.open&&data?.signal.kind==='weekly')weeklyOpen=true
+   if(next.signal.round!==data?.signal.round)expand(false)
    data=next;offset=data.now-Date.now()
    if(choice)save('choice.'+ballot.signal.kind,ballot.signal.round+'/'+choice)
    if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
-   const {source,kind}=data.signal
-   if(modal.open&&!weeklyOpen)markSeen()
-   else if(modal.open&&source&&read('event')!==String(source.id))chip.setAttribute('data-new','')
-   else if(kind==='event'&&source&&read('event')!==String(source.id)){
-    chip.setAttribute('data-new','')
-    clearTimeout(automatic)
-    automatic=setTimeout(()=>{
-     if(data.signal.source?.id===source.id&&read('event')!==String(source.id)&&Date.now()-lastInput>=2400&&
-        data.signal.closesAt>now()&&teaWatchIdle(document))open()
-    },2600)
-   }
+   if(data.signal.source&&read('event')!==String(data.signal.source.id))info.setAttribute('data-new','')
   }catch{
    status.textContent=choice?'Vote not saved. Please try again.':data?'Showing the last update.':'The poll is unavailable.'
    retry.hidden=!!choice
   }finally{clearTimeout(timeout);busy=false;render();schedule()}
  }
- get('.ttWatchTop button').onclick=()=>modal.close()
- modal.addEventListener('close',()=>{weeklyOpen=false;get('details').open=false;schedule()})
- modal.addEventListener('click',e=>{
-  if(e.target!==modal)return
-  const r=modal.getBoundingClientRect()
-  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
- })
- for(const event of ['pointerdown','keydown','input','scroll'])document.addEventListener(event,()=>{lastInput=Date.now()},{passive:true})
- window.addEventListener('storage',e=>{if(e.key===prefix+'event')chip.removeAttribute('data-new');if(e.key?.startsWith(prefix+'choice.'))render()})
- chip.onclick=open;retry.onclick=()=>request()
- document.addEventListener('visibilitychange',()=>{
-  clearTimeout(automatic)
-  if(!document.hidden&&Date.now()-lastRead>=(modal.open?30000:60000))request()
-  else schedule()
- })
- if(!document.hidden)request()
+ retry.onclick=()=>request()
+ window.addEventListener('storage',e=>{if(e.key===prefix+'event')info.removeAttribute('data-new');if(e.key?.startsWith(prefix+'choice.'))render()})
+ function resume(){
+  if(visible()&&(!data||Date.now()-lastRead>=30000))request()
+  else{if(visible())render();schedule()}
+ }
+ document.addEventListener('visibilitychange',resume)
+ if(typeof MutationObserver!=='undefined')new MutationObserver(resume).observe(document.body,{attributes:true,attributeFilter:['class']})
+ panel.hidden=false
+ resume()
 })()
 
 // Personal yearbook. Dates arrive as Pacific calendar days. No account or

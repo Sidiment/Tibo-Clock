@@ -82,35 +82,37 @@ test('Weekly choices are calendar windows with no past voting',()=>{
  assert.equal(v.options[1].label,'Wed–Thu')
  assert.equal(v.options[1].enabled,true)
 })
-test('Only auto-open an idle, visible room without focus, timer, typing or another panel',()=>{
- const doc={hasFocus:()=>true,body:{classList:new Set(['in-cafe'])},
-  querySelector:()=>false,getElementById:()=>({textContent:'Start'})}
- doc.body.classList.contains=doc.body.classList.has
- assert.ok(api.teaWatchIdle(doc))
- doc.body.classList.add('focus')
- assert.ok(!api.teaWatchIdle(doc))
- doc.body.classList.delete('focus')
- for(const extra of [{hidden:true},{activeElement:{matches:()=>true}},{hasFocus:()=>false},
-   {querySelector:()=>true},{getElementById:()=>({textContent:'Pause'})}]){
-  assert.ok(!api.teaWatchIdle({...doc,...extra}))
- }
+test('Room poll sits before the classroom with the original icons and no modal',()=>{
+ const html=readFileSync(new URL('../index.html',import.meta.url),'utf8')
+ const css=readFileSync(new URL('../style.css',import.meta.url),'utf8')
+ const ids=['cafe','ttWatchPoll','studyZone','poll'].map(id=>html.indexOf('id="'+id+'"'))
+ assert.ok(ids[0]>0&&ids[0]<ids[1]&&ids[1]<ids[2]&&ids[2]<ids[3])
+ assert.match(css,/\.in-cafe\.focus #ttWatchPoll\{[^}]*visibility:hidden/)
+ assert.doesNotMatch(code,/showModal|ttWatchDialog|teaWatchIdle/)
+ const data=event()
+ const cards=api.teaWatchCards(data,api.teaWatchView(data,now))
+ assert.deepEqual(Array.from(cards,c=>c.icon),['fire','cup','cat'])
+ for(const c of cards)assert.ok(html.includes('id="vote-'+c.icon+'"'))
+ assert.equal(cards[2].line,'Just here for tea.')
 })
-
-test('The real UI auto-opens once, posts only on user choice and reuses the anonymous ballot ID',async()=>{
+test('The persistent inline ballot posts only on choice, reuses its ID and pauses when hidden',async()=>{
  const events=new Map(),requests=[],elements=new Map(),storage=new Map(),timers=[]
  function el(){
-  const listeners={},attrs={}
+  const listeners={},attrs={},parts=new Map()
   return {textContent:'',children:[],setAttribute:(k,v)=>attrs[k]=v,removeAttribute:k=>delete attrs[k],attrs,
    addEventListener:(k,fn)=>listeners[k]=fn,listeners,style:{setProperty(){}},
-   querySelector:s=>{if(!elements.has(s))elements.set(s,el());return elements.get(s)},
+   querySelector:s=>{if(!parts.has(s))parts.set(s,el());return parts.get(s)},
    append(child){this.children.push(child)},after(child){elements.set(child.id,child)},
    set innerHTML(v){this.firstElementChild=el();this.lastElementChild=el()},
    showModal(){this.open=true},close(){this.open=false;listeners.close()}}
  }
- const logo=el(),body=el()
- body.classList={contains:c=>c==='in-cafe'}
- const document={body,hasFocus:()=>true,getElementById:id=>id==='normalBrand'?logo:elements.get(id),
-  createElement:el,querySelector:()=>null,addEventListener:(k,f)=>events.set(k,f)}
+ const panel=el(),body=el()
+ panel.classList={toggle(){}}
+ const find=s=>panel.querySelector(s)
+ let focus=false
+ body.classList={contains:c=>c==='in-cafe'||(focus&&c==='focus')}
+ const document={body,getElementById:id=>id==='ttWatchPoll'?panel:null,
+  createElement:el,addEventListener:(k,f)=>events.set(k,f)}
  let t=now,conflict=false
  class Clock extends Date{static now(){return t}}
  const context={document,window:document,URL,Date:Clock,AbortController,crypto,
@@ -127,43 +129,45 @@ test('The real UI auto-opens once, posts only on user choice and reuses the anon
   }}
  const flush=()=>new Promise(resolve=>setImmediate(resolve))
  runInNewContext(code,context);await flush()
- const dialog=body.children[0]
- assert.equal(elements.get('ttWatch').lastElementChild.textContent,'Tomorrow?')
+ assert.equal(panel.hidden,false)
+ assert.equal(find('#ttWatchTitle').textContent,'Tomorrow?')
  assert.deepEqual(requests,[undefined])
- t+=3000
- timers.find(x=>x.ms===2600).fn()
- assert.ok(dialog.open)
- const buttons=elements.get('.ttWatchChoices').children
- assert.equal(elements.get('q').textContent,'Not today, not today')
- assert.match(elements.get('a').href,/^https:\/\/x.com\/thsottiaux\/status\/2138427656140116438$/)
- assert.match(elements.get('a').textContent,/Dec 30, 4:10 PM PT/)
- assert.ok(buttons[0].hidden)
+ const buttons=find('.choices').children.filter(btn=>!btn.hidden)
+ assert.equal(find('q').textContent,'Not today, not today')
+ assert.equal(find('.ttWatchSource').href,'https://x.com/thsottiaux/status/2138427656140116438')
+ assert.match(find('time').textContent,/Dec 30, 4:10 PM PT/)
+ assert.equal(buttons.length,3)
+ assert.equal(buttons[0].querySelector('b').textContent,'Yep, tomorrow')
+ assert.equal(buttons[2].querySelector('b').textContent,'No clue')
+ await buttons[0].listeners.click()
+ assert.equal(buttons[0].attrs['aria-pressed'],'true')
  await buttons[1].listeners.click()
- assert.equal(buttons[1].attrs['aria-pressed'],'true')
- await buttons[2].listeners.click()
  assert.equal(requests[1].id,requests[2].id)
  assert.equal(requests[2].choice,'later')
  assert.equal(requests[2].round,event().signal.round)
  assert.deepEqual(Object.keys(requests[1]).sort(),['choice','id','round'])
- assert.equal(buttons[1].attrs['aria-pressed'],'false')
- assert.equal(buttons[2].attrs['aria-pressed'],'true')
+ assert.equal(buttons[0].attrs['aria-pressed'],'false')
+ assert.equal(buttons[1].attrs['aria-pressed'],'true')
  conflict=true
- await buttons[1].listeners.click()
+ await buttons[0].listeners.click()
  assert.equal(requests.length,5)
  assert.equal(requests[4],undefined)
- assert.equal(buttons[1].attrs['aria-pressed'],'false')
- assert.match(elements.get('[role="status"]').textContent,/poll changed/)
- dialog.close()
- timers.find(x=>x.ms===2600).fn()
- assert.ok(!dialog.open)
+ assert.equal(buttons[0].attrs['aria-pressed'],'false')
+ assert.match(find('.ttWatchStatus').textContent,/poll changed/)
+ assert.equal(panel.hidden,false)
  document.hidden=true
  events.get('visibilitychange')()
- await timers.find(x=>x.ms===120000).fn()
+ await timers.find(x=>x.ms===30000).fn()
  assert.equal(requests.length,5)
  document.hidden=false
  t+=120000
+ focus=true
+ events.get('visibilitychange')()
+ await flush()
+ assert.equal(requests.length,5)
+ focus=false
  events.get('visibilitychange')()
  await flush()
  assert.equal(requests.length,6)
- assert.equal(timers.filter(x=>x.ms===2600).length,1)
+ assert.equal(panel.hidden,false)
 })
