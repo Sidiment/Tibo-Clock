@@ -784,9 +784,10 @@ async function ballot(request) {
   return item
 }
 export default {
-  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),ttExpireScores(env.DB).catch(()=>{}),ttAuth.expire(env.DB).catch(()=>{}),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
+  async scheduled(event,env) { await Promise.all([sync(env.DB),expirePresence(env.DB),teaChat.sweep(env.DB),expireUsage(env.DB),ttExpireScores(env.DB).catch(()=>{}),teaWatchSweep(env.DB).catch(()=>{}),ttAuth.expire(env.DB).catch(()=>{}),runTeaDaily(event,env).catch(()=>console.warn("Daily brief unavailable"))]) },
   async fetch(request,env,ctx) {
     const path=new URL(request.url).pathname
+    if(path==='/watch')return teaWatchApi(request,env)
     if(path==='/study')return ttAuth.api(request,env.DB,env.GOOGLE_CLIENT_ID)
     if(path==='/feedback')return receiveFeedback(request,env.DB)
     if(path==='/insights'||path==='/insights/setup'||path==='/insights/feedback')return ownerReport(request,env.DB,path)
@@ -2404,7 +2405,7 @@ const ttAuth=(()=>{
    }
    const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
    if(!account.ok)return account
-   return startSession(db,uid,account.claimed===true,now)
+   return startSession(db,uid,'claimed' in account&&account.claimed===true,now)
   }
   if(d.op==='google'&&!logged&&ttAudience){
    if(typeof d.claim!=='boolean'||!valid(d.nonce))return invalid()
@@ -2415,7 +2416,7 @@ const ttAuth=(()=>{
    if(!proof)return invalid(401,'expired')
    const account=await ttScores(db,uid,false,d.claim?{op:'claim',from:guest}:{op:'profile'},now)
    if(!account.ok)return account
-   return startSession(db,uid,account.claimed===true,now)
+   return startSession(db,uid,'claimed' in account&&account.claimed===true,now)
   }
   if(logged&&d.op==='logout'){
    await made(db,()=>db.prepare('DELETE FROM tt_login WHERE hash=?').bind(hash).run())
@@ -2471,3 +2472,278 @@ const ttAuth=(()=>{
  }
  return {api,expire}
 })()
+
+// Reset watch engine. Treat day names as Pacific calendar dates, not 24h intervals.
+function teaWatchDate(date,offset){
+ return new Date(Date.parse(date+'T00:00Z')+offset*86400000).toISOString().slice(0,10)
+}
+function teaWatchMonday(now){
+ const date=pacificDate.format(now)
+ return teaWatchDate(date,-((new Date(date+'T00:00Z').getUTCDay()+6)%7))
+}
+function teaWatchWindows(signal,now){
+ const week=signal.kind==='weekly'
+ // Keep the vote attached to the date it meant when the post went up.
+ const day=week?teaWatchMonday(now):pacificDate.format(Date.parse(signal.source.at))
+ const at=n=>signals.instant(teaWatchDate(day,n),0)
+ const start=at(0),mid=at(week?2:1),end=at(week?4:2)
+ return {today:[start,mid],tomorrow:[mid,end],later:[end,week?at(7):null]}
+}
+function teaWatchSignal(feed,now=Date.now()){
+ const today=pacificDate.format(now),mon=teaWatchMonday(now)
+ const fallback={round:'weekly-'+mon,kind:'weekly',questionKind:'weekly',source:null,notBefore:null,confirmedAt:null,
+  reason:'Pick a reset window for this week. A new poll starts every Monday, Pacific time.',closesAt:signals.instant(teaWatchDate(mon,7),0)}
+ const observed=(feed?.observations||[]).reduce((max,o)=>{
+  const stamp=Date.parse(o?.at)
+  return stamp<=now&&stamp>max?stamp:max
+ },0)
+ const posts=(feed?.posts||[]).filter(p=>p&&/^\d{1,20}$/.test(p.id)&&typeof p.text==='string'&&
+  (!p.author||/^@?thsottiaux$/i.test(p.author))&&Date.parse(p.at)<=now&&Date.parse(p.at)>now-7*86400000)
+  .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))
+ let candidate=null
+ const clean=s=>(s||'').replace(/https?:\/\/\S+|@\w+/gi,' ').replace(/’/g,"'").replace(/\s+/g,' ').trim()
+ const normalize=s=>clean(s).toLowerCase().replace(/[.!?, ]+$/,'')
+ const topic=/\bresets?\b|\bresetting\b|重置/i
+ const exclude=/\b(?:password|factory|router|device|banked|manual|redeem|claim|button sound|clock|timer|personal|computer|browser|game|git|timezone|settings|alarm|my (?:weekly|daily) limit)\b/i
+ const goodTime=/\b(?:when (?:is|would be) a good time|any ?time(?: now)?|time (?:for (?:a |another )?|to )reset)\b/i
+ const soon=/\b(?:soon|imminent|incoming|about to (?:reset|land|happen)|in (?:a |one |two |three |\d+ )(?:minutes?|hours?|mins?|hrs?))\b|即将重置|马上重置/i
+ const dateHint=/\b(?:today|tomorrow|tonight|this week|next week|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b|今天|明天|今晚/i
+ for(const p of posts){
+  const stamp=Date.parse(p.at),day=pacificDate.format(stamp)
+  const text=clean(p.text)
+  const ancestors=[p.parent?.text,p.root?.text].filter(s=>typeof s==='string'&&s)
+  if(!text||/^RT\b|^>|["“”]|^['‘].*['’]$/i.test(text)||exclude.test(text)||ancestors.some(s=>normalize(s)===normalize(text)))continue
+  const a=signals.analyze(p),target=Date.parse(a.target)
+  if(stamp<=observed&&!(a.rollout&&target>now))continue
+  const thread=ancestors.some(s=>topic.test(s)&&!exclude.test(s))
+  // Inherited context applies only to short answers. An unrelated sentence in
+  // the same thread, even with a high classifier score, isn't a reset hint.
+  const answer=/^(?:(?:maybe|probably|perhaps|not|no|definitely|yes|ok|okay|coming|landing|happening|later|today|tonight|tomorrow|soon|any ?time|now|this week|next week|when (?:is|would be) a good time)\b[.?!, ]*)+$/i.test(text)
+  const context=topic.test(text)||(thread&&answer)||(String(p.id)==='2138064766333804799'&&goodTime.test(text))
+  const negative=context&&!text.includes('?')&&/\b(?:not (?:(?:happening|landing|coming) )?(?:today|tonight)|no (?:more |new )?resets? (?:for )?(?:today|tonight)|(?:won't|will not|not going to) (?:be |a |have (?:a )?)?reset (?:today|tonight))\b|今天不重置/i.test(text)
+  if(!negative&&(a.status==='confirmed'||signals.cancelled({...p,analysis:a})||
+   (thread&&/^(?:cancelled|canceled|postponed|delayed|done|already happened)[.! ]*$/i.test(text))))break
+  const model=p.scores?.relevance>=.82&&p.scores?.announced>=.65&&
+   /\b(?:codex|chatgpt)\b/i.test(text)&&/\b(?:limits?|quota|usage|allowance|credits?)\b/i.test(text)
+  const scheduled=a.status==='forecast'&&(Number.isFinite(target)||a.day)
+  const clue=goodTime.test(text)||soon.test(text)||dateHint.test(text)||signals.imminent({...p,analysis:a})
+  if(!negative&&!scheduled&&!(clue&&(context||model)))continue
+  if(!negative&&/\b(?:never|won't|not|no reset|kidding|joking|unrelated|yesterday|last week|already|last night)\b/i.test(text))continue
+  const midnight=n=>signals.instant(teaWatchDate(day,n),0)
+  const source={id:String(p.id),at:p.at,text:p.text,url:'https://x.com/thsottiaux/status/'+p.id}
+  const questionKind=goodTime.test(text)?'anytime':/\btomorrow\b|明天/i.test(text)&&day===today?'tomorrow':
+   dateHint.test(text)?'day':soon.test(text)?'soon':'fallback'
+  const event={round:'event-'+p.id+'-'+day,kind:'event',questionKind,source,notBefore:null,confirmedAt:null,
+   reason:'Tibo mentioned a possible reset. No time is confirmed.',closesAt:stamp+86400000}
+  if(negative){
+   event.questionKind=day===today?'tomorrow':'day'
+   event.notBefore=midnight(1)
+   event.closesAt=midnight(2)
+   event.reason='Tibo ruled out '+day+' PT. No next reset time was announced.'
+  }else if(scheduled&&Number.isFinite(target)){
+   if(target<=now||target>stamp+7*86400000)break
+   event.closesAt=target
+   event.reason=a.reason
+   if(a.timing==='around'||/\b(?:around|roughly|about|approximately|approx|aiming|hopefully|tentative|probably|likely|ish)\b|[~≈]/i.test(text)){
+    event.reason='Tibo gave an approximate time. It could be earlier or later.'
+    if(event.questionKind==='fallback')event.questionKind='soon'
+   }else{
+    event.questionKind='announced'
+    event.round='timed-'+p.id+'-'+day
+    event.confirmedAt=target
+    if(a.timing==='by')event.reason='Tibo gave a deadline. Individual accounts may reset earlier.'
+   }
+  }else if(scheduled&&a.day){
+   const start=signals.instant(a.day,0)
+   if(!start||start>stamp+7*86400000)break
+   event.questionKind=a.day===teaWatchDate(today,1)?'tomorrow':'day'
+   event.notBefore=start
+   event.closesAt=signals.instant(teaWatchDate(a.day,1),0)
+   event.reason='Tibo named '+a.day+' PT, without an exact time.'
+  }else if(/\b(?:today|tonight)\b|今天|今晚/i.test(text)){
+   event.closesAt=midnight(1)
+  }
+  if(event.closesAt<=now)break
+  // Keep a credible announced time ahead of newer chatter. Explicit changes,
+  // corrections, denials and completed resets terminate the old event.
+  if(event.confirmedAt)return event
+  if(negative||event.notBefore)return candidate||event
+  candidate??=event
+ }
+ return candidate||fallback
+}
+// No names, quotes or long-lived chat trail. Resolve relative guesses at message time.
+function teaWatchForecast(signal,counts,chatRows,now=Date.now()){
+ const chatCounts={today:0,tomorrow:0,later:0,unsure:0},keys=Object.keys(chatCounts)
+ const windows=teaWatchWindows(signal,now),week=signal.kind==='weekly'
+ const allowed=k=>k==='unsure'||!windows[k][1]||windows[k][1]>Math.max(now,signal.notBefore||0)
+ const seen=new Set(),starts=new Map()
+ for(const row of [...(chatRows||[])].sort((a,b)=>b.at-a.at)){
+  if(!row.actor||seen.has(row.actor)||typeof row.text!=='string'||!(row.at<=now&&row.at>now-1800000))continue
+  if(signal.source&&row.at<Date.parse(signal.source.at))continue
+  const s=row.text.toLowerCase().replace(/’/g,"'").trim()
+  if(week&&/^(?:no (?:codex )?reset this week|(?:codex )?reset next week|下周重置|这周不重置)[.! ]*$/.test(s)){
+   seen.add(row.actor)
+   chatCounts.unsure++
+   continue
+  }
+  if(/\?|https?:|\b(?:no|never|won't|not (?!sure)|don't|password|factory|alarm|timer)\b|不会|不是/.test(s))continue
+  if(!/\bresets?\b|重置/.test(s)&&!/^(?:i (?:think|guess|bet) |maybe |probably |我猜|估计)?(?:today|tonight|tomorrow|tmrw|今天|明天|后天|今晚)[.! ]*$/.test(s))continue
+  const choices=[/\b(?:today|tonight)\b|今天|今晚/,/\b(?:tomorrow|tmrw)\b|明天/,/\b(?:later this week|next week)\b|后天|下周/,/\b(?:unsure|not sure|no idea)\b|不确定/]
+  const matches=keys.filter((k,i)=>choices[i].test(s))
+  if(matches.length!==1)continue
+  let k=matches[0]
+  if(week&&(k==='unsure'||k==='later'&&!s.includes('后天')))continue
+  if(k==='today'||k==='tomorrow'||s.includes('后天')){
+   const date=teaWatchDate(pacificDate.format(row.at),k==='today'?0:k==='tomorrow'?1:2)
+   if(!starts.has(date))starts.set(date,signals.instant(date,0))
+   const start=starts.get(date)
+   k=Object.keys(windows).find(key=>start>=windows[key][0]&&(!windows[key][1]||start<windows[key][1]))
+  }
+  seen.add(row.actor)
+  if(k&&allowed(k))chatCounts[k]++
+ }
+ const out={estimateAt:null,estimateEnd:null,label:signal.notBefore>now&&signal.notBefore===windows.tomorrow[0]?'Tomorrow?':'No clear pick',chatCounts,basis:'none'}
+ if(signal.closesAt<=now)return {...out,label:'Poll closed'}
+ if(signal.confirmedAt>now)return {...out,estimateAt:signal.confirmedAt,label:/deadline/i.test(signal.reason)?'By Tibo’s deadline':'Tibo’s announced time',basis:'confirmed'}
+ const eligible=keys.filter(allowed)
+ const leaders=(values,eligible,min)=>{
+  const top=Math.max(...eligible.map(k=>Number(values?.[k])||0))
+  return top>=min?eligible.filter(k=>values?.[k]===top):[]
+ }
+ const votes=leaders(counts,eligible,1)
+ const winners=votes.length===1?votes:leaders(chatCounts,votes.length?votes:eligible,2)
+ if(winners.length!==1)return out
+ const win=winners[0]
+ out.basis=votes.length===1?'votes':'chat'
+ const nextDay=now>=windows.tomorrow[0]
+ out.label=week?({today:'Mon–Tue',tomorrow:'Wed–Thu',later:'Fri–Sun',unsure:'Not this week'})[win]:win==='unsure'?'Unsure':
+  ({today:'Today?',tomorrow:nextDay?'Today?':'Tomorrow?',later:nextDay?'After today?':'Later?'})[win]
+ if(win!=='unsure'){
+  const [start,end]=windows[win]
+  out.estimateAt=Math.max(start,signal.notBefore||0)
+  out.estimateEnd=end
+ }
+ return out
+}
+
+// Reset watch service
+// The prediction poll is independent from the old reset and rollout poll.
+// D1 keeps a single choice per round-specific digest and durable aggregate rows.
+const teaWatchKeys=['today','tomorrow','later','unsure']
+async function teaWatchSweep(db,now=Date.now()){
+ if(!db||new Date(now).getUTCMinutes()>=2)return
+ try{
+  await db.prepare('DELETE FROM tt_watch_vote WHERE expires<=?').bind(now).run()
+ }catch(e){if(!String(e).includes('no such table: tt_watch_vote'))throw e}
+}
+async function teaWatchBody(request){
+ if(!request.body||Number(request.headers.get('Content-Length'))>512)return null
+ const reader=request.body.getReader(),buf=new Uint8Array(512)
+ try{
+  let n=0
+  for(;;){
+   const {done,value}=await reader.read()
+   if(done)break
+   if(n+value.length>buf.length){await reader.cancel();return null}
+   buf.set(value,n);n+=value.length
+  }
+  const item=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,n)))
+  return item&&Object.keys(item).length===3&&typeof item.round==='string'&&item.round.length<=100&&
+   teaWatchKeys.includes(item.choice)&&typeof item.id==='string'&&
+   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)?item:null
+ }catch{return null}finally{reader.releaseLock()}
+}
+async function teaWatchApi(request,env){
+ const db=env.DB,method=request.method,origin=request.headers.get('origin')
+ const h={'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff',
+  'Cache-Control':'no-store','Vary':'Origin','Access-Control-Allow-Methods':'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers':'Content-Type','Access-Control-Max-Age':'1200'}
+ const reply=(status,body)=>new Response(status===204?null:JSON.stringify(body),{status,headers:h})
+ const fail=(status,error)=>reply(status,{ok:false,error})
+ if(origin!==host&&(origin!==null||method!=='GET'))return fail(403,'origin')
+ h['Access-Control-Allow-Origin']=host
+ if(method==='OPTIONS')return reply(204)
+ if(method!=='GET'&&method!=='POST')return fail(405,'method')
+ if(new URL(request.url).search)return fail(400,'query')
+ const post=method==='POST'
+ if(post&&!feedbackIsJSON(request))return fail(415,'json')
+ const item=post?await teaWatchBody(request):null
+ if(post&&!item)return fail(400,'ballot')
+ if(!db)return fail(503,'unavailable')
+ try{
+  const feed=JSON.parse(await read(db,'feed')||'{}')
+  const now=Date.now()
+  function poll(signal){
+   const windows=teaWatchWindows(signal,now)
+   // Announced polls use these four slots for early / on time / late / unsure.
+   // Only the announced deadline applies, regardless of calendar windows.
+   const timed=signal.questionKind==='announced'&&signal.confirmedAt>now
+   const allowed=now>=signal.closesAt?[]:timed?teaWatchKeys:signal.confirmedAt!=null?[]:teaWatchKeys.filter(choice=>{
+    if(choice==='unsure')return true
+    const [,end]=windows[choice]
+    return end==null||end>Math.max(now,signal.notBefore||0)
+   })
+   return {ok:true,now,signal,windows,allowed}
+  }
+  const primary=poll(teaWatchSignal(feed,now))
+  const weekly=primary.signal.kind==='weekly'?primary:poll(teaWatchSignal({},now))
+  const rounds=[primary.signal.round,weekly.signal.round]
+  const query=(sql,...args)=>db.prepare(sql).bind(...args)
+  const statements=[]
+  if(item){
+   const target=item.round===weekly.signal.round?weekly:primary
+   const {round,kind,closesAt}=target.signal
+   if(item.round!==round||!target.allowed.includes(item.choice))return fail(409,'round-changed')
+   const voter=await seatDigest('watch:'+round+':'+item.id.toLowerCase())
+   // The feed can change between reading and writing. Check its revision in
+   // both statements in the same transaction, so stale choices cannot land.
+   const guard="COALESCE((SELECT json_extract(v,'$.checkedAt') FROM tibo_time WHERE k='feed'),'')=?"
+   const stamp=feed.checkedAt||''
+   const delta=teaWatchKeys.map(key=>key+'='+key+'+excluded.'+key+
+    "-COALESCE((SELECT choice='"+key+"' FROM tt_watch_vote WHERE round=excluded.round AND voter=?),0)").join(',')
+   statements.push(query(`INSERT INTO tt_watch_round(round,kind,expires,touched,today,tomorrow,later,unsure)
+    SELECT ?,?,?,?,?,?,?,? WHERE ${guard}
+    ON CONFLICT(round) DO UPDATE SET ${delta},touched=excluded.touched,expires=excluded.expires
+    RETURNING round`,round,kind,closesAt,now,...teaWatchKeys.map(k=>+(item.choice===k)),stamp,...teaWatchKeys.map(()=>voter)),
+    query(`INSERT INTO tt_watch_vote(round,voter,choice,expires) SELECT ?,?,?,? WHERE ${guard}
+     ON CONFLICT(round,voter) DO UPDATE SET choice=excluded.choice,expires=excluded.expires`,
+     round,voter,item.choice,closesAt,stamp))
+  }
+  statements.push(query('SELECT * FROM tt_watch_round WHERE round IN (?,?)',...rounds),
+   query(`SELECT * FROM tt_watch_round WHERE round NOT IN (?,?) AND (kind='event' OR expires<=?)
+    ORDER BY touched DESC,round DESC LIMIT 6`,...rounds,now))
+  let rows
+  try{rows=await db.batch(statements)}
+  catch(e){
+   if(!String(e).includes('no such table: tt_watch_'))throw e
+   await db.batch([
+    db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_round(round TEXT PRIMARY KEY,kind TEXT,expires INTEGER,touched INTEGER,today INTEGER,tomorrow INTEGER,later INTEGER,unsure INTEGER)'),
+    db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_recent ON tt_watch_round(touched)'),
+    db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_vote(round TEXT,voter TEXT,choice TEXT,expires INTEGER,PRIMARY KEY(round,voter))'),
+    db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_expiry ON tt_watch_vote(expires)')
+   ])
+   rows=await db.batch(statements)
+  }
+  if(post&&!rows[0].results.length)return fail(409,'round-changed')
+  const summarize=r=>{
+   const counts=Object.fromEntries(teaWatchKeys.map(k=>[k,r[k]||0]))
+   return {round:r.round,kind:r.kind,counts,total:teaWatchKeys.reduce((n,k)=>n+counts[k],0)}
+  }
+  const history=rows.at(-1).results.map(summarize)
+  const active=rows.at(-2).results
+  // Only the public chat window, newest first. Private notes are never read.
+  let chat=[]
+  try{chat=(await query('SELECT actor,text,at FROM tibo_chat WHERE at>? AND at<=? ORDER BY id DESC LIMIT 40',now-1800000,now).all()).results}
+  catch(e){if(!String(e).includes('no such table: tibo_chat'))throw e}
+  function result(p){
+   const {signal}=p
+   const {counts,total}=summarize(active.find(r=>r.round===signal.round)||signal)
+   const forecast=teaWatchForecast(signal,counts,signal.confirmedAt?[]:chat,now)
+   return {...p,forecast,counts,total,history}
+  }
+  const response=result(primary)
+  if(weekly!==primary)response.weekly=result(weekly)
+  return reply(200,response)
+ }catch{return fail(503,'unavailable')}
+}

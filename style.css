@@ -1579,3 +1579,62 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
 .ttRecap canvas{display:block;width:100%;height:auto;aspect-ratio:4/3;border-radius:12px}
 .ttRecap .ttRecapHint{margin-top:8px;text-align:center;color:var(--dquiet);font:13px/1.4 var(--ui)}
 @media(max-width:365px){.ttRecap .ttRecapTools button{padding-inline:10px;font-size:12px}}
+
+/* Reset watch */
+#ttWatch{position:relative;flex:none;gap:6px;border-radius:99px;padding:8px 12px;color:#a03d24;background:#f8eade;font:650 13px/1.2 var(--ui);white-space:nowrap;font-variant-numeric:tabular-nums}
+#ttWatch svg{width:15px;height:15px}
+#ttWatch:hover{color:#82321c;background:#f6dbca}
+#ttWatch[data-new]::after{content:"";position:absolute;right:1px;top:0;width:7px;height:7px;border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px #fcfaf7}
+.focus #ttWatch{display:none}
+@media(min-width:801px){
+ body:not(.focus) #normalBrand:has(+#ttWatch){margin-right:17px}
+ #ttWatch{margin-right:auto}
+}
+@media(max-width:800px){
+ body:not(.focus) #normalBrand:has(+#ttWatch){transform:translateY(-11px)}
+ body:not(.focus) #normalBrand:has(+#ttWatch) .mark{height:27px}
+ #ttWatch{position:absolute;left:0;bottom:2px;padding:4px 8px;gap:4px;font-size:11px}
+ #ttWatch svg{height:13px;width:13px}
+}
+#ttWatchDialog{padding:24px;width:min(92vw,400px);max-height:90dvh;color:#281e2c;background:#fffdf9;border:none;border-radius:22px;text-align:left;font:14px/1.45 var(--ui);overflow-wrap:anywhere}
+#ttWatchDialog::backdrop{background:#27192759;backdrop-filter:blur(4px)}
+#ttWatchDialog .ttWatchTop{display:flex;align-items:center;gap:7px;font-weight:650;color:#a03d24;font-size:13px}
+.ttWatchTop button{margin:-5px -5px -5px auto;height:34px;width:34px;border-radius:50%;color:#5b5056;background:#f3efea}
+.ttWatchTop button:hover{background:#ebe4da}
+#ttWatchDialog h2{font:750 31px/1.12 var(--ui);letter-spacing:-1.1px;margin:17px 0 14px}
+.ttWatchSource{display:grid;gap:4px;justify-items:start;margin:0 0 18px;padding-left:12px;border-left:3px solid #f1c696}
+.ttWatchSource q{font-size:15px;white-space:pre-line;max-height:21dvh;overflow:auto}
+.ttWatchSource a{font-size:12px;color:#735b52}
+.ttWatchSource a:hover{text-decoration:underline}
+.ttWatchChoices{display:grid;gap:7px}
+#ttWatchDialog .ttWatchChoices button{position:relative;isolation:isolate;justify-content:space-between;padding:12px 14px;border-radius:13px;border:1px solid #e7e1d9;overflow:hidden;font-weight:600;background:#fff;color:#382b37;min-height:46px}
+.ttWatchChoices button::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--result);background:#f2eee7;z-index:-1;transition:width .25s ease-out}
+#ttWatchDialog .ttWatchChoices button:enabled:hover,#ttWatchDialog .ttWatchChoices button[aria-pressed=true]{border-color:#c95a30;color:#9d3819}
+.ttWatchChoices button[aria-pressed=true]::before{background:#fce2ce}
+.ttWatchChoices button[aria-pressed=true] span::after{content:" ✓"}
+.ttWatchChoices button:disabled{cursor:default}
+.ttWatchChoices b{font-variant-numeric:tabular-nums;font-size:13px}
+.ttWatchMeta,.ttWatchChat,.ttWatchEstimate,.ttWatchStatus,#ttWatchDialog details,.ttWatchClock span{color:#70636a;font-size:12px}
+.ttWatchMeta,.ttWatchStatus:not(:empty){margin-top:12px}
+.ttWatchEstimate:not(:empty){font-weight:600;color:#883e23;margin-top:5px}
+.ttWatchChat:not(:empty){margin-top:4px}
+.ttWatchClock{display:grid;gap:3px;font-variant-numeric:tabular-nums}
+.ttWatchClock strong{font-size:32px}
+#ttWatchDialog details{border-top:1px solid #efe8df;padding-top:12px;margin-top:15px}
+#ttWatchDialog details div{white-space:pre-line}
+#ttWatchDialog summary{cursor:pointer}
+.ttWatchRetry{color:#a03d24;margin-top:12px;text-decoration:underline}
+@media(max-width:365px){#ttWatchDialog{padding:18px}#ttWatchDialog h2{font-size:27px}}
+@media(prefers-reduced-motion:reduce){.ttWatchChoices button::before{transition:none}}
+.ttWatchTop img{image-rendering:pixelated}
+.ttWatchClock{margin:0 0 16px}
+.ttWatchClock strong{letter-spacing:-1px;line-height:1.1}
+.ttWatchFoot{border-top:1px solid #efe8df;margin-top:15px;padding-top:12px}
+#ttWatchDialog .ttWatchFoot details{border:0;margin:0;padding:0;line-height:1.6}
+.ttWatchFoot summary{width:max-content}
+.ttWatchFoot p{clear:both;padding-top:7px}
+.ttWatchSwitch{float:right;color:#9d3819;font:650 12px/1.6 var(--ui)}
+.ttWatchSwitch:hover{text-decoration:underline}
+#ttWatchDialog .ttWatchChoices button{gap:10px;text-align:left}
+.ttWatchChoices b{flex-shrink:0}
+@media(max-width:350px){#ttWatchDialog .ttWatchChoices button{font-size:13px;padding:10px}}

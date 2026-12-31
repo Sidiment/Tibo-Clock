@@ -5769,7 +5769,7 @@ function setupTeaChat(){
   $('myName').textContent=name?'You · '+name:'Anonymous guest'
   $('emptyChat').hidden=!!rows.length
   $('chatWelcome').textContent=failed?'Trying to reconnect…':!connected?'Connecting…':records.length?'Guests muted':'Say hi to the room'
-  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':records.length?'Unmute guests to see their messages.':'Chat is public. Choose Feedback to send Toby a private suggestion.'
+  $('chatDescription').textContent=failed?'Chat is unavailable. We’ll try again shortly.':records.length?'Unmute guests to see their messages.':'Public reset guesses help estimate timing. Choose Feedback to write privately to Toby.'
   const next=name+'|'+rows.map(m=>m.id).join(',')
   if(!force&&signature===next)return
   const toEnd=force||!list.children.length||body.scrollHeight-body.scrollTop-body.clientHeight<44
@@ -6536,6 +6536,238 @@ function setupTeaLinks({station,expand,pauseLocal}){
 }
 
 if(typeof ttInbound!=='undefined'&&ttInbound)ttShowShared(ttInbound)
+
+// Reset watch UI
+// Each prompt uses the four stable positions in a ballot. A timing
+// announcement gets a separate round and its votes never adjust the clock.
+function teaWatchPrompt(s,windows,now){
+ if(s.kind==='weekly')return ['Reset this week?','Mon–Tue','Wed–Thu','Fri–Sun','Not this week']
+ if(s.questionKind==='announced'&&s.confirmedAt)return ['Will yours be on time?','Early surprise','Right on time','Fashionably late','Just here for tea']
+ const next=now>=windows.tomorrow[0]
+ const tomorrow=!next&&(s.questionKind==='tomorrow'||s.notBefore>now&&s.notBefore<windows.tomorrow[1])
+ const title=tomorrow?'Tomorrow?':next?'Is today the day?':s.notBefore>=windows.tomorrow[1]?'When’s the reset?':
+  ({anytime:'When should Tibo press it?',soon:'How soon is “soon”?',day:'Is today the day?'})[s.questionKind]||'When’s the reset?'
+ return [title,next?'Yesterday':'Today',next?'Today':tomorrow?'Yep, tomorrow':'Tomorrow',
+  next?'After today':tomorrow?'Later than that':'Later','No clue, just tea']
+}
+function teaWatchView(data,now){
+ const {signal:s,forecast:f,allowed,windows,counts}=data
+ const weekly=s.kind==='weekly',confirmed=!!s.confirmedAt,closed=s.closesAt<=now
+ const [heading,...labels]=teaWatchPrompt(s,windows,now)
+ const options=['today','tomorrow','later','unsure'].map((key,index)=>{
+  const end=windows[key]?.[1]
+  const enabled=!closed&&allowed.includes(key)&&(confirmed||end==null||end>Math.max(s.notBefore||0,now))
+  return {key,label:labels[index],enabled,count:counts[key],show:enabled||counts[key]>0}
+ })
+ const left=Math.max(0,Math.ceil(((s.confirmedAt||f.estimateAt||0)-now)/1000))
+ const pad=n=>String(n).padStart(2,'0')
+ const time=left>=86400?Math.floor(left/86400)+'d '+Math.floor(left/3600%24)+'h':
+  [Math.floor(left/3600),Math.floor(left/60%60),left%60].map(pad).join(':')
+ const chat=options.reduce((n,{key})=>n+(f.chatCounts[key]||0),0)
+ const estimated=!closed&&!confirmed&&((f.basis==='votes'&&data.total>0)||(f.basis==='chat'&&chat>0))
+ const minutes=Math.ceil(left/60)
+ const wait=minutes<60?minutes+'m':Math.floor(minutes/60)+'h'+(minutes%60?' '+minutes%60+'m':'')
+ const windowText=left?' · window starts in '+wait:''
+ const detail=estimated?(f.basis==='chat'?'Chat guess':'Poll leader')+' · '+f.label+windowText:''
+ const badge=confirmed?(left?time:'Reset time'):heading==='Tomorrow?'?'Tomorrow?':weekly?'Weekly poll':'Reset poll'
+ return {heading,badge,options,chat,detail,time,closed,confirmed}
+}
+function teaWatchIdle(doc){
+ return !doc.hidden&&doc.hasFocus()&&doc.body.classList.contains('in-cafe')&&!doc.body.classList.contains('focus')&&
+  !doc.querySelector('dialog[open],#chat:not([hidden]),#timerPanel.running,#linkPanel:not([hidden]),#station[data-screen],[aria-expanded="true"]:not([hidden])')&&
+  !doc.activeElement?.matches('input,textarea,select,[contenteditable],iframe,button,a')&&
+  !/pause|resume/i.test(doc.getElementById('pomoPlay')?.textContent||'')
+}
+;(()=>{
+ if(typeof document==='undefined'||typeof window==='undefined'||!document.getElementById||typeof cloudFeed==='undefined')return
+ const logo=document.getElementById('normalBrand')
+ if(!logo?.after||document.getElementById('ttWatch'))return
+ const endpoint=new URL('/watch',cloudFeed),prefix='tibo-time.watch.'
+ const memory=new Map()
+ function read(key){try{return localStorage.getItem(prefix+key)||memory.get(key)}catch{return memory.get(key)}}
+ function save(key,value){memory.set(key,value);try{localStorage.setItem(prefix+key,value)}catch{}}
+ const clock='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/></svg>'
+ const chip=document.createElement('button')
+ chip.id='ttWatch';chip.type='button'
+ chip.setAttribute('aria-haspopup','dialog');chip.setAttribute('aria-controls','ttWatchDialog')
+ chip.innerHTML=clock+'<span>Reset poll</span>'
+ logo.after(chip)
+ const seen=typeof teaNewFeature==='function'?teaNewFeature('reset-watch-v1',chip):null
+ const modal=document.createElement('dialog')
+ modal.id='ttWatchDialog';modal.setAttribute('aria-labelledby','ttWatchTitle')
+ modal.innerHTML=`
+  <div class="ttWatchTop"><img src="favicon.png" width="20" height="20" alt=""><span>Tibo Time · Reset poll</span>
+   <button type="button" aria-label="Close reset poll" autofocus><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+  </div>
+  <h2 id="ttWatchTitle">Reset poll</h2>
+  <div class="ttWatchBody" hidden>
+   <div class="ttWatchSource" hidden><q></q><a target="_blank" rel="noopener noreferrer"></a></div>
+   <div class="ttWatchClock" hidden><strong></strong><span></span></div>
+   <div class="ttWatchChoices" role="group" aria-label="Your guess, Pacific time"></div>
+   <div class="ttWatchMeta"></div>
+   <div class="ttWatchEstimate"></div>
+   <div class="ttWatchChat"></div>
+   <div class="ttWatchFoot"><button type="button" class="ttWatchSwitch" hidden>Weekly poll →</button>
+    <details><summary>About this poll</summary><p></p><div></div></details>
+   </div>
+  </div>
+  <div role="status" class="ttWatchStatus">Checking the poll…</div>
+  <button type="button" class="ttWatchRetry" hidden>Try again</button>`
+ document.body.append(modal)
+ const get=selector=>modal.querySelector(selector)
+ const body=get('.ttWatchBody'),status=get('[role="status"]'),retry=get('.ttWatchRetry')
+ const pt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+ const stamp=at=>pt.format(new Date(at))+' PT'
+ const votes=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
+ const rows=new Map()
+ let data,offset=0,busy=false,poll,tick,automatic,lastInput=Date.now(),lastRead=0
+ let weeklyOpen=false
+ const current=()=>weeklyOpen&&data?.weekly||data
+ const swap=get('.ttWatchSwitch')
+ swap.onclick=()=>{
+  if(busy||!data?.weekly)return
+  weeklyOpen=!weeklyOpen
+  get('details').open=false
+  render()
+ }
+ const now=()=>Date.now()+offset
+ function render(){
+  if(!data)return
+  const primary=teaWatchView(data,now())
+  chip.lastElementChild.textContent=primary.badge
+  chip.title='Tibo Time · '+primary.heading
+  chip.setAttribute('aria-label','Tibo Time · '+primary.badge+' · Open reset poll')
+  if(!modal.open)return
+  const view=current()
+  const {signal:s,total,forecast,history}=view
+  const v=view===data?primary:teaWatchView(view,now())
+  body.hidden=false
+  swap.hidden=!data.weekly
+  swap.disabled=busy
+  swap.textContent=weeklyOpen?'← Tibo’s poll':'Weekly poll →'
+  get('.ttWatchTop span').textContent=s.kind==='weekly'?'Tibo Time · Weekly poll':'Tibo Time · Reset poll'
+  get('h2').textContent=v.heading
+  const source=s.source
+  get('.ttWatchSource').hidden=!source
+  if(source){
+   get('q').textContent=source.text
+   const a=get('a')
+   a.href='https://x.com/thsottiaux/status/'+encodeURIComponent(source.id)
+   a.textContent='@thsottiaux · '+stamp(source.at)+' ↗'
+  }
+  get('.ttWatchClock').hidden=!v.confirmed
+  if(v.confirmed){
+   get('.ttWatchClock strong').textContent=v.time
+   get('.ttWatchClock span').textContent=forecast.label+' · '+stamp(s.confirmedAt)
+  }
+  const selected=read('choice.'+s.kind)
+  for(const {key,label,enabled,count,show} of v.options){
+   if(!rows.has(key)){
+    const btn=document.createElement('button')
+    btn.type='button'
+    btn.innerHTML='<span></span><b></b>'
+    btn.addEventListener('click',()=>request(key))
+    get('.ttWatchChoices').append(btn);rows.set(key,btn)
+   }
+   const btn=rows.get(key),pct=total?Math.round(count/total*100):0
+   btn.hidden=!show;btn.disabled=!enabled||busy
+   btn.setAttribute('aria-pressed',String(count>0&&selected===s.round+'/'+key))
+   btn.style.setProperty('--result',pct+'%')
+   btn.firstElementChild.textContent=label
+   btn.lastElementChild.textContent=total?pct+'%':''
+   btn.title=votes(count)
+  }
+  get('.ttWatchMeta').textContent=v.closed?(total?votes(total)+' · Poll closed':'Poll closed'):
+   votes(total)+' · Pacific time'+(total&&selected?.startsWith(s.round+'/')?' · Tap to change':'')
+  get('.ttWatchEstimate').textContent=v.detail
+  get('.ttWatchChat').textContent=v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in the last 30 min':''
+  get('details p').textContent=s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
+   'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
+   'Poll ends '+stamp(s.closesAt)+'.'
+  get('details div').textContent=history.slice(0,3).map(h=>(h.kind==='weekly'?'Week of ':'Event · ')+h.round.slice(-10)+' · '+votes(h.total)).join('\n')
+ }
+ function markSeen(){
+  seen?.()
+  chip.removeAttribute('data-new')
+  if(data?.signal.source)save('event',String(data.signal.source.id))
+ }
+ function open(){
+  if(modal.open||document.body.classList.contains('focus'))return
+  weeklyOpen=false;modal.showModal();markSeen();render()
+  if(!busy&&Date.now()-lastRead>15000)request()
+  else schedule()
+ }
+ function schedule(){
+  clearTimeout(poll);clearInterval(tick)
+  if(document.hidden)return
+  const delay=modal.open?30000:data?.signal.kind==='event'?120000:300000
+  const deadline=data?.signal.closesAt-now()
+  poll=setTimeout(()=>request(),deadline>0?Math.min(deadline+100,delay):delay)
+  if(data&&(modal.open||data.signal.confirmedAt))tick=setInterval(render,data.signal.confirmedAt?1000:15000)
+ }
+ async function request(choice){
+  if(busy||document.hidden)return
+  const ballot=current()
+  if(choice&&!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled))return
+  clearTimeout(poll)
+  busy=true;retry.hidden=true;lastRead=Date.now()
+  if(choice){status.textContent='Saving…';render()}
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000)
+  try{
+   const options={cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',signal:controller.signal}
+   if(choice){
+    const id=read('voter')||crypto.randomUUID()
+    save('voter',id)
+    Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,round:ballot.signal.round,choice})})
+   }
+   const res=await fetch(endpoint,options)
+   if(res.status===409&&choice){
+    status.textContent='The poll changed. Please choose again.'
+    busy=false
+    return await request()
+   }
+   const next=await res.json()
+   if(!res.ok||!next.ok||!next.signal||!next.allowed||!next.windows||!Number.isFinite(next.now))throw Error()
+   teaWatchView(next,next.now)
+   if(next.weekly)teaWatchView(next.weekly,next.now)
+   if(!next.weekly)weeklyOpen=false
+   else if(modal.open&&data?.signal.kind==='weekly')weeklyOpen=true
+   data=next;offset=data.now-Date.now()
+   if(choice)save('choice.'+ballot.signal.kind,ballot.signal.round+'/'+choice)
+   if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
+   const {source,kind}=data.signal
+   if(modal.open&&!weeklyOpen)markSeen()
+   else if(modal.open&&source&&read('event')!==String(source.id))chip.setAttribute('data-new','')
+   else if(kind==='event'&&source&&read('event')!==String(source.id)){
+    chip.setAttribute('data-new','')
+    clearTimeout(automatic)
+    automatic=setTimeout(()=>{
+     if(data.signal.source?.id===source.id&&read('event')!==String(source.id)&&Date.now()-lastInput>=2400&&
+        data.signal.closesAt>now()&&teaWatchIdle(document))open()
+    },2600)
+   }
+  }catch{
+   status.textContent=choice?'Vote not saved. Please try again.':data?'Showing the last update.':'The poll is unavailable.'
+   retry.hidden=!!choice
+  }finally{clearTimeout(timeout);busy=false;render();schedule()}
+ }
+ get('.ttWatchTop button').onclick=()=>modal.close()
+ modal.addEventListener('close',()=>{weeklyOpen=false;get('details').open=false;schedule()})
+ modal.addEventListener('click',e=>{
+  if(e.target!==modal)return
+  const r=modal.getBoundingClientRect()
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
+ })
+ for(const event of ['pointerdown','keydown','input','scroll'])document.addEventListener(event,()=>{lastInput=Date.now()},{passive:true})
+ window.addEventListener('storage',e=>{if(e.key===prefix+'event')chip.removeAttribute('data-new');if(e.key?.startsWith(prefix+'choice.'))render()})
+ chip.onclick=open;retry.onclick=()=>request()
+ document.addEventListener('visibilitychange',()=>{
+  clearTimeout(automatic)
+  if(!document.hidden&&Date.now()-lastRead>=(modal.open?30000:60000))request()
+  else schedule()
+ })
+ if(!document.hidden)request()
+})()
 
 // Personal yearbook. Dates arrive as Pacific calendar days. No account or
 // room data is loaded by this view, and the postcard never leaves the device.

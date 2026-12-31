@@ -6,6 +6,14 @@ Tibo Time is a free Codex reset tracker and shared study room. [Open Tibo Time](
 
 The tracker follows public updates from [Tibo on X](https://x.com/thsottiaux). Check the original posts and timestamps alongside the reset estimate. “Anytime” means there is no confirmed time yet. Individual accounts can reset at different times. Check [your Codex usage](https://chatgpt.com/codex/settings/usage) for your own account.
 
+## Reset polls
+
+**Weekly poll** opens a new round every Monday in Pacific time. A relevant timing hint in Tibo’s feed also opens a separate event poll, with the source text and timestamp. The two votes are independent. The room shows a new event once while idle and stays quiet during Focus or a running timer.
+
+The Worker checks post text, reply context and existing classifier scores when available. A denial such as “Not today” can prompt “Tomorrow?” without promising a reset. Changed votes replace earlier ones. A leading prediction sets a community window. If there is no leader, two or more distinct public chat participants can tip the estimate. The chat check runs locally on the Worker. An announced time stays fixed while people guess whether their own reset will arrive early, on time or late.
+
+The Worker serves these polls at `/watch` and creates its own D1 tables on first use. The original rollout poll at `/poll` and the study timer have separate state. Deploy the compatible Worker before updating the frontend.
+
 ## Tea Time
 
 [Join the Tea Time study room](https://sidiment.github.io/Tibo-Clock/#tea) to work alongside other people. Pick a timer length, start a Pomodoro session or put on lo-fi. Focus mode keeps the room quiet. You can open the optional chat whenever you want.
