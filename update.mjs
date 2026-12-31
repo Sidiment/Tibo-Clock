@@ -147,7 +147,7 @@ try {
 }
 const pending = posts.filter(p => p.text?.trim() && !valid(p.scores)).length
 const model = { name: 'Xenova/mobilebert-uncased-mnli', degraded: pending > 0, pending, inferred }
-for (const p of posts) p.analysis = analyze(p)
+for (const p of posts) p.analysis = analyze(p,{posts,observations})
 const output = JSON.stringify({ updatedAt: new Date().toISOString(), sources: fresh.sources,
   observations, posts, model }, null, 2) + '\n'
 // Atomic replace on the same filesystem. Errors leave the previous file intact.

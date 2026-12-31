@@ -282,9 +282,36 @@ function result(category,status,reason,extra) {
 }
 const reset = /\bresets?\b|\bresetting\b|重置/i
 const quota = /\b(usage|limits?|quota|allowance|credits?|codex|chatgpt)\b|额度/i
-function analyze(post) {
+// A standalone hour can complete a recent, explicit reset day. The hour
+// comes from Tibo, but the connection between the two posts is an estimate.
+function followupTime(post,feed) {
+  if (!Array.isArray(feed?.posts) || !/^(?:at\s+)?(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m\s*(?:p[sd]?t|pacific(?: time)?)[.!]?$/i.test(post.text?.trim()||'')) return
+  const fromTibo = p => !p.author || /^@?thsottiaux$/i.test(p.author)
+  if (!fromTibo(post) || post.isReply || post.replyTo || post.parent || post.parentId || post.root || post.rootId && post.rootId!==post.id) return
+  const at=Date.parse(post.at), when=clock(post.text,post.at)
+  if (!when.target || Date.parse(when.target)<=at) return
+  const prior=feed.posts.filter(p=>p&&fromTibo(p)&&Date.parse(p.at)<at&&Date.parse(p.at)>=at-36*3600000)
+    .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))
+  for(const p of prior){
+    const text=(p.text||'').trim()
+    if ([p.parent,p.root].some(q=>reset.test(q?.text||'')) &&
+        /^(?:@\w+\s+)*(?:not today|done|already happened|called off|cancell?ed|postponed|delayed)[! .]*$/i.test(text))return
+    if (!reset.test(text) && !curated.has(String(p.id))) continue
+    if (!/^(?:(?:codex\s+)?reset\s+(?:today|tomorrow)|(?:today|tomorrow)\s*(?:=|:|is)?\s*(?:codex\s+)?reset)[!.]?$/i.test(text)) {
+      const a=analyze(p)
+      if (a.status==='forecast'||a.status==='confirmed'||/\b(cancell?ed|delayed|postponed|call(?:ed|ing)? off|won['’]t|can['’]t|not|no|done|already)\b/i.test(text)) return
+      continue
+    }
+    const date=clock(text,p.at).day
+    if(date!==local(at).slice(0,10)||feed.observations?.some(o=>Date.parse(o?.at)>=Date.parse(p.at)&&Date.parse(o?.at)<=at))return
+    return result('reset','forecast','Tibo posted a time after naming the reset day. The reset connection is inferred.',{...when,inferred:true,priorId:p.id})
+  }
+}
+function analyze(post,feed=undefined) {
   const fixed = curated.get(String(post.id))
   if (fixed) return result(...fixed)
+  const followup=followupTime(post,feed)
+  if(followup)return followup
   const own = (post.text || '').replace(/https?:\/\/\S+|@\w+/g,' ').replace(/’/g,"'").replace(/\s+/g,' ').trim()
   const s = own || post.summary || ''
   const context = [post.parent?.text,post.root?.text].filter(Boolean).join(' ')
@@ -416,7 +443,7 @@ const newest = (a,b) => Date.parse(b.at)-Date.parse(a.at)
 function forecast(feed, now = Date.now()) {
   const past = item => item && Date.parse(item.at) > 0 && Date.parse(item.at) <= now
   const posts = (feed?.posts || []).filter(past).sort(newest).map(p =>
-    p.analysis ? p : {...p,analysis:analyze(p)})
+    p.analysis ? p : {...p,analysis:analyze(p,feed)})
   const seen = new Set(), times = new Set()
   const observations = (feed?.observations || []).filter(past).sort(newest).filter(o=>{
     const ms = Date.parse(o.at)
@@ -438,7 +465,7 @@ function forecast(feed, now = Date.now()) {
       if (Number.isFinite(target)) {
         const mode = ['by','around'].includes(a.timing) ? a.timing : 'at'
         const reason = {by:'Tibo gave a deadline. The reset may happen earlier.',around:'Tibo gave an approximate time. The reset may happen earlier or later.',at:'Tibo announced this time. Check your usage page to see if your limits have reset.'}[mode]
-        return {target,mode,reason: a.rollout ? a.reason : reason,post,sample:[]}
+        return {target,mode,reason: a.rollout || a.inferred ? a.reason : reason,post,sample:[]}
       }
       if (!a.day) {
         const until = announced + day
@@ -565,7 +592,7 @@ async function lifecycle(db,writes,feed) {
   for (const p of list(feed.posts)) {
     const time=Date.parse(p.at)
     if (!(time>state.last && time<=now)) continue
-    const post={...p,analysis:signals.analyze(p)}
+    const post={...p,analysis:signals.analyze(p,feed)}
     const a=post.analysis
     if(a.category!=='reset') continue
     if(signals.cancelled(post))events.push({time,kind:'cancel'})
@@ -2763,7 +2790,7 @@ function teaWatchSignal(feed,now=Date.now()){
   const text=clean(p.text)
   const ancestors=[p.parent?.text,p.root?.text].filter(s=>typeof s==='string'&&s)
   if(!text||/^RT\b|^>|["“”]|^['‘].*['’]$/i.test(text)||exclude.test(text)||ancestors.some(s=>normalize(s)===normalize(text)))continue
-  const a=signals.analyze(p),target=Date.parse(a.target)
+  const a=signals.analyze(p,feed),target=Date.parse(a.target)
   if(stamp<=observed&&!(a.rollout&&target>now))continue
   const thread=ancestors.some(s=>topic.test(s)&&!exclude.test(s))
   // Inherited context applies only to short answers. An unrelated sentence in
@@ -2802,6 +2829,8 @@ function teaWatchSignal(feed,now=Date.now()){
     event.questionKind='announced'
     event.round='timed-'+p.id+'-'+day
     event.confirmedAt=target
+    // The posted hour is fixed. Its connection to a reset may be inferred.
+    if(a.inferred)Object.assign(event,{inferred:true,priorId:a.priorId})
     if(a.timing==='by')event.reason='Tibo gave a deadline. Individual accounts may reset earlier.'
    }
   }else if(scheduled&&a.day){
@@ -2856,6 +2885,7 @@ function teaWatchForecast(signal,counts,chatRows,now=Date.now()){
  }
  const out={estimateAt:null,estimateEnd:null,label:signal.notBefore>now&&signal.notBefore===windows.tomorrow[0]?'Tomorrow?':'No clear pick',chatCounts,basis:'none'}
  if(signal.closesAt<=now)return {...out,label:'Poll closed'}
+ if(signal.inferred&&signal.confirmedAt>now)return {...out,estimateAt:signal.confirmedAt,label:'Reset estimate · Tibo’s post',basis:'context'}
  if(signal.confirmedAt>now)return {...out,estimateAt:signal.confirmedAt,label:/deadline/i.test(signal.reason)?'By Tibo’s deadline':'Tibo’s announced time',basis:'confirmed'}
  const eligible=keys.filter(allowed)
  const leaders=(values,eligible,min)=>{

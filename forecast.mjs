@@ -1,4 +1,4 @@
-import { analyze } from './engine.mjs?v=6'
+import { analyze } from './engine.mjs?v=7'
 
 const minute = 60000
 const day = 1440 * minute
@@ -52,7 +52,7 @@ const newest = (a,b) => Date.parse(b.at)-Date.parse(a.at)
 export function forecast(feed, now = Date.now()) {
   const past = item => item && Date.parse(item.at) > 0 && Date.parse(item.at) <= now
   const posts = (feed?.posts || []).filter(past).sort(newest).map(p =>
-    p.analysis ? p : {...p,analysis:analyze(p)})
+    p.analysis ? p : {...p,analysis:analyze(p,feed)})
   const seen = new Set(), times = new Set()
   const observations = (feed?.observations || []).filter(past).sort(newest).filter(o=>{
     const ms = Date.parse(o.at)
@@ -74,7 +74,7 @@ export function forecast(feed, now = Date.now()) {
       if (Number.isFinite(target)) {
         const mode = ['by','around'].includes(a.timing) ? a.timing : 'at'
         const reason = {by:'Tibo gave a deadline. The reset may happen earlier.',around:'Tibo gave an approximate time. The reset may happen earlier or later.',at:'Tibo announced this time. Check your usage page to see if your limits have reset.'}[mode]
-        return {target,mode,reason: a.rollout ? a.reason : reason,post,sample:[]}
+        return {target,mode,reason: a.rollout || a.inferred ? a.reason : reason,post,sample:[]}
       }
       if (!a.day) {
         const until = announced + day

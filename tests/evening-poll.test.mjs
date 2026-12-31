@@ -2,6 +2,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import worker from '../worker.mjs'
+import {analyze} from '../engine.mjs'
+import {forecast} from '../forecast.mjs'
 
 const post={id:'2138509638547222619',at:'2026-12-31T05:36:44.074Z',text:'Tomorrow = Reset'}
 const sixAt=Date.parse('2027-01-01T02:00:00Z'),sevenAt=Date.parse('2027-01-01T03:00:00Z')
@@ -9,6 +11,52 @@ const round='time67-2138509638547222619-2026-12-30'
 const main='event-2138509638547222619-2026-12-30'
 const prior='time-2138427656140116438-2026-12-30'
 const vote=(choice,id=crypto.randomUUID(),target=round)=>({choice,id,round:target})
+const hour={id:'2138759663550452084',at:'2026-12-31T22:10:14.680Z',text:'5pm PST',scores:{relevance:.00417,announced:.01782}}
+const fiveAt=Date.parse('2027-01-01T01:00:00Z')
+
+test('A standalone Pacific hour takes over from a matching reset day without repurposing votes',async t=>{
+ const {read,db,feed}=setup(t)
+ const original=await read(vote('six'))
+ await read(vote('later',crypto.randomUUID(),original.weekly.signal.round))
+ t.mock.timers.tick(Date.parse(hour.at)-Date.now()+1000)
+ const posts=[post,{id:'2138708920264990785',at:'2026-12-31T18:48:36.538Z',text:'Great questions.'},hour]
+ feed(posts)
+ const next=await read()
+ assert.equal(next.signal.source.id,hour.id)
+ assert.equal(next.signal.priorId,post.id)
+ assert.equal(next.signal.closesAt,fiveAt)
+ assert.equal(next.forecast.basis,'context')
+ assert.match(next.forecast.label,/estimate/i)
+ assert.equal(next.forecast.estimateAt,fiveAt)
+ assert.equal(next.timePoll,undefined)
+ assert.equal(next.total,0)
+ assert.equal(next.weekly.total,1)
+ await read(vote('seven'),409)
+ assert.equal(db.prepare('SELECT today FROM tt_watch_round WHERE round=?').get(round).today,1)
+ const changed=await read(vote('tomorrow',crypto.randomUUID(),next.signal.round))
+ assert.equal(changed.forecast.estimateAt,fiveAt)
+ assert.equal(forecast({posts},Date.now()).target,fiveAt)
+ t.mock.timers.tick(fiveAt-Date.now())
+ assert.equal((await read()).signal,null)
+})
+
+test('Unrelated, stale, reply and cancelled schedules cannot lend context to a bare hour',()=>{
+ const feed={posts:[post,hour]}
+ for(const p of [{text:'5pm'},{text:'5pm PST?'},{text:'Demo at 5pm PST'},{text:'5pm PST https://example.org'},{text:'1pm PST'},{author:'someone'}, {isReply:true},{replyTo:'other'},{parentId:'9'},{at:'2027-01-01T17:00:00Z'}]){
+  assert.equal(analyze({...hour,...p},feed).inferred,undefined,JSON.stringify(p))
+ }
+ for(const text of ['Reset canceled','No reset today','Reset called off','There won’t be another reset today','Codex reset by 6pm PST today','Codex usage limits have been reset.']){
+  const other={id:'2138708920264990785',at:'2026-12-31T18:48:36.538Z',text}
+  assert.equal(analyze(hour,{posts:[hour,post,other]}).inferred,undefined,text)
+ }
+ const stopped={id:'2138708920264990785',at:'2026-12-31T18:48:36.538Z',text:'Not today',parent:post}
+ assert.equal(analyze(hour,{posts:[post,stopped,hour]}).inferred,undefined)
+ assert.equal(analyze(hour,{posts:[hour]}).target,undefined)
+ assert.equal(analyze(hour,{...feed,observations:[{at:'2026-12-31T20:00Z'}]}).inferred,undefined)
+ const another={id:'2140000000000000000',at:'2027-06-03T20:00Z',text:'4:30 PM PT'}
+ const anchor={id:'2139999999999999999',at:'2027-06-03T05:00Z',text:'Codex reset tomorrow!'}
+ assert.equal(analyze(another,{posts:[another,anchor]}).target,'2027-06-03T23:30:00.000Z')
+})
 
 function setup(t){
  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-31T18:15:00Z')})

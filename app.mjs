@@ -1,7 +1,7 @@
 const ttInbound=ttSharedCard(location.hash)
 if(ttInbound)history.replaceState(history.state,'',location.pathname+location.search+'#tea')
-import {forecast} from './forecast.mjs?v=6'
-import {analyze} from './engine.mjs?v=6'
+import {forecast} from './forecast.mjs?v=7'
+import {analyze} from './engine.mjs?v=7'
 import {quick} from './quick.mjs'
 
 const $=id=>document.getElementById(id)
@@ -242,7 +242,7 @@ function render(){
    $('evidence').textContent=live?'Rolling out by '+new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(pred.target):'Deadline passed · awaiting confirmation'
    $('credit').innerHTML=original(p,'Tibo on X')+' · '+rowFmt.format(new Date(p.at))+why
  }else{
-   const kind=({history:'Estimate',by:'By',day:'Estimate',at:'Announced',around:'Around'})[pred.mode]
+   const kind=p?.analysis?.inferred?'Estimate':({history:'Estimate',by:'By',day:'Estimate',at:'Announced',around:'Around'})[pred.mode]
    $('evidence').textContent=live?kind+' · '+stamp(pred.target):pred.target?'Estimate passed · awaiting confirmation':'No new time announced'
    $('credit').innerHTML=(p?original(p,'Source post'): 'Based on observed intervals')+why
  }
@@ -264,7 +264,7 @@ function merge(old,arr){
 function absorb(d){
  data.posts=merge(data.posts,d.posts)
  data.observations=merge(data.observations,d.observations)
- data.posts.forEach(p=>p.analysis=analyze(p))
+ data.posts.forEach(p=>p.analysis=analyze(p,data))
  if(d.updatedAt){data.updatedAt=d.updatedAt;data.model=d.model}
  for(const s of d.sources){
   const prior=data.sources.find(o=>o.name===s.name)
@@ -5219,7 +5219,7 @@ function setupAlerts(){
      toast('Couldn’t send a desktop alert. Check your settings.')
    }
    const p=pred?.post,a=p?.analysis
-   if(!['at','by','around'].includes(pred?.mode)||a?.status!=='forecast'||!fresh(Date.parse(p.at)))return
+   if(a?.inferred||!['at','by','around'].includes(pred?.mode)||a?.status!=='forecast'||!fresh(Date.parse(p.at)))return
    const target=Date.parse(a.target)
    if(target!==pred.target||target<=now||target===state.target||Date.parse(p.at)<=(state.reset||0))return
    state.target=target
@@ -6713,7 +6713,7 @@ if(typeof ttInbound!=='undefined'&&ttInbound)ttShowShared(ttInbound)
 // Reset watch UI
 // Verified bulletin for Pages during the Dec 30 D1 outage. Never simulate votes.
 function teaDec31Notice(now){
- const at='2026-12-31T04:13:28.992Z',start=Date.parse('2026-12-31T08:00Z'),end=start+86400000
+ const at='2026-12-31T04:13:28.992Z',start=Date.parse('2026-12-31T08:00Z'),end=Date.parse('2026-12-31T22:10:14.680Z')
  if(now<Date.parse(at)||now>=end)return null
  const source={id:'2138488687654748540',at,text:'I had already scheduled another one. See you tomorrow.'}
  return {readOnly:true,signal:{kind:'event',round:'event-2138427656140116438-2026-12-30',
@@ -6998,7 +6998,7 @@ function teaWatchCards(view,v){
    about.textContent+='Pick 6 PM PT, 7 PM PT or Other time on December 31. One vote per browser. Change your pick until 6 PM PT. A leading hour sets the estimated countdown. A tie, Other time or a past guess shows ANYTIME. Tibo hasn’t confirmed an hour.'+
     '\n\nEarlier date poll · '+votes(total)+'. Those votes are separate.'
   }else{
-   about.textContent+=s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
+   about.textContent+=s.reason+' '+(v.confirmed?'Votes do not change the countdown. ':
     'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
     'One vote per browser. '+(saved?'Tap another choice to change yours. ':'You can change your vote. ')+'Poll ends '+stamp(s.closesAt)+'.'
    if(v.slots)about.textContent+='\n\nThe time vote is separate. Pick noon or 4 PM Pacific on December 31. You can change your pick until noon PT. The leading time sets the countdown. A tie shows the earlier guess. Once noon passes, the next guess is 4 PM. Neither time is confirmed by Tibo.'

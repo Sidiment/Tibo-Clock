@@ -101,9 +101,10 @@ async function refresh() {
       catch { model.degraded=true; model.error='Codex unavailable, falling back to rules.' }
     }
   }
-  for (const p of posts) p.analysis = analyze(p)
+  const observations=merge(feed.observations,fresh.observations)
+  for (const p of posts) p.analysis = analyze(p,{posts,observations})
   feed = {updatedAt:checkedAt,checkedAt,sources,posts,model,stale:false,error:null,
-    observations:merge(feed.observations,fresh.observations)}
+    observations}
   try { await persist() } catch { feed.error='Local cache unavailable.' }
 }
 

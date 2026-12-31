@@ -28,6 +28,19 @@ function watch(p,votes={},chat=[]){
 }
 const copy=v=>[v.label,v.note].join(' ')
 
+test('The Dec 31 bare time gets an estimate label, with no previous poll after expiry',()=>{
+ const t=Date.parse('2026-12-31T23:08:00Z')
+ const posts=[{id:'2138759663550452084',text:'5pm PST',at:'2026-12-31T22:10:14.680Z'},
+   {id:'2138509638547222619',text:'Tomorrow = Reset',at:'2026-12-31T05:36:44.074Z'}]
+ const signal=engine.teaWatchSignal({posts},t)
+ const forecast=engine.teaWatchForecast(signal,{tomorrow:100},[],t)
+ const v=top({signal,forecast},t)
+ assert.equal(v.digits,'01:52:00')
+ assert.match(v.label,/estimate/i)
+ assert.match(v.note,/Dec 31, 5:00 PM PT/)
+ assert.equal(top({signal,forecast},Date.parse('2027-01-01T01:00Z')),null)
+})
+
 test('No hero countdown for an absent event, a weekly forecast or an expired signal',()=>{
  assert.equal(top(null,now),null)
  const weekly=watch(null,{later:20})

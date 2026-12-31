@@ -65,9 +65,36 @@ function result(category,status,reason,extra) {
 }
 const reset = /\bresets?\b|\bresetting\b|重置/i
 const quota = /\b(usage|limits?|quota|allowance|credits?|codex|chatgpt)\b|额度/i
-export function analyze(post) {
+// A standalone hour can complete a recent, explicit reset day. The hour
+// comes from Tibo, but the connection between the two posts is an estimate.
+function followupTime(post,feed) {
+  if (!Array.isArray(feed?.posts) || !/^(?:at\s+)?(?:0?[1-9]|1[0-2])(?::[0-5]\d)?\s*[ap]m\s*(?:p[sd]?t|pacific(?: time)?)[.!]?$/i.test(post.text?.trim()||'')) return
+  const fromTibo = p => !p.author || /^@?thsottiaux$/i.test(p.author)
+  if (!fromTibo(post) || post.isReply || post.replyTo || post.parent || post.parentId || post.root || post.rootId && post.rootId!==post.id) return
+  const at=Date.parse(post.at), when=clock(post.text,post.at)
+  if (!when.target || Date.parse(when.target)<=at) return
+  const prior=feed.posts.filter(p=>p&&fromTibo(p)&&Date.parse(p.at)<at&&Date.parse(p.at)>=at-36*3600000)
+    .sort((a,b)=>Date.parse(b.at)-Date.parse(a.at))
+  for(const p of prior){
+    const text=(p.text||'').trim()
+    if ([p.parent,p.root].some(q=>reset.test(q?.text||'')) &&
+        /^(?:@\w+\s+)*(?:not today|done|already happened|called off|cancell?ed|postponed|delayed)[! .]*$/i.test(text))return
+    if (!reset.test(text) && !curated.has(String(p.id))) continue
+    if (!/^(?:(?:codex\s+)?reset\s+(?:today|tomorrow)|(?:today|tomorrow)\s*(?:=|:|is)?\s*(?:codex\s+)?reset)[!.]?$/i.test(text)) {
+      const a=analyze(p)
+      if (a.status==='forecast'||a.status==='confirmed'||/\b(cancell?ed|delayed|postponed|call(?:ed|ing)? off|won['’]t|can['’]t|not|no|done|already)\b/i.test(text)) return
+      continue
+    }
+    const date=clock(text,p.at).day
+    if(date!==local(at).slice(0,10)||feed.observations?.some(o=>Date.parse(o?.at)>=Date.parse(p.at)&&Date.parse(o?.at)<=at))return
+    return result('reset','forecast','Tibo posted a time after naming the reset day. The reset connection is inferred.',{...when,inferred:true,priorId:p.id})
+  }
+}
+export function analyze(post,feed=undefined) {
   const fixed = curated.get(String(post.id))
   if (fixed) return result(...fixed)
+  const followup=followupTime(post,feed)
+  if(followup)return followup
   const own = (post.text || '').replace(/https?:\/\/\S+|@\w+/g,' ').replace(/’/g,"'").replace(/\s+/g,' ').trim()
   const s = own || post.summary || ''
   const context = [post.parent?.text,post.root?.text].filter(Boolean).join(' ')
