@@ -24,7 +24,7 @@
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Tibo Time","url":"https://sidiment.github.io/Tibo-Clock/","description":"Tibo Time tracks Codex reset announcements and estimated reset windows. Join Tea Time to focus with a Pomodoro timer, lo-fi music and a live pixel study room.","image":"https://sidiment.github.io/Tibo-Clock/tibo.webp","applicationCategory":"ProductivityApplication","operatingSystem":"Any","inLanguage":"en","isAccessibleForFree":true,"featureList":["Codex reset estimates","Public announcements from Tibo on X","Tea Time shared study room","Pomodoro timer","Lo-fi radio"]}</script>
 <meta name="theme-color" content="#fcfaf7"><link rel="icon" type="image/png" sizes="192x192" href="favicon.png">
 <link rel="apple-touch-icon" href="favicon.png">
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=40-inline">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=41-watch">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -144,12 +144,18 @@
    </svg>
    <h2 id="cafeTitle">Tea Time</h2>
    <div id="windowOptions" role="group" aria-label="Reset window">
+    <button id="eventChoice" type="button" aria-pressed="false" aria-controls="eventPanel" hidden>Tibo</button>
     <button type="button" data-window="fiveHour" aria-pressed="true">5h</button>
     <button type="button" data-window="weekly" aria-pressed="false">Weekly</button>
     <button id="timerChoice" type="button" aria-pressed="false" aria-controls="timerPanel" title="Personal timer">Timer</button>
    </div>
   </div>
   <div id="clockStack">
+  <div id="eventPanel" hidden>
+   <div id="eventDigits" role="timer" aria-live="off"></div>
+   <a id="eventInfo" target="_blank" rel="noopener noreferrer"><span id="eventLabel"></span><svg aria-hidden="true"><use href="#out"/></svg></a>
+   <div id="eventNote"></div>
+  </div>
   <div id="regularPanel">
   <div id="regularClock" role="timer" aria-live="off">Syncing…</div>
   <button type="button" id="regularInfo" aria-haspopup="dialog"><span id="regularLabel">Checking reset window…</span><svg aria-hidden="true"><use href="#info"/></svg></button>
@@ -461,5 +467,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=40-inline"></script>
+<script type="module" src="app.mjs?v=41-watch"></script>
 </body></html>

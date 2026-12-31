@@ -417,10 +417,10 @@ footer span a{color:var(--ink);font-weight:650}
 #windowOptions{display:flex;padding:3px;background:#6b252919;border-radius:12px;margin-left:1.6cqw;align-items:center}
 #windowOptions button{font-size:clamp(12px,1.26cqw,14px);font-weight:650;color:#582f38;border-radius:9px;min-height:30px;padding:3px clamp(9px,1.22cqw,14px)}
 #windowOptions [aria-pressed=true]{background:#fff9ec;color:#381c29;box-shadow:0 1px 4px #70353924}
-#regularClock{width:90%;font-size:4cqw;font-weight:750;line-height:1;white-space:nowrap;display:flex;min-height:7.55cqw;align-items:center}
-#regularClock svg{width:100%;height:7.35cqw;stroke:none;fill:currentColor;filter:drop-shadow(0 3px 0 #ffecc588)}
-#regularInfo{margin-top:2cqw;font-size:clamp(14px,1.82cqw,20px);letter-spacing:-.4px;font-weight:670;line-height:1.35;gap:7px;justify-content:flex-start;text-align:left}
-#regularInfo svg{width:.96em;opacity:.75}
+:is(#regularClock,#eventDigits){width:90%;font-size:4cqw;font-weight:750;line-height:1;white-space:nowrap;display:flex;min-height:7.55cqw;align-items:center}
+:is(#regularClock,#eventDigits) svg{width:100%;height:7.35cqw;stroke:none;fill:currentColor;filter:drop-shadow(0 3px 0 #ffecc588)}
+:is(#regularInfo,#eventInfo){margin-top:2cqw;font-size:clamp(14px,1.82cqw,20px);letter-spacing:-.4px;font-weight:670;line-height:1.35;gap:7px;justify-content:flex-start;text-align:left}
+:is(#regularInfo,#eventInfo) svg{width:.96em;opacity:.75}
 #myWindow{display:flex;gap:3px;font-size:clamp(13px,1.4cqw,15px);font-weight:560;color:#683c40;padding:4px 0}
 #myWindow svg{width:14px}
 #myWindow:is(:hover,:focus-visible){text-decoration:underline}
@@ -459,7 +459,7 @@ footer span a{color:var(--ink);font-weight:650}
  .cafe-copy{width:50%;margin-left:4%}
  .cafe-sign{gap:1cqw}
  #windowOptions{margin-left:auto;margin-right:2cqw}
- #regularInfo{font-size:14px}
+ :is(#regularInfo,#eventInfo){font-size:14px}
 }
 @media(max-width:650px){
  #cafe{height:clamp(386px,102vw,510px)}
@@ -469,9 +469,9 @@ footer span a{color:var(--ink);font-weight:650}
  #cafeTitle{font-size:clamp(23px,7.1cqw,32px)}
  #windowOptions{margin-left:auto}
  #windowOptions button{padding:3px 10px}
- #regularClock{width:91%;max-width:338px;min-height:0}
- #regularClock svg{height:clamp(37px,12cqw,57px)}
- #regularInfo{font-size:clamp(14px,4.5cqw,18px);margin-top:clamp(11px,3.1cqw,17px)}
+ :is(#regularClock,#eventDigits){width:91%;max-width:338px;min-height:0}
+ :is(#regularClock,#eventDigits) svg{height:clamp(37px,12cqw,57px)}
+ :is(#regularInfo,#eventInfo){font-size:clamp(14px,4.5cqw,18px);margin-top:clamp(11px,3.1cqw,17px)}
  #myWindow{font-size:13px;line-height:1.2}
  #station{bottom:calc(13px + env(safe-area-inset-bottom));border-radius:18px}
 }
@@ -672,9 +672,9 @@ header.wrap{z-index:4}
 @media(max-width:355px){#regularTools #fresh{display:none}}
 .emptySeats{transition:opacity var(--fade) var(--ease)}
 .focus:not(.scenery) .emptySeats{opacity:.36}
-#regularClock:not(:has(svg)){font-size:clamp(26px,5.1cqw,59px);letter-spacing:-.05em}
+:is(#regularClock,#eventDigits):not(:has(svg)){font-size:clamp(26px,5.1cqw,59px);letter-spacing:-.05em}
 @media(max-width:650px){
- #regularClock:not(:has(svg)){font-size:clamp(30px,9.4cqw,48px);min-height:clamp(37px,12cqw,57px)}
+ :is(#regularClock,#eventDigits):not(:has(svg)){font-size:clamp(30px,9.4cqw,48px);min-height:clamp(37px,12cqw,57px)}
  #regularTools .creator{min-width:31px;width:31px;min-height:32px;padding:0;background:none;color:var(--mute)}
  #regularTools .creator>span{display:none}
 }
@@ -1661,4 +1661,15 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
  #ttWatchPoll .choices button{min-height:63px}
  .ttWatchSource{justify-content:flex-start}
  .ttWatchClock{gap:4px 9px}
+}
+
+#eventInfo{display:inline-flex;align-items:center;color:inherit}
+#eventInfo:hover{text-decoration:underline}
+#eventInfo svg{height:1em;flex:none}
+#eventNote{font-size:clamp(12px,1.4cqw,15px);color:#683c40;line-height:1.4;padding-top:5px;font-weight:540}
+#cafe[data-event] ~ #ttWatchPoll .ttWatchClock{display:none}
+#cafe:has(#eventChoice:not([hidden])) #windowOptions{margin-right:0}
+@container (max-width:970px){
+ #normalCopy:has(#eventChoice:not([hidden])) .cafe-cup{display:none}
+ #normalCopy:has(#eventChoice:not([hidden])) #windowOptions button{padding-inline:5px}
 }

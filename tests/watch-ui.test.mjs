@@ -95,7 +95,7 @@ test('Room poll sits before the classroom with the original icons and no modal',
  for(const c of cards)assert.ok(html.includes('id="vote-'+c.icon+'"'))
  assert.equal(cards[2].line,'Just here for tea.')
 })
-test('The persistent inline ballot posts only on choice, reuses its ID and pauses when hidden',async()=>{
+test('A timing post opens the inline ballot. Idle responses remove it and never submit a vote.',async()=>{
  const events=new Map(),requests=[],elements=new Map(),storage=new Map(),timers=[]
  function el(){
   const listeners={},attrs={},parts=new Map()
@@ -113,9 +113,10 @@ test('The persistent inline ballot posts only on choice, reuses its ID and pause
  body.classList={contains:c=>c==='in-cafe'||(focus&&c==='focus')}
  const document={body,getElementById:id=>id==='ttWatchPoll'?panel:null,
   createElement:el,addEventListener:(k,f)=>events.set(k,f)}
- let t=now,conflict=false
+ let t=now,conflict=false,idle=false
+ const clocks=[]
  class Clock extends Date{static now(){return t}}
- const context={document,window:document,URL,Date:Clock,AbortController,crypto,
+ const context={document,window:document,URL,Date:Clock,AbortController,crypto,focusRoom:{presentEvent:model=>clocks.push(model)},
   cloudFeed:'https://tibo-time.2230252278.workers.dev/feed.json',
   localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},
   setTimeout:(fn,ms)=>{timers.push({fn,ms})},clearTimeout(){},setInterval(){},clearInterval(){},
@@ -123,12 +124,16 @@ test('The persistent inline ballot posts only on choice, reuses its ID and pause
    assert.equal(url.pathname,'/watch')
    const data=event(),post=opts.body&&JSON.parse(opts.body)
    requests.push(post)
+   if(idle)return {ok:true,status:200,json:async()=>({ok:true,now:t,signal:null})}
    if(post&&conflict)return {ok:false,status:409}
    if(post)data.total=data.counts[post.choice]=1
    return {ok:true,status:200,json:async()=>data}
   }}
  const flush=()=>new Promise(resolve=>setImmediate(resolve))
- runInNewContext(code,context);await flush()
+ runInNewContext(code,context)
+ assert.equal(panel.hidden,true)
+ await flush()
+ assert.equal(clocks.at(-1).round,event().signal.round)
  assert.equal(panel.hidden,false)
  assert.equal(find('#ttWatchTitle').textContent,'Tomorrow?')
  assert.deepEqual(requests,[undefined])
@@ -170,4 +175,41 @@ test('The persistent inline ballot posts only on choice, reuses its ID and pause
  await flush()
  assert.equal(requests.length,6)
  assert.equal(panel.hidden,false)
+ idle=true
+ await timers.filter(x=>x.ms===30000).at(-1).fn()
+ assert.equal(panel.hidden,true)
+ assert.equal(clocks.at(-1),null)
+ await buttons[0].listeners.click()
+ assert.equal(requests.length,7)
+ idle=false
+ await timers.filter(x=>x.ms===60000).at(-1).fn()
+ assert.equal(panel.hidden,false)
+ assert.equal(clocks.at(-1).round,event().signal.round)
+})
+
+test('A phase change with inline polls keeps the classroom mounted unless the user chooses #reset',()=>{
+ const nodes=new Map(),calls=[],listeners={}
+ function $(id){
+  if(!nodes.has(id))nodes.set(id,{toggleAttribute(){},setAttribute(){}})
+  return nodes.get(id)
+ }
+ const location={hash:''}
+ const run=source.slice(source.indexOf('function setupStudyRoom('),source.indexOf('function setSitePhase('))
+ const room=runInNewContext(run+'\nsetupStudyRoom()',{teaWatchTop:api.teaWatchTop,
+  $,location,window:{addEventListener:(k,f)=>listeners[k]=f,scrollTo(){}},paused:true,
+  document:{body:{classList:{toggle(){}}}},setupPresence:()=>({setActive(){}}),
+  setupCafe:()=>({setActive:on=>calls.push(on)})})
+ room.set('coffee')
+ room.set('vote')
+ room.set('celebrate')
+ assert.deepEqual(calls,[true])
+ assert.equal($('hero').hidden,true)
+ assert.equal($('poll').hidden,true)
+ location.hash='#reset'
+ listeners.hashchange()
+ assert.deepEqual(calls,[true,false])
+ assert.equal($('hero').hidden,false)
+ location.hash='#tea'
+ listeners.hashchange()
+ assert.deepEqual(calls,[true,false,true])
 })

@@ -2534,7 +2534,7 @@ function teaWatchSignal(feed,now=Date.now()){
   const questionKind=goodTime.test(text)?'anytime':/\btomorrow\b|明天/i.test(text)&&day===today?'tomorrow':
    dateHint.test(text)?'day':soon.test(text)?'soon':'fallback'
   const event={round:'event-'+p.id+'-'+day,kind:'event',questionKind,source,notBefore:null,confirmedAt:null,
-   reason:'Tibo mentioned a possible reset. No time is confirmed.',closesAt:stamp+86400000}
+   approximateAt:null,reason:'Tibo mentioned a possible reset. No time is confirmed.',closesAt:stamp+86400000}
   if(negative){
    event.questionKind=day===today?'tomorrow':'day'
    event.notBefore=midnight(1)
@@ -2545,6 +2545,7 @@ function teaWatchSignal(feed,now=Date.now()){
    event.closesAt=target
    event.reason=a.reason
    if(a.timing==='around'||/\b(?:around|roughly|about|approximately|approx|aiming|hopefully|tentative|probably|likely|ish)\b|[~≈]/i.test(text)){
+    event.approximateAt=target
     event.reason='Tibo gave an approximate time. It could be earlier or later.'
     if(event.questionKind==='fallback')event.questionKind='soon'
    }else{
@@ -2648,7 +2649,7 @@ async function teaWatchBody(request){
    if(n+value.length>buf.length){await reader.cancel();return null}
    buf.set(value,n);n+=value.length
   }
-  const item=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,n)))
+  const item=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(buf.subarray(0,n)))
   return item&&Object.keys(item).length===3&&typeof item.round==='string'&&item.round.length<=100&&
    teaWatchKeys.includes(item.choice)&&typeof item.id==='string'&&
    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)?item:null
@@ -2686,8 +2687,11 @@ async function teaWatchApi(request,env){
    })
    return {ok:true,now,signal,windows,allowed}
   }
-  const primary=poll(teaWatchSignal(feed,now))
-  const weekly=primary.signal.kind==='weekly'?primary:poll(teaWatchSignal({},now))
+  // Only a timing post opens voting. In a quiet room there is no ballot
+  // to create, no chat to sample and no weekly vote to accept.
+  const signal=teaWatchSignal(feed,now)
+  if(signal.kind!=='event')return post?fail(409,'round-changed'):reply(200,{ok:true,now,signal:null})
+  const primary=poll(signal),weekly=poll(teaWatchSignal({},now))
   const rounds=[primary.signal.round,weekly.signal.round]
   const query=(sql,...args)=>db.prepare(sql).bind(...args)
   const statements=[]
@@ -2743,7 +2747,7 @@ async function teaWatchApi(request,env){
    return {...p,forecast,counts,total,history}
   }
   const response=result(primary)
-  if(weekly!==primary)response.weekly=result(weekly)
+  response.weekly=result(weekly)
   return reply(200,response)
  }catch{return fail(503,'unavailable')}
 }

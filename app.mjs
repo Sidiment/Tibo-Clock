@@ -2453,6 +2453,7 @@ function renderHeat(box,t){
 function setupStudyRoom(){
  const view=$('cafe')
  if(!view?.toggleAttribute||!$('cafeVolume')?.setAttribute)return null
+ const inline=!!$('ttWatchPoll')&&typeof teaWatchTop==='function'
  const cafe=setupCafe(), presence=setupPresence(cafe)
  const toggle=$('roomLink'), stream=$('stream'),showFeed=$('feedButton')
  let phase=null,open=false,preview=location.hash==='#tea',showPosts=false
@@ -2460,7 +2461,7 @@ function setupStudyRoom(){
  presence.setActive(true)
  cafe.watch?.(()=>{if(document.hidden)queueMicrotask(presence.update)})
  function switchView(){
-  const active=phase==='coffee'||preview
+  const active=phase==='coffee'||preview||(inline&&location.hash!=='#reset')
   if(open!==active){
    open=active
    if(!active&&typeof focusRoom!=='undefined')focusRoom?.show(false)
@@ -2486,11 +2487,11 @@ function setupStudyRoom(){
   preview=location.hash==='#tea'
   switchView()
  })
- if(preview)switchView()
+ if(preview||inline)switchView()
  return {
   set(next){
    const signalChanged=phase!==null&&next!==phase
-   if(signalChanged&&preview){
+   if(signalChanged&&((preview&&!inline)||(inline&&next==='coffee'&&location.hash==='#reset'))){
     preview=false
     history.replaceState(null,'',location.pathname+location.search)
    }
@@ -3859,6 +3860,8 @@ function setupFocus(clock){
  if(!control?.querySelector||!pick||!choices?.querySelectorAll||!panel)return null
  const buttons=[...choices.querySelectorAll('[data-window]')]
  let focused=false,manualTimer=false,day=false,scenery=false
+ const eventChoice=$('eventChoice')
+ let event=null,preferEvent=false
  const label=(node,text)=>{node.title=text;node.setAttribute('aria-label',text)}
  function expose(id,visible){
   const el=$(id)
@@ -3867,12 +3870,38 @@ function setupFocus(clock){
  }
  function select(){
   const showing=manualTimer||focused
+  const active=!!event&&preferEvent&&!showing
+  if(eventChoice?.id==='eventChoice'){
+   eventChoice.hidden=!event
+   eventChoice.setAttribute('aria-pressed',String(active))
+   $('eventPanel').hidden=!active
+   $('regularPanel').hidden=active
+   board.toggleAttribute('data-event',active)
+   $('cafeTitle').textContent=active?'Tibo Time':'Tea Time'
+  }
   board.classList.toggle('custom',showing)
   pick.setAttribute('aria-pressed',String(showing))
   const selected=clock?.selection?.()
-  for(const b of buttons)b.setAttribute('aria-pressed',String(!showing&&b.dataset.window===selected))
-  expose('regularPanel',!showing)
+  for(const b of buttons)b.setAttribute('aria-pressed',String(!showing&&!active&&b.dataset.window===selected))
+  expose('regularPanel',!showing&&!active)
   expose('timerPanel',showing)
+ }
+ // A fresh timing post can take the top spot once. Never take it back
+ // from someone who picked their own clock for this round.
+ function presentEvent(model){
+  if(eventChoice?.id!=='eventChoice')return
+  const changed=model?.round!==event?.round
+  if(model){
+   if(model.digits!==event?.digits){
+    $('eventDigits').innerHTML=pixels(model.digits)
+    $('eventDigits').setAttribute('aria-label',model.digits)
+   }
+   if(model.label!==event?.label)$('eventLabel').textContent=model.label
+   if(model.note!==event?.note)$('eventNote').textContent=model.note
+   if(changed)$('eventInfo').href='https://x.com/thsottiaux/status/'+encodeURIComponent(model.id)
+  }
+  event=model
+  if(changed){preferEvent=!!model;select()}
  }
  function show(on){
   if(focused===on)return
@@ -3894,7 +3923,8 @@ function setupFocus(clock){
  }
  control.onclick=()=>show(!focused)
  pick.onclick=()=>{manualTimer=true;select()}
- for(const b of buttons)b.addEventListener('click',()=>{manualTimer=false;select()})
+ if(eventChoice)eventChoice.onclick=()=>{manualTimer=false;preferEvent=true;select()}
+ for(const b of buttons)b.addEventListener('click',()=>{manualTimer=false;preferEvent=false;select()})
  $('focusEstimate').onclick=()=>{clock?.cycle?.();select()}
  light.onclick=()=>{
   day=!day;body.classList.toggle('day',day)
@@ -3919,7 +3949,7 @@ function setupFocus(clock){
  if(timer?.restored?.visible)manualTimer=true
  select()
  if(timer?.restored?.focus)show(true)
- return {show,active:()=>focused}
+ return {show,active:()=>focused,presentEvent}
 }
 
 // The floor and the original 48x44 characters occupy three canvases per row.
@@ -5261,7 +5291,7 @@ function setupUsage(){
   else if(b.matches('a.creator'))add('follow')
   else if(b.matches('#messages .byline button'))add('chat_mute')
   else if(b.matches('#list button.item'))add('post_detail')
-  else if(b.matches('#stream a,#hero a,#detail a.original,#ttWatchPoll .ttWatchSource'))add('post_source')
+  else if(b.matches('#stream a,#hero a,#detail a.original,#ttWatchPoll .ttWatchSource,#eventInfo'))add('post_source')
   else if(b.matches('#windowOptions [data-window="fiveHour"]'))add('reset_5h')
   else if(b.matches('#windowOptions [data-window="weekly"]'))add('reset_weekly')
   else if(b.matches('#poll button[data-choice],#ttWatchPoll .choices button'))add('poll_vote',1,'vote')
@@ -5444,7 +5474,7 @@ function setupRegularClock(){
   const sig=[mode,target,personal,active,status].join('/')
   if(signature!==sig){
    digits='';signature=sig
-   for(const b of choices)b.setAttribute('aria-pressed',String(!room.classList?.contains('custom')&&b.dataset.window===mode))
+   for(const b of choices)b.setAttribute('aria-pressed',String(!room.hasAttribute?.('data-event')&&!room.classList?.contains('custom')&&b.dataset.window===mode))
    const label=$('regularLabel')
    label.textContent=target?(active?'Codex reset':personal?'My reset':'Reset estimate')+' · '+(target-now()>86400000?rowFmt.format(target):new Intl.DateTimeFormat('en-US',{hour:'numeric',minute:'2-digit',timeZoneName:'short'}).format(target)):active?(status==='Synced'?'No reset time for this window':status):'Waiting for a reset sample'
    $('myWindow').hidden=!!active
@@ -6550,6 +6580,35 @@ function teaWatchPrompt(s,windows,now){
  return [title,next?'Yesterday':'Today',next?'Today':tomorrow?'Yep, tomorrow':'Tomorrow',
   next?'After today':tomorrow?'Later than that':'Later','No clue, just tea']
 }
+// An explicit time always takes precedence over a popular guess.
+function teaWatchTop(data,now){
+ const s=data?.signal,f=data?.forecast
+ if(s?.kind!=='event'||!s.source||!(s.closesAt>now))return null
+ const when=t=>{
+  teaWatchTop.fmt??=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
+  return teaWatchTop.fmt.format(t)+' PT'
+ }
+ let target=0,label='Reset watch',note='No reset time confirmed'
+ if(s.confirmedAt>now){
+  target=s.confirmedAt
+  label=f.label
+  note=when(target)
+ }else if(s.approximateAt>now){
+  target=s.approximateAt
+  label='Tibo’s estimate'
+  note='Around '+when(target)
+ }else if(f?.estimateAt>now&&(f.basis==='votes'||f.basis==='chat')){
+  target=f.estimateAt
+  label=(f.basis==='chat'?'Chat guess':'Poll guess')+' · '+f.label
+  note='Window opens '+when(target)+' · Unconfirmed'
+ }else if(s.notBefore>now){
+  target=s.notBefore
+  label=s.notBefore===data.windows.tomorrow[0]?'Tomorrow? · Until midnight PT':'Window opens '+when(target)
+ }
+ const left=Math.max(0,Math.ceil((target-now)/1000))
+ const digits=left?[Math.floor(left/3600),Math.floor(left/60%60),left%60].map(n=>String(n).padStart(2,'0')).join(':'):'ANYTIME'
+ return {round:s.round,id:s.source.id,digits,label,note}
+}
 function teaWatchView(data,now){
  const {signal:s,forecast:f,allowed,windows,counts}=data
  const weekly=s.kind==='weekly',confirmed=!!s.confirmedAt,closed=s.closesAt<=now
@@ -6629,8 +6688,14 @@ function teaWatchCards(view,v){
   if(busy||!data?.weekly)return
   markSeen();weeklyOpen=!weeklyOpen;expand(false);render();schedule()
  }
+ function updateHero(){
+  const model=teaWatchTop(data,now())
+  panel.hidden=!model
+  if(typeof focusRoom!=='undefined')focusRoom?.presentEvent?.(model)
+  return !!model
+ }
  function render(){
-  if(!data)return
+  if(!updateHero())return
   const view=current()
   const {signal:s,total,forecast,history}=view
   const v=teaWatchView(view,now()),cards=teaWatchCards(view,v)
@@ -6685,16 +6750,15 @@ function teaWatchCards(view,v){
   const delay=data?.signal.kind==='event'?30000:60000
   const deadline=Math.min(data?.signal.closesAt||Infinity,current()?.signal.closesAt||Infinity)-now()
   poll=setTimeout(()=>request(),deadline>0?Math.min(deadline+100,delay):delay)
-  if(current()?.signal.confirmedAt)tick=setInterval(()=>{
-   const v=teaWatchView(current(),now())
-   get('.ttWatchClock strong').textContent=v.time
-   if(v.closed){clearInterval(tick);render()}
+  if(data?.signal.kind==='event'&&data.signal.closesAt>now())tick=setInterval(()=>{
+   if(!updateHero()){clearInterval(tick);return}
+   if(current()?.signal.confirmedAt)get('.ttWatchClock strong').textContent=teaWatchView(current(),now()).time
   },1000)
  }
  async function request(choice){
   if(busy||!visible())return
   const ballot=current()
-  if(choice&&!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled))return
+  if(choice&&(!ballot||data.signal.closesAt<=now()||!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled)))return
   clearTimeout(poll)
   busy=true;retry.hidden=true;lastRead=Date.now()
   if(choice){markSeen();status.textContent='Saving…';render()}
@@ -6713,11 +6777,16 @@ function teaWatchCards(view,v){
     return await request()
    }
    const next=await res.json()
-   if(!res.ok||!next.ok||!next.signal||!next.allowed||!next.windows||!Number.isFinite(next.now))throw Error()
+   if(!res.ok||!next.ok||!Number.isFinite(next.now))throw Error()
+   if(next.signal===null||next.signal?.kind==='weekly'){
+    data=null;weeklyOpen=false;expand(false);status.textContent=''
+    return
+   }
+   if(!next.signal?.source||!next.allowed||!next.windows)throw Error()
    teaWatchView(next,next.now)
    if(next.weekly)teaWatchView(next.weekly,next.now)
    if(!next.weekly)weeklyOpen=false
-   if(next.signal.round!==data?.signal.round)expand(false)
+   if(next.signal.round!==data?.signal.round){weeklyOpen=false;expand(false)}
    data=next;offset=data.now-Date.now()
    if(choice)save('choice.'+ballot.signal.kind,ballot.signal.round+'/'+choice)
    if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
@@ -6730,12 +6799,12 @@ function teaWatchCards(view,v){
  retry.onclick=()=>request()
  window.addEventListener('storage',e=>{if(e.key===prefix+'event')info.removeAttribute('data-new');if(e.key?.startsWith(prefix+'choice.'))render()})
  function resume(){
-  if(visible()&&(!data||Date.now()-lastRead>=30000))request()
-  else{if(visible())render();schedule()}
+  if(visible())render()
+  if(visible()&&(!lastRead||Date.now()-lastRead>=30000))request()
+  else schedule()
  }
  document.addEventListener('visibilitychange',resume)
  if(typeof MutationObserver!=='undefined')new MutationObserver(resume).observe(document.body,{attributes:true,attributeFilter:['class']})
- panel.hidden=false
  resume()
 })()
 
