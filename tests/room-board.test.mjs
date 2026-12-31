@@ -164,3 +164,57 @@ test('Rank ties, self row beyond pagination, lifetime from existing data and no 
  assert.equal(all.me,null)
  assert.equal(db.prepare('SELECT COUNT(*) n FROM tt_member').get().n,53)
 })
+
+test('A shared daily base only holds expired public seats, overlays a return and clears on private edits',async t=>{
+ const {a,b,db,DB,as}=setup(t)
+ const reader=as('reader')
+ const other=Function(source.replace('export default {','const handler={')+'\nreturn ttScores')()
+ const across=(uid,data,elapsed)=>other(DB,uid,true,{keep:true,metric:'room',...data},when+elapsed)
+ const old=await a(tick('start',40000))
+ const privateGuest=await as('hidden')(tick())
+ await as('hidden')({op:'edit',listed:false},100)
+ await a(tick('leave'),30000)
+ await b(tick(),170000)
+ const base=()=>db.prepare('SELECT * FROM tt_room_base').get()
+ const initial=base()
+ assert.deepEqual(JSON.parse(initial.seats),[[old.name,30000,30000]])
+ assert.ok(!initial.seats.includes(privateGuest.name))
+ await across('second',tick(),185000)
+ assert.equal(base().stamp,initial.stamp)
+ const before=(await reader(board(),186000)).rows.find(x=>x.name===old.name)
+ assert.deepEqual([before.spent,before.ms,before.roomLeft],[30000,30000,0])
+ await across('first',tick('start',25000),190000)
+ const {rows,me}=await a(board(),195000)
+ assert.equal(rows.filter(r=>r.name===old.name).length,1)
+ assert.deepEqual([me.spent,me.ms,me.focusLeft],[35000,35000,20000])
+ await across('first',tick('pause'),198000)
+ const paused=(await a(board(),205000)).me
+ assert.deepEqual([paused.spent,paused.ms,paused.focusLeft],[45000,38000,0])
+ await across('first',{op:'edit',listed:false},206000)
+ assert.equal(base(),undefined)
+ assert.ok(!(await reader(board(),207000)).rows.some(r=>r.name===old.name))
+ assert.equal((await a(board(),207000)).me,null)
+})
+
+test('Legacy DB: cold reads are read-only, and delayed cache creation does not break heartbeats',async t=>{
+ const {a,b,db,DB}=setup(t)
+ await a(tick('start',90000))
+ const prepare=DB.prepare
+ DB.prepare=q=>{
+  if(q.includes('CREATE TABLE IF NOT EXISTS tt_room_base'))throw Error('setup unavailable')
+  return prepare(q)
+ }
+ await b(tick(),5000)
+ const exists=()=>db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='tt_room_base'").get().n
+ assert.equal(exists(),0)
+ const cold=await a(board(),10000)
+ assert.equal(cold.total,2)
+ assert.equal(cold.me.ms,10000)
+ assert.equal(exists(),0)
+ DB.prepare=prepare
+ await b(tick(),25000)
+ assert.equal(exists(),1)
+ const warm=await a(board(),26000)
+ assert.equal(warm.me.ms,26000)
+ assert.equal(warm.total,2)
+})

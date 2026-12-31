@@ -80,10 +80,10 @@ function pages(d) {
   return {posts,at:iso(Date.parse(d.updatedAt)),observations:list(d.observations).slice(0,150)}
 }
 
-async function upstream(i) {
+async function upstream(i,timeout=7000) {
   const name=['codex-reset.com','PengZoneLab','GitHub Pages'][i]
   try {
-    const res=await fetch(urls[i],{redirect:'error',signal:AbortSignal.timeout(7000),
+    const res=await fetch(urls[i],{redirect:'error',signal:AbortSignal.timeout(timeout),
       headers:{'User-Agent':'Tibo-Time/1.0 (+https://github.com/Sidiment/Tibo-Clock)'}})
     if (!res.ok) throw Error('Source unavailable')
     const body=await res.text()
@@ -871,22 +871,53 @@ function joinBuddy(db,{seat,group},now){
   WHERE joined<=excluded.joined AND (party<>excluded.party OR seen<excluded.seen)`)
   .bind(group,now,seat,now-activeWindow)
 }
-const seatTotals=`SELECT COUNT(*) AS online,
+const seatFigures=`COUNT(*) AS online,
  COALESCE(SUM(substr(id,1,1) GLOB '[A-Z0-5]'),0) AS readers
  FROM tibo_presence WHERE seen>?`
+const seatTotals='SELECT '+seatFigures
+// One short-lived aggregate per D1 binding, per Worker isolate. Only plain
+// public values may enter the cache. Never retain requests or response bodies.
+const seatReads=new WeakMap(),streamReads=new WeakMap()
+async function publicSample(cache,db,key,now,load,ttl=4000){
+ const old=cache.get(db)
+ if(old&&old.key===key&&old.at<=now&&now<old.until){
+  const sample=await old.promise
+  if(now<sample.until)return sample.value
+ }
+ const entry={key,at:now,until:now+ttl,promise:load()}
+ cache.set(db,entry)
+ try{
+  const sample=await entry.promise
+  entry.until=Math.min(entry.until,sample.until)
+  return sample.value
+ }catch(e){
+  if(cache.get(db)===entry)cache.delete(db)
+  throw e
+ }
+}
 // Share a short-lived room total across all open player streams. The count
 // query runs only when the saved sample has aged out.
 async function roomCount(db,viewer,party){
  const now=Date.now()
- return withSchema(db,()=>teaChat.sample(db,viewer,[
-  db.prepare(`INSERT INTO tibo_time(k,v)
-    SELECT 'room:count',(SELECT json_object('at',?,'online',online,'readers',readers) FROM (${seatTotals}))
-    WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count'
-      AND json_extract(v,'$.at')>? AND json_type(v,'$.readers')='integer')
-    ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-    .bind(now,now-activeWindow,now-4000),
-  db.prepare("SELECT json_extract(v,'$.online') AS online,json_extract(v,'$.readers') AS readers FROM tibo_time WHERE k='room:count'")
- ],party))
+ let own
+ const totals=await publicSample(streamReads,db,'stream',now,async()=>{
+  const {sampleAt,...frame}=await withSchema(db,()=>teaChat.sample(db,viewer,[
+   db.prepare(`INSERT INTO tibo_time(k,v)
+     SELECT 'room:count',(SELECT json_object('at',?,'online',online,'readers',readers) FROM (${seatTotals}))
+     WHERE NOT EXISTS(SELECT 1 FROM tibo_time WHERE k='room:count'
+       AND json_extract(v,'$.at')>? AND json_type(v,'$.readers')='integer')
+     ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
+     .bind(now,now-activeWindow,now-4000),
+   db.prepare("SELECT json_extract(v,'$.at') AS sampleAt,json_extract(v,'$.online') AS online,json_extract(v,'$.readers') AS readers FROM tibo_time WHERE k='room:count'")
+  ],party))
+  own=frame
+  // Preserve the existing D1 sample deadline, even if another isolate wrote it.
+  return {value:{online:frame.online,readers:frame.readers},until:sampleAt+4000}
+ })
+ if(own)return own
+ if(!viewer&&!party)return totals
+ // Resolve speech and neighbors freshly for this viewer, in their own batch.
+ return teaChat.sample(db,viewer,[db.prepare('SELECT ? AS online,? AS readers').bind(totals.online,totals.readers)],party)
 }
 // Reuse each heartbeat for the next three updates. A disconnected stream never
 // renews the visitor's presence and does not require another client poll.
@@ -954,10 +985,18 @@ async function presence(request,db){
    if(leave){
     try{await db.prepare('DELETE FROM tibo_presence WHERE id=?').bind(hash).run()}
     catch(e){if(!String(e).includes('no such table'))throw e}
+    seatReads.delete(db)
     return send(204,null)
    }
   }
   const query=async()=>{
+   if(!post)return publicSample(seatReads,db,'room',now,async()=>{
+    // A precise GET must drop a seat at 60 seconds, even inside a cache window.
+    const {online,readers,oldest}=await teaChat.sample(db,null,[
+     db.prepare('SELECT MIN(seen) AS oldest,'+seatFigures).bind(since)
+    ],null)
+    return {value:{online,readers},until:oldest==null?now+4000:oldest+activeWindow}
+   })
    const statements=[]
    if(hash)statements.push(db.prepare(`INSERT INTO tibo_presence(id,seen) VALUES(?,?)
     ON CONFLICT(id) DO UPDATE SET seen=excluded.seen WHERE tibo_presence.seen<?`)
@@ -975,6 +1014,7 @@ async function presence(request,db){
    if(party)await db.batch([db.prepare(buddyTable),db.prepare(buddyIndex),db.prepare(listenTable)])
    totals=await query()
   }
+  if(post)seatReads.delete(db)
   if(post&&request.headers.get('Accept')==='application/x-ndjson')return roomStream(db,totals,h,viewer,party)
   return send(200,{...totals,windowSeconds:activeWindow/1000})
  }catch{return send(503,{error:'Presence temporarily unavailable'})}
@@ -2023,6 +2063,45 @@ const {ttScores,ttExpireScores}=(()=>{
   return (await db.batch(pack))[0].results[0]
  }
  const grace=130000
+ // Shared across Workers in D1. Only public, expired seats go into the
+ // one-minute base. Never store tab keys, user IDs or private profiles.
+ // Cross-region opt-outs, renames and guest merges invalidate it atomically.
+ const roomLimit=2048
+ const roomSchema=[
+  'CREATE TABLE IF NOT EXISTS tt_room_base(id INTEGER PRIMARY KEY, day TEXT, stamp INTEGER, seats TEXT)',
+  'CREATE INDEX IF NOT EXISTS tt_room_recent ON tt_member(at) WHERE listed=1',
+  `CREATE TRIGGER IF NOT EXISTS tt_room_identity AFTER UPDATE OF listed,name,guest ON tt_member
+   BEGIN DELETE FROM tt_room_base; END`,
+  `CREATE TRIGGER IF NOT EXISTS tt_room_backfill AFTER INSERT ON tt_member
+   WHEN NEW.listed=1 AND NEW.at<(SELECT stamp-${grace} FROM tt_room_base WHERE id=1)
+   BEGIN DELETE FROM tt_room_base; END`,
+  `CREATE TRIGGER IF NOT EXISTS tt_room_remove AFTER DELETE ON tt_member
+   WHEN OLD.listed=1 BEGIN DELETE FROM tt_room_base; END`
+ ]
+ const nextBase=new WeakMap()
+ async function warmRoom(db,now){
+  const day=dayOf(now),last=nextBase.get(db)
+  if(last&&last.day===day&&now>=last.at&&now<last.until)return
+  // Only a real heartbeat can warm the cache. A board read never writes.
+  // The guarded SELECT skips the entire aggregate on a cache hit.
+  const warm=()=>sql(db,`INSERT OR REPLACE INTO tt_room_base(id,day,stamp,seats)
+   SELECT 1,?,?,(SELECT json_group_array(json_array(name,spent,ms)) FROM
+    (SELECT name,spent,ms FROM tt_member WHERE listed=1 AND day=? AND at<? AND ${visitSQL}
+     ORDER BY spent DESC,name COLLATE NOCASE LIMIT ${roomLimit+1}))
+   WHERE NOT EXISTS (SELECT 1 FROM tt_room_base WHERE id=1 AND day=? AND stamp>?)`,
+   day,now,day,now-grace,day,now-60000).run()
+  nextBase.set(db,{day,at:now,until:now+15000})
+  try{
+   try{await warm()}catch(e){
+    if(!String(e).includes('no such table: tt_room_base'))throw e
+    await db.batch(roomSchema.map(s=>db.prepare(s)))
+    await warm()
+   }
+  }catch{
+   // Never abort a timer event on a failed cache fill.
+   console.warn('Room snapshot delayed')
+  }
+ }
  function validBeat(d){
   return uuid(d.tab)&&['tick','start','pause','finish','leave'].includes(d.event)&&
    (d.work===''||uuid(d.work))&&Number.isSafeInteger(d.left)&&d.left>=0&&d.left<=10800000&&
@@ -2105,11 +2184,17 @@ const {ttScores,ttExpireScores}=(()=>{
    // Avoid a room-wide read every minute. Profiles/boards always get a
    // fresh rank. Both guests and accounts get one on transitions and every five minutes.
    const updateRank=p.listed&&p[key]&&(before!==p.day||d.event!=='tick'||!hadScore||Math.floor(prev/300000)!==Math.floor(now/300000))
-   if(updateRank)pack.push(room?roomRank(db,p.uid,'today',now):
-    sql(db,`SELECT 1+COUNT(*) AS rank FROM tt_member WHERE day=? AND listed=1 AND ms>?`,p.day,p.ms))
+   if(updateRank&&!room)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE day=? AND listed=1 AND ms>?',p.day,p.ms))
    const result=await db.batch(pack)
-   if(result[0].results.length)return {ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest,
-    ...(!p.listed||!p[key]?{rank:null}:updateRank?{rank:result.at(-1).results[0]?.rank??null}:{})}
+   if(result[0].results.length){
+    if(room&&d.event==='tick')await warmRoom(db,now)
+    const response={ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest}
+    if(!p.listed||!p[key])return {...response,rank:null}
+    if(!updateRank)return response
+    if(!room)return {...response,rank:result.at(-1).results[0]?.rank??null}
+    try{return {...response,rank:(await roomBoard(db,p.uid,'today',now,0)).me?.rank??null}}
+    catch{return response}
+   }
    p=await member(db,p.uid).first()
   }
   return p&&now<p.at?{ok:true,name:p.name,listed:!!p.listed,guest:!!p.guest}:fail(409,'busy')
@@ -2252,16 +2337,74 @@ const {ttScores,ttExpireScores}=(()=>{
     FROM leases WHERE here OR roomEnd>instant${history})`
   return {query,params:[now,now-grace,from,until,today,first,...args]}
  }
- function roomRank(db,uid,period,now){
-  const {query,params}=roomScores(period,now)
-  return sql(db,query+`
-   SELECT 1+(SELECT COUNT(*) FROM scores WHERE spent>self.spent) AS rank
-   FROM scores self WHERE uid=? AND spent>0`,...params,uid)
+ // A single D1 batch sees the same base and live rows, even if another
+ // Worker is handling a rename or a midnight rollover. Include every lease
+ // which could have been live at the time of the snapshot. The base never
+ // grants time. Project both clocks from the latest server state only.
+ async function fastRoom(db,uid,period,now,offset){
+  const today=dayOf(now),daily=period==='today'
+  if(!daily&&period!=='all')return null
+  const start=midnight(today),end=daily?midnight(shift(today,1)):now+grace
+  if(daily&&now<start+grace)return null
+  const self=sql(db,'SELECT name FROM tt_member WHERE uid=? AND listed=1',uid)
+  const cap=roomLimit+1
+  const fields="name,spent,ms,at,CASE WHEN at>=? THEN live END AS live"
+  const whole=()=>db.batch([self,sql(db,daily?
+   `SELECT ${fields} FROM tt_member WHERE day=? AND listed=1 AND ${visitSQL} LIMIT ${cap}`:
+   `SELECT name,hours_ms AS spent,lifetime AS ms,at,CASE WHEN at>=? THEN live END AS live
+    FROM tt_member WHERE guest<>1 AND listed=1 AND (hours_ms>0 OR at>=?) LIMIT ${cap}`,
+   now-grace,daily?today:now-grace)])
+  let batch
+  if(daily){
+   const valid='FROM tt_room_base WHERE id=1 AND day=? AND stamp BETWEEN ? AND ?'
+   const args=[today,now-60000,now]
+   try{
+    batch=await db.batch([self,sql(db,`SELECT seats ${valid}`,...args),
+     sql(db,`SELECT ${fields} FROM tt_member INDEXED BY tt_room_recent
+      WHERE listed=1 AND at>=COALESCE((SELECT stamp-? ${valid}),?) AND day=? AND ${visitSQL}
+      LIMIT ${cap}`,now-grace,grace,...args,start,today)])
+   }catch(e){
+    if(!/no such (?:table: tt_room_base|index: tt_room_recent)/.test(String(e)))throw e
+   }
+  }
+  if(!batch)batch=await whole()
+  const recent=batch.at(-1).results
+  const base=batch.length===3?JSON.parse(batch[1].results[0]?.seats||'[]'):[]
+  if(base.length>roomLimit||recent.length>roomLimit)return null
+  const me=batch[0].results[0]?.name
+  const scores=new Map()
+  for(const [name,spent,ms] of base)scores.set(name,{name,spent,ms,roomLeft:0,focusLeft:0})
+  for(const r of recent){
+   let until=0,focus=0
+   if(r.live)for(const tab of Object.values(JSON.parse(r.live).tabs||{})){
+    const last=Math.min(end,tab.at+grace)
+    until=Math.max(until,last)
+    focus=Math.max(focus,Math.min(last,tab.end||0))
+   }
+   if(!daily&&!r.spent&&until<=now)continue
+   const since=daily?Math.max(r.at,start):r.at
+   scores.set(r.name,{name:r.name,spent:r.spent+Math.max(0,Math.min(until,now)-since),
+    ms:r.ms+Math.max(0,Math.min(focus,now)-since),roomLeft:Math.max(0,until-now),focusLeft:Math.max(0,focus-now)})
+  }
+  // Nicknames are ASCII and unique under SQLite NOCASE. Preserve ties,
+  // unranked arrivals and the caller's own row beyond the visible page.
+  const ordered=[...scores.values()].sort((a,b)=>b.spent-a.spent||
+    (a.name.toLowerCase()<b.name.toLowerCase()?-1:1))
+  let rank=null
+  for(let i=0;i<ordered.length;i++){
+   if(!i||ordered[i-1].spent!==ordered[i].spent)rank=ordered[i].spent?i+1:null
+   ordered[i].rank=rank
+  }
+  const total=ordered.length
+  return {ok:true,rows:ordered.slice(offset,offset+50),me:scores.get(me)||null,total,nextOffset:offset+50<total?offset+50:null}
  }
  async function roomBoard(db,uid,period,now,offset){
-  const {query,params}=roomScores(period,now),limit=50
+  const limit=50
   let result
   try{
+   const fast=await fastRoom(db,uid,period,now,offset)
+   if(fast)return fast
+   const {query,params}=roomScores(period,now)
    result=await sql(db,query+`,
     ranked AS (SELECT *,CASE WHEN spent>0 THEN RANK() OVER(ORDER BY spent DESC) END AS rank FROM scores),
     page AS (SELECT * FROM ranked ORDER BY spent DESC,name COLLATE NOCASE LIMIT ? OFFSET ?)
@@ -2333,12 +2476,14 @@ const {ttScores,ttExpireScores}=(()=>{
   const key=room?'spent':'ms',overall=room?p.hours_ms:p.lifetime
   const mine=days.find(r=>r.date===today)?.[key]||0,last=days.find(r=>r.date===yesterday)?.[key]||0
   const pack=[]
-  if(p.listed&&mine)pack.push(room?roomRank(db,p.uid,'today',now):sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE listed=1 AND day=? AND ms>?',today,mine))
-  if(p.listed&&last)pack.push(room?roomRank(db,p.uid,'yesterday',now):sql(db,`SELECT 1+COUNT(*) AS rank FROM (
+  if(!room&&p.listed&&mine)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE listed=1 AND day=? AND ms>?',today,mine))
+  if(!room&&p.listed&&last)pack.push(sql(db,`SELECT 1+COUNT(*) AS rank FROM (
    SELECT uid FROM tt_member WHERE listed=1 AND day=? AND ms>?
    UNION ALL SELECT d.uid FROM tt_days d JOIN tt_member m ON m.uid=d.uid WHERE m.listed=1 AND d.day=? AND d.ms>?)`,yesterday,last,yesterday,last))
-  if(p.listed&&overall)pack.push(room?roomRank(db,p.uid,'all',now):sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest<>1 AND listed=1 AND lifetime>?',p.lifetime))
-  const ranks=pack.length?(await db.batch(pack)).map(r=>r.results[0]?.rank??null):[]
+  if(!room&&p.listed&&overall)pack.push(sql(db,'SELECT 1+COUNT(*) AS rank FROM tt_member WHERE guest<>1 AND listed=1 AND lifetime>?',p.lifetime))
+  const ranks=room&&p.listed?await Promise.all([mine&&'today',last&&'yesterday',overall&&'all']
+   .filter(Boolean).map(async period=>(await roomBoard(db,p.uid,period,now,0)).me?.rank??null)):
+   pack.length?(await db.batch(pack)).map(r=>r.results[0]?.rank??null):[]
   const total=p.guest===1?days.reduce((t,d)=>({ms:t.ms+d.ms,spent:t.spent+d.spent,sessions:t.sessions+d.sessions}),{ms:0,spent:0,sessions:0}):
    {ms:p.lifetime,spent:p.hours_ms,sessions:p.completed}
   const active=new Set(days.filter(r=>r.ms>=60000).map(r=>r.date))
@@ -2577,6 +2722,15 @@ function teaWatchWindows(signal,now){
  const start=at(0),mid=at(week?2:1),end=at(week?4:2)
  return {today:[start,mid],tomorrow:[mid,end],later:[end,week?at(7):null]}
 }
+// Verified Dec 30 follow-up. It refers to the same Dec 31 prediction,
+// so change its evidence without changing either ballot's voter keys.
+const dec31Update={
+ id:'2138488687654748540',at:'2026-12-31T04:13:28.992Z',
+ text:'I had already scheduled another one. See you tomorrow.',
+ url:'https://x.com/thsottiaux/status/2138488687654748540'
+}
+const dec31Posted=Date.parse(dec31Update.at),dec31End=Date.parse('2027-01-01T08:00:00Z')
+const dec31Active=now=>now>=dec31Posted&&now<dec31End
 function teaWatchSignal(feed,now=Date.now()){
  const today=pacificDate.format(now),mon=teaWatchMonday(now)
  const fallback={round:'weekly-'+mon,kind:'weekly',questionKind:'weekly',source:null,notBefore:null,confirmedAt:null,
@@ -2598,6 +2752,14 @@ function teaWatchSignal(feed,now=Date.now()){
  const dateHint=/\b(?:today|tomorrow|tonight|this week|next week|(?:sun|mon|tues|wednes|thurs|fri|satur)day)\b|今天|明天|今晚/i
  for(const p of posts){
   const stamp=Date.parse(p.at),day=pacificDate.format(stamp)
+  if(p.id===dec31Update.id){
+   if(!dec31Active(now)||Math.abs(stamp-dec31Posted)>=1000||observed>=dec31Posted)continue
+   return candidate||{round:'event-2138427656140116438-2026-12-30',kind:'event',
+    questionKind:day===today?'tomorrow':'day',source:dec31Update,
+    notBefore:Date.parse('2026-12-31T08:00:00Z'),closesAt:dec31End,
+    confirmedAt:null,approximateAt:null,
+    reason:'Tibo says he scheduled another reset and hinted at Dec 31. No hour was announced.'}
+  }
   const text=clean(p.text)
   const ancestors=[p.parent?.text,p.root?.text].filter(s=>typeof s==='string'&&s)
   if(!text||/^RT\b|^>|["“”]|^['‘].*['’]$/i.test(text)||exclude.test(text)||ancestors.some(s=>normalize(s)===normalize(text)))continue
@@ -2720,6 +2882,7 @@ function teaWatchForecast(signal,counts,chatRows,now=Date.now()){
 // The prediction poll is independent from the old reset and rollout poll.
 // D1 keeps a single choice per round-specific digest and durable aggregate rows.
 const teaWatchKeys=['today','tomorrow','later','unsure']
+const ballotSamples=new WeakMap()
 // This one-off follow-up uses its own round and voter digest. Never infer a
 // noon or 4 PM prompt for a different Tibo post or an actual announcement.
 const teaWatchTimeKeys=['noon','four']
@@ -2753,6 +2916,35 @@ async function teaWatchBody(request){
    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)?item:null
  }catch{return null}finally{reader.releaseLock()}
 }
+// During this event a D1 outage can still show the verified post and any
+// newer public announcement. Reads only. Never queue, invent or accept votes.
+const watchPublicUpdates=new WeakMap()
+async function teaWatchReadOnly(env,feed){
+ const at=Date.now()
+ if(!dec31Active(at))return null
+ const binding=env.DB||env
+ const prior=watchPublicUpdates.get(binding)
+ const source=await publicSample(watchPublicUpdates,binding,'updates',at,async()=>{
+  const live=await upstream(0,1800)
+  // A temporary source failure must not revive an already superseded hint.
+  if(!live.status.ok&&prior&&prior.at<=at)return prior.promise
+  return {value:{
+   posts:live.posts.filter(p=>Date.parse(p.at)>dec31Posted),
+   observations:list(live.observations).filter(o=>Date.parse(o.at)>=dec31Posted)
+  },until:dec31End}
+ },30000)
+ const now=Date.now()
+ if(!dec31Active(now))return null
+ const signal=teaWatchSignal({
+  posts:[...source.posts,...list(feed?.posts).filter(p=>Date.parse(p.at)>dec31Posted),dec31Update],
+  observations:[...source.observations,...list(feed?.observations)]
+ },now)
+ if(signal.kind!=='event')return {ok:true,readOnly:true,now,signal:null}
+ // Older open tabs call total.toLocaleString(). Show an unknown count there,
+ // while current clients hide the entire ballot when readOnly is true.
+ return {ok:true,readOnly:true,now,signal,windows:teaWatchWindows(signal,now),allowed:[],
+  forecast:teaWatchForecast(signal,{},[],now),counts:{},total:'—',history:[]}
+}
 async function teaWatchApi(request,env){
  const db=env.DB,method=request.method,origin=request.headers.get('origin')
  const h={'Content-Type':'application/json; charset=utf-8','X-Content-Type-Options':'nosniff',
@@ -2769,10 +2961,14 @@ async function teaWatchApi(request,env){
  if(post&&!feedbackIsJSON(request))return fail(415,'json')
  const item=post?await teaWatchBody(request):null
  if(post&&!item)return fail(400,'ballot')
- if(!db)return fail(503,'unavailable')
+ let feed
  try{
-  const feed=JSON.parse(await read(db,'feed')||'{}')
+  if(!db)throw Error('Storage unavailable')
+  feed=JSON.parse(await read(db,'feed')||'{}')
   const now=Date.now()
+  // The D1 feed may still be on the preceding reply during recovery.
+  if(dec31Active(now)&&list(feed.posts).some(p=>p.id==='2138427656140116438')&&
+     !feed.posts.some(p=>p.id===dec31Update.id))feed.posts.push(dec31Update)
   function poll(signal){
    const windows=teaWatchWindows(signal,now)
    // Announced polls use these four slots for early / on time / late / unsure.
@@ -2824,25 +3020,39 @@ async function teaWatchApi(request,env){
   statements.push(query(`SELECT * FROM tt_watch_round WHERE round IN (${slots})`,...rounds),
    query(`SELECT * FROM tt_watch_round WHERE round NOT IN (${slots}) AND (kind='event' OR (kind='weekly' AND expires<=?))
     ORDER BY touched DESC,round DESC LIMIT 6`,...rounds,now))
-  let rows
-  try{rows=await db.batch(statements)}
-  catch(e){
-   if(!String(e).includes('no such table: tt_watch_'))throw e
-   await db.batch([
-    db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_round(round TEXT PRIMARY KEY,kind TEXT,expires INTEGER,touched INTEGER,today INTEGER,tomorrow INTEGER,later INTEGER,unsure INTEGER)'),
-    db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_recent ON tt_watch_round(touched)'),
-    db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_vote(round TEXT,voter TEXT,choice TEXT,expires INTEGER,PRIMARY KEY(round,voter))'),
-    db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_expiry ON tt_watch_vote(expires)')
-   ])
-   rows=await db.batch(statements)
+  async function runBallot(){
+   try{return await db.batch(statements)}
+   catch(e){
+    if(!String(e).includes('no such table: tt_watch_'))throw e
+    await db.batch([
+     db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_round(round TEXT PRIMARY KEY,kind TEXT,expires INTEGER,touched INTEGER,today INTEGER,tomorrow INTEGER,later INTEGER,unsure INTEGER)'),
+     db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_recent ON tt_watch_round(touched)'),
+     db.prepare('CREATE TABLE IF NOT EXISTS tt_watch_vote(round TEXT,voter TEXT,choice TEXT,expires INTEGER,PRIMARY KEY(round,voter))'),
+     db.prepare('CREATE INDEX IF NOT EXISTS tt_watch_expiry ON tt_watch_vote(expires)')
+    ])
+    return db.batch(statements)
+   }
   }
-  if(post&&!rows[0].results.length)return fail(409,'round-changed')
   const summarize=r=>{
    const counts=Object.fromEntries(teaWatchKeys.map(k=>[k,r[k]||0]))
    return {round:r.round,kind:r.kind,counts,total:teaWatchKeys.reduce((n,k)=>n+counts[k],0)}
   }
-  const history=rows.at(-1).results.map(summarize)
-  const active=rows.at(-2).results
+  // Share only aggregate tables. Recheck the feed, deadlines and chat on
+  // each request. A write never uses or populates the read cache.
+  const tables=rows=>({history:rows.at(-1).results.map(summarize),active:rows.at(-2).results})
+  let countsByRound
+  if(post){
+   let rows
+   try{rows=await runBallot()}finally{ballotSamples.delete(db)}
+   if(!rows[0].results.length)return fail(409,'round-changed')
+   countsByRound=tables(rows)
+  }else{
+   const key=[...rounds,feed.checkedAt,pacificDate.format(now)].join('/')
+   countsByRound=await publicSample(ballotSamples,db,key,now,async()=>({
+    value:tables(await runBallot()),until:Math.min(signal.closesAt,weekly.signal.closesAt)
+   }))
+  }
+  const {history,active}=countsByRound
   // Only the public chat window, newest first. Private notes are never read.
   let chat=[]
   try{chat=(await query('SELECT actor,text,at FROM tibo_chat WHERE at>? AND at<=? ORDER BY id DESC LIMIT 40',now-1800000,now).all()).results}
@@ -2861,5 +3071,11 @@ async function teaWatchApi(request,env){
    response.timePoll={...timePoll,counts,total:counts.noon+counts.four}
   }
   return reply(200,response)
- }catch{return fail(503,'unavailable')}
+ }catch{
+  if(!post){
+   const fallback=await teaWatchReadOnly(env,feed).catch(()=>null)
+   if(fallback)return reply(200,fallback)
+  }
+  return fail(503,'unavailable')
+ }
 }
