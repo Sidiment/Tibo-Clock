@@ -900,10 +900,14 @@ const {ttSigned,ttLocalOnly,ttRequest,ttLogin,ttLogout,ttGoogle,ttKeyLogin,ttPre
       for(const [k,v] of records)if(v[1]<=fence)records.delete(k)
      }
     }else if(fresh){
+     // Refresh the board when a timer actually changes, not on each
+     // lease renewal. Recheck after a missed start or expired lease.
+     if(data.event!=='leave'){
+      const timerWork=data.left>0?data.work:''
+      if(timerWork!==(meta.timerWork||'')||(ack&&at-ack>=grace))meta.timerUpdate=id
+      meta.timerWork=timerWork
+     }
      ack=at
-     // A timer change is visible on the public board only after the
-     // server has saved this beat. A local tick never grants a rank.
-     if(data.work&&data.event!=='leave')meta.timerUpdate=id
     }
     signal()
     return result
@@ -1524,6 +1528,15 @@ function mountDaily(){
  const sideVisible=()=>wide?.matches&&document.body?.classList?.contains?.('in-cafe')&&!focused()&&!document.hidden
  let sidePeriod='today',sideTicket=0,sideNext=null,sidePending=false,sideAt=0,sideOwner='',sideDay='',sideCount=0
  let lastTimerUpdate=0,sideReady=false,boardAt=0
+ // The clocks use the server's remaining leases and keep ticking locally.
+ // Sync positions about once a minute; slow down only automatic retries.
+ const rankInterval=55000
+ let rankFailures=0,rankRetryAt=0
+ const rankDue=at=>Date.now()>=rankRetryAt&&(!at||Date.now()-at>=rankInterval)
+ function rankResult(ok){
+  rankFailures=ok?0:Math.min(3,rankFailures+1)
+  rankRetryAt=ok?0:Date.now()+60000*2**(rankFailures-1)
+ }
  const elapsedLabel=ms=>ms>0&&ms<1000?'<1s':Math.floor(ms/1000)%60?precise(ms):short(ms)
  function roomClock(ms){
   const secs=Math.max(0,Math.floor((ms||0)/1000))
@@ -1661,12 +1674,12 @@ function mountDaily(){
    pinned.hidden=!me||names.has(me.name)
    pinned.replaceChildren(...(pinned.hidden?[]:[memberRow(me,true)]))
    sideNext=result.nextOffset??null;more.hidden=sideNext===null
-   sideAt=Date.now();sideCount=names.size
+   sideAt=Date.now();sideCount=names.size;rankResult(true)
    const empty=sidePeriod==='all'?'No room time yet.':'No public visits yet.'
    say(sidebarStatus,!count?empty:!me&&(record.localOnly||!record.listed)?'Your activity is private.':'')
   }catch{
    if(ticket!==sideTicket)return
-   sideAt=Date.now()
+   sideAt=Date.now();rankResult(false)
    say(sidebarStatus,sideCount?'Showing the last update.':'Couldn’t load the list.',true)
    sidebarRetry.hidden=false
   }finally{
@@ -1692,7 +1705,7 @@ function mountDaily(){
   // A pre-save read may still be in flight. Never let it overwrite the
   // response for a newer, confirmed timer update.
   if(force&&sidePending){sideTicket++;sidePending=false}
-  if(force||!sideAt||Date.now()-sideAt>=(sidePeriod==='all'?55000:20000))void loadSide()
+  if(force||rankDue(sideAt))void loadSide()
  }
  function roomMode(){
   const quiet=!!focused()
@@ -1703,7 +1716,7 @@ function mountDaily(){
    sideTicket++;sidePending=false;sideAt=0
   }
   if(quiet){hallSerial++;return}
-  if(record)syncSide(true)
+  if(record)syncSide()
   if(globalThis.location?.hostname)featured()
  }
  wide?.addEventListener?.('change',roomMode)
@@ -1745,7 +1758,7 @@ function mountDaily(){
    if(!data.ok)throw Error()
    feature(data.rows)
    if(!data.rows.length)hallSeen=now-600000
-  }catch{if(serial===hallSerial)hallSeen=now-840000}
+  }catch{if(serial===hallSerial)hallSeen=now-600000}
  }
  async function yearView(year){
   const today=journalDate(),current=Number(today.slice(0,4)),ticket=++generation
@@ -1787,6 +1800,7 @@ function mountDaily(){
    if(ticket!==generation||!dialog.open||view!=='ttRanks')return
    if(!result?.ok||!Array.isArray(result.rows))throw Error('No scores')
    boardAt=Date.now()
+   if(!hall)rankResult(true)
    const {rows,me}=result
    acceptPlace(period,me)
    const lines=rows.map(row=>{
@@ -1820,6 +1834,7 @@ function mountDaily(){
    say(rankNote,note)
   }catch{
    if(ticket!==generation)return
+   if(!hall)rankResult(false)
    older.disabled=false;say(rankNote,'Couldn’t load the leaderboard.',true);retry.hidden=false
   }
  }
@@ -1984,12 +1999,11 @@ function mountDaily(){
  const renew=()=>{
   if(document.hidden)return
   const expanded=dialog.open&&view==='ttRanks'
-  if(!expanded&&Date.now()-sideAt>=15000)sideAt=0
   const prior=lastTimerUpdate
   display()
   tickTimes(Date.now())
   featured()
-  if(expanded&&lastTimerUpdate===prior&&period!=='champions'&&Date.now()-boardAt>=15000)board(false)
+  if(expanded&&lastTimerUpdate===prior&&period!=='champions'&&rankDue(boardAt))board(false)
   if(dialog.open&&!expanded)refresh()
  }
  document.addEventListener('visibilitychange',renew)
@@ -2028,14 +2042,14 @@ function mountDaily(){
  setInterval(()=>{
   if(document.hidden||focused())return
   if(dialog.open&&view==='ttRanks'){
-   if((period==='today'||period==='all')&&Date.now()-boardAt>=(period==='all'?55000:20000))board(false)
+   if((period==='today'||period==='all')&&rankDue(boardAt))board(false)
   }else if(!dialog.open)syncSide()
  },5000)
  setInterval(()=>{
   if(document.hidden)return
   if(hallDate&&Date.now()-hallSeen>=900000)featured()
   if(!dialog.open)syncSide()
-  if(dialog.open&&view==='ttRanks'&&period==='yesterday'&&Date.now()-boardAt>=55000)board(false)
+  if(dialog.open&&view==='ttRanks'&&period==='yesterday'&&rankDue(boardAt))board(false)
   else if(dialog.open&&view!=='ttProfile')display()
   else if(!running)label(Date.now(),true)
  },60000)
@@ -2061,6 +2075,7 @@ if(legacyRoom||(teaSource.minutes&&location.hash==='#tea'))focusRoom?.show(true)
 const studyRoom=setupStudyRoom()
 const ballotUI=setupBallot()
 const alerts=setupAlerts()
+let feedFailures=0,feedRetryAt=0
 async function refresh(manual=false){
  if(busy)return
  busy=true
@@ -2070,10 +2085,11 @@ async function refresh(manual=false){
  attempts=[]
  try{
   workerCheck=0
-  if(location.origin==='https://sidiment.github.io'){
+  if(location.origin==='https://sidiment.github.io'&&(manual||Date.now()>=feedRetryAt)){
    try{
     const started=Date.now()
     const cloud=await requestFeed(cloudFeed,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(4500)})
+    feedFailures=feedRetryAt=0
     regular?.receive(cloud.clock,started)
     ballotUI?.accept(cloud.poll,started)
     const t=Date.parse(cloud.worker?.checkedAt)
@@ -2082,7 +2098,12 @@ async function refresh(manual=false){
      absorb(cloud)
      workerCheck=t;attempts=cloud.sources;success=true
     }else if(Number.isFinite(t)&&age>=-60000)backup=cloud
-   }catch(e){console.warn('Cloudflare unavailable',e)}
+   }catch(e){
+    // Keep the Pages snapshot and alternate sources available throughout.
+    feedFailures=Math.min(3,feedFailures+1)
+    feedRetryAt=Date.now()+60000*2**feedFailures
+    console.warn('Cloudflare unavailable',e)
+   }
   }
   if(!success){
    try{
@@ -2592,6 +2613,7 @@ function setupPresence(cafe){
  const known=n=>Number.isSafeInteger(n)&&n>=0
  let active=false,live=false,away=false,offline=navigator.onLine===false,busy=false
  let id,epoch=0,controller,watch,timer,departing
+ let failures=0,retryAt=0
  const party=()=>typeof teaParty==='string'?teaParty:''
  let takeOver=!!party()
  if(typeof teaSetParty==='function')teaPartyChanged=()=>{
@@ -2602,6 +2624,7 @@ function setupPresence(cafe){
  }
  function show(n,readers,buddy){
   if(!live||!known(n))return
+  failures=retryAt=0
   cafe.setSeat?.(id)
   cafe.setOnline(n,known(readers)&&readers<=n?readers:null,buddy)
   clearTimeout(watch)
@@ -2656,11 +2679,21 @@ function setupPresence(cafe){
   if(busy)return
   busy=true
   const session=epoch
+  let overloaded=false
   async function beat(){
    if(departing){await departing;departing=null}
    if(!live||session!==epoch)return
    const memo=get(),now=Date.now()
    id=(!memo.left&&fresh(memo.at,60000)?memo.id:null)||id||crypto.randomUUID()
+   // Share the cooldown as well as the seat across tabs. A timer or
+   // visibility change must not turn a 503 into several registration loops.
+   if(!takeOver){
+    if(fresh(memo.at,180000)&&known(memo.failures)&&memo.retryAt<=now+120000){
+     failures=Math.min(4,memo.failures)
+     retryAt=memo.retryAt
+    }
+    if(retryAt>now&&retryAt<=now+120000){schedule(retryAt-now);return}
+   }
    if(!takeOver&&memo.owner&&fresh(memo.at,40000)){
     if(known(memo.online)){
      show(memo.online,memo.readers)
@@ -2690,7 +2723,10 @@ function setupPresence(cafe){
    try{
     const result=await fetch(endpoint,{...post,headers:{'Content-Type':'application/json','Accept':'application/x-ndjson'},
      body:JSON.stringify({id,voice:voice?.subscribe()?true:undefined,party:code||undefined}),signal:link.signal})
-    if(!result.ok)throw Error()
+    if(!result.ok){
+     overloaded=result.status===429||result.status>=500
+     throw Error()
+    }
     if(!result.headers?.get('Content-Type')?.includes('application/x-ndjson')){
      accept(await result.json())
     }else{
@@ -2724,7 +2760,12 @@ function setupPresence(cafe){
    else await beat()
   }catch{
    if(live&&session===epoch){
-    clearTimeout(watch);cafe.setOnline(null,null);schedule(12000)
+    failures=Math.min(4,failures+1)
+    const delay=overloaded?Math.min(120000,40000*2**(failures-1)):Math.min(120000,12000*2**(failures-1))
+    retryAt=Date.now()+delay
+    const memo=get()
+    if(memo.owner===tab)save({...memo,retryAt,failures})
+    clearTimeout(watch);cafe.setOnline(null,null);schedule(delay)
    }
   }finally{if(session===epoch)busy=false}
  }
@@ -2738,7 +2779,7 @@ function setupPresence(cafe){
  window.addEventListener('pagehide',()=>{away=true;update()})
  window.addEventListener('pageshow',()=>{away=false;update()})
  window.addEventListener('offline',()=>{offline=true;update()})
- window.addEventListener('online',()=>{offline=false;update()})
+ window.addEventListener('online',()=>{offline=false;retryAt=0;update()})
  if(typeof MutationObserver!=='undefined'&&room){
   const observer=new MutationObserver(()=>{if(document.hidden)update()})
   observer.observe(room,{attributes:true,attributeFilter:['data-playing','data-ambient']})
@@ -3969,7 +4010,7 @@ function setupFocus(clock){
    }
    if(model.label!==event?.label)$('eventLabel').textContent=model.label
    if(model.note!==event?.note)$('eventNote').textContent=model.note
-   if(changed)$('eventInfo').href='https://x.com/thsottiaux/status/'+encodeURIComponent(model.id)
+   if(changed||event?.id!==model.id)$('eventInfo').href='https://x.com/thsottiaux/status/'+encodeURIComponent(model.id)
   }
   event=model
   if(changed){preferEvent=!!model;select()}
@@ -6639,6 +6680,15 @@ function setupTeaLinks({station,expand,pauseLocal}){
 if(typeof ttInbound!=='undefined'&&ttInbound)ttShowShared(ttInbound)
 
 // Reset watch UI
+// Verified bulletin for Pages during the Dec 30 D1 outage. Never simulate votes.
+function teaDec31Notice(now){
+ const at='2026-12-31T04:13:28.992Z',start=Date.parse('2026-12-31T08:00Z'),end=start+86400000
+ if(now<Date.parse(at)||now>=end)return null
+ const source={id:'2138488687654748540',at,text:'I had already scheduled another one. See you tomorrow.'}
+ return {readOnly:true,signal:{kind:'event',round:'event-2138427656140116438-2026-12-30',
+  source,notBefore:start,closesAt:end,reason:'Tibo scheduled another reset without giving an hour.'},
+  windows:{tomorrow:[start,end]},allowed:[],history:[],counts:{},total:null,forecast:{chatCounts:{}}}
+}
 // Each prompt uses the four stable positions in a ballot. A timing
 // announcement gets a separate round and its votes never adjust the clock.
 function teaWatchPrompt(s,windows,now){
@@ -6669,6 +6719,10 @@ function teaWatchTop(data,now){
   target=s.approximateAt
   label='Tibo’s estimate'
   note='Around '+when(target)
+ }else if(s.source.id==='2138488687654748540'&&!data.timePoll?.total){
+  target=s.notBefore>now?s.notBefore:0
+  label=target?'Dec 31 starts in':'Dec 31 · Reset watch'
+  note='Reset scheduled · Hour unknown'
  }else if(slots?.show){
   target=slots.target
   if(target){
@@ -6772,7 +6826,8 @@ function teaWatchCards(view,v){
   btn.addEventListener('click',()=>request(key))
   box.append(btn);rows.set(key,{btn,key})
  }
- let data,offset=0,busy=false,poll,tick,lastRead=0,weeklyOpen=false
+ let data,offset=0,busy=false,poll,tick,lastRead=0,weeklyOpen=false,failures=0,retryAt=0
+ let lastVerified=0
  const current=()=>weeklyOpen&&data?.weekly||data
  const now=()=>Date.now()+offset
  const visible=()=>!document.hidden&&document.body.classList.contains('in-cafe')&&!document.body.classList.contains('focus')
@@ -6824,15 +6879,18 @@ function teaWatchCards(view,v){
   const view=current()
   const {signal:s,total,forecast,history}=view
   const v=teaWatchView(view,now()),cards=teaWatchCards(view,v)
+  const readOnly=!!view.readOnly,scheduled=s.source?.id==='2138488687654748540'
+  info.hidden=box.hidden=readOnly
+  if(readOnly)expand(false)
   drawTimes(view,v.slots)
   swap.hidden=!data.weekly
   swap.disabled=busy
   swap.textContent=weeklyOpen?'← Tibo’s poll':'Weekly poll →'
-  get('#ttWatchTitle').textContent=v.heading
+  get('#ttWatchTitle').textContent=scheduled?'Dec 31 reset':v.heading
   const source=s.source,link=get('.ttWatchSource')
   link.hidden=!source
   if(source){
-   get('q').textContent=source.text
+   get('q').textContent=scheduled?'I had already scheduled another one. See you tomorrow.':source.text
    link.href='https://x.com/thsottiaux/status/'+encodeURIComponent(source.id)
    link.title='@thsottiaux · '+stamp(source.at)+'\n'+source.text
    get('time').dateTime=source.at
@@ -6861,8 +6919,8 @@ function teaWatchCards(view,v){
    btn.querySelector('strong').textContent=total?pct+'%':''
    btn.title=label+' · '+votes(count)
   }
-  get('.ttWatchMeta').textContent=votes(total)+(v.closed?' · Closed':'')
-  get('.ttWatchEstimate').textContent=v.detail
+  get('.ttWatchMeta').textContent=readOnly?'Voting paused':votes(total)+(v.closed?' · Closed':'')
+  get('.ttWatchEstimate').textContent=scheduled?'Tibo scheduled another reset. No exact time yet.':v.detail
   get('.ttWatchChat').textContent=v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in 30 min':''
   get('#ttWatchDetails p').textContent=(source?'@thsottiaux · '+stamp(source.at)+'\n“'+source.text+'”\n\n':'')+
    s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
@@ -6876,7 +6934,8 @@ function teaWatchCards(view,v){
   if(!visible())return
   const delay=data?.signal.kind==='event'?30000:60000
   const deadline=Math.min(data?.signal.closesAt||Infinity,current()?.signal.closesAt||Infinity)-now()
-  poll=setTimeout(()=>request(),deadline>0?Math.min(deadline+100,delay):delay)
+  const wait=retryAt-Date.now()
+  poll=setTimeout(()=>request(),wait>0?wait:deadline>0?Math.min(deadline+100,delay):delay)
   if(data?.signal.kind==='event'&&data.signal.closesAt>now())tick=setInterval(()=>{
    if(!updateHero()){clearInterval(tick);return}
    const slots=teaTomorrowSlots(current(),now())
@@ -6889,7 +6948,7 @@ function teaWatchCards(view,v){
   const ballot=current()
   const timing=choice==='noon'||choice==='four'
   if(choice){
-   if(!ballot||data.signal.closesAt<=now())return
+   if(!ballot||ballot.readOnly||data.signal.closesAt<=now())return
    if(timing){
     if(teaTomorrowSlots(ballot,now())?.closed!==false)return
     timeSeen?.()
@@ -6916,20 +6975,31 @@ function teaWatchCards(view,v){
    const next=await res.json()
    if(!res.ok||!next.ok||!Number.isFinite(next.now))throw Error()
    if(next.signal===null||next.signal?.kind==='weekly'){
+    lastVerified=next.now
+    failures=retryAt=0
     data=null;weeklyOpen=false;expand(false);status.textContent=''
     return
    }
    if(!next.signal?.source||!next.allowed||!next.windows)throw Error()
+   lastVerified=next.now
    teaWatchView(next,next.now)
    if(next.weekly)teaWatchView(next.weekly,next.now)
    if(!next.weekly)weeklyOpen=false
    if(next.signal.round!==data?.signal.round){weeklyOpen=false;expand(false)}
    data=next;offset=data.now-Date.now()
+   failures=retryAt=0
    if(choice)save('choice.'+(timing?'time':ballot.signal.kind),round+'/'+choice)
    if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
    if(data.signal.source&&read('event')!==String(data.signal.source.id))info.setAttribute('data-new','')
   }catch{
-   status.textContent=choice?'Vote not saved. Please try again.':data?'Showing the last update.':'The poll is unavailable.'
+   // Only reads retry automatically. A vote always needs an explicit tap.
+   failures=Math.min(3,failures+1)
+   retryAt=Date.now()+60000*2**(failures-1)
+   const bulletin=teaDec31Notice(now())
+   if(bulletin&&lastVerified<Date.parse(bulletin.signal.source.at)&&!data?.signal?.confirmedAt){
+    data=bulletin;weeklyOpen=false
+   }
+   status.textContent=choice?'Vote not saved. Please try again.':data?.readOnly?'':data?'Showing the last update.':'The poll is unavailable.'
    retry.hidden=!!choice
   }finally{clearTimeout(timeout);busy=false;render();schedule()}
  }
@@ -6937,7 +7007,7 @@ function teaWatchCards(view,v){
  window.addEventListener('storage',e=>{if(e.key===prefix+'event')info.removeAttribute('data-new');if(e.key?.startsWith(prefix+'choice.'))render()})
  function resume(){
   if(visible())render()
-  if(visible()&&(!lastRead||Date.now()-lastRead>=30000))request()
+  if(visible()&&Date.now()>=retryAt&&(!lastRead||Date.now()-lastRead>=30000))request()
   else schedule()
  }
  document.addEventListener('visibilitychange',resume)

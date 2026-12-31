@@ -475,12 +475,13 @@ test('A visible timer syncs seconds after start, then twice per minute with no p
    const me=await mine()
    assert.equal(me.ms,5000)
    assert.equal(me.rank,1)
-   assert.ok(a.read().timerUpdate>initial)
+   assert.equal(a.read().timerUpdate,initial,'an ordinary renewal does not trigger a second board read')
   }
  }
  assert.deepEqual(a.calls.filter(r=>r.event==='tick').map(r=>r.left),[0,115000,85000,55000])
  assert.equal((await mine()).ms,65000)
  const latest=a.read().timerUpdate
+ assert.equal(latest,initial)
  a.next(1000);a.stop();await settle()
  assert.equal((await mine()).ms,66000)
  assert.ok(a.read().timerUpdate>latest)
@@ -488,6 +489,17 @@ test('A visible timer syncs seconds after start, then twice per minute with no p
  for(let i=0;i<20;i++){a.next(1000);a.log.step('work',null)}
  await settle()
  assert.equal(a.calls.length,count)
+})
+test('A missed timer start and an expired lease each refresh rankings on the next verified pulse',async()=>{
+ const a=client({handler:d=>({ok:d.event!=='start'})})
+ await settle()
+ a.run(5*M);await settle()
+ assert.equal(a.read().timerUpdate,0)
+ a.next(5000);a.log.step('work',noon+5*M);await settle()
+ const update=a.read().timerUpdate
+ assert.ok(update>0)
+ a.hide(true);a.next(140000);a.hide(false);await settle()
+ assert.ok(a.read().timerUpdate>update)
 })
 test('Switching tabs catches up a running or just-finished session without requiring reload',async t=>{
  const db=database(t),a=client({handler:data=>scores(db,'g',true,data,a.time)})

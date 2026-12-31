@@ -114,7 +114,7 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  body.classList={contains:c=>c==='in-cafe'||(focus&&c==='focus')}
  const document={body,getElementById:id=>id==='ttWatchPoll'?panel:null,
   createElement:el,addEventListener:(k,f)=>events.set(k,f)}
- let t=now,conflict=false,idle=false
+ let t=now,conflict=false,idle=false,outage=false
  const clocks=[]
  class Clock extends Date{static now(){return t}}
  const context={document,window:document,URL,Date:Clock,AbortController,crypto,focusRoom:{presentEvent:model=>clocks.push(model)},
@@ -125,6 +125,7 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
    assert.equal(url.pathname,'/watch')
    const data=event(),post=opts.body&&JSON.parse(opts.body)
    requests.push(post)
+   if(outage)return {status:503,ok:false,json:async()=>({ok:false})}
    if(idle)return {ok:true,status:200,json:async()=>({ok:true,now:t,signal:null})}
    if(post&&conflict)return {ok:false,status:409}
    if(post?.round===data.timePoll.round){
@@ -202,7 +203,23 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  assert.equal(find('#ttFour').attrs['aria-pressed'],'false')
  assert.equal(find('#ttNoon').attrs['aria-pressed'],'true')
  assert.match(clocks.at(-1).label,/12 PM PT/)
+ outage=true
  await find('#ttFour').onclick()
+ assert.match(find('.ttWatchStatus').textContent,/not saved/)
+ assert.equal(find('#ttNoon').attrs['aria-pressed'],'true')
+ const failed=requests.length
+ t+=35000
+ events.get('visibilitychange')()
+ await flush()
+ assert.equal(requests.length,failed)
+ t+=25000
+ await timers.filter(x=>x.ms===25000).at(-1).fn()
+ assert.equal(requests.length,failed+1)
+ assert.equal(requests.at(-1),undefined,'failed votes are never replayed')
+ assert.equal(timers.filter(x=>x.ms!==1000).at(-1).ms,120000)
+ outage=false
+ await find('#ttFour').onclick()
+ assert.equal(timers.filter(x=>x.ms!==1000).at(-1).ms,30000)
  const tick=timers.filter(x=>x.ms===1000).at(-1).fn
  const before=requests.length
  t+=event().timePoll.closesAt-now-1000
@@ -244,4 +261,18 @@ test('A phase change with inline polls keeps the classroom mounted unless the us
  location.hash='#tea'
  listeners.hashchange()
  assert.deepEqual(calls,[true,false,true])
+})
+
+test('Static outage bulletin is time limited, labels midnight as day start and never invents a vote',()=>{
+ const time=Date.parse('2026-12-31T04:13:28.992Z')
+ assert.equal(api.teaDec31Notice(time-1),null)
+ const data=api.teaDec31Notice(time)
+ assert.equal(data.signal.source.id,'2138488687654748540')
+ assert.equal(data.total,null)
+ const view=api.teaWatchView(data,time)
+ assert.equal(view.options.some(o=>o.show),false)
+ assert.equal(api.teaWatchCards(data,view).length,0)
+ assert.equal(api.teaWatchTop(data,time).label,'Dec 31 starts in')
+ assert.equal(api.teaWatchTop(data,midnight).digits,'ANYTIME')
+ assert.equal(api.teaDec31Notice(midnight+day),null)
 })

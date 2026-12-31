@@ -506,8 +506,50 @@ test('Time in the room leads, focus clocks stop at deadlines, and stale leases f
  assert.deepEqual(readings(m.d('ttRows').children[1]),['1:00:00','1:00'])
  assert.equal(m.calls.length,2)
  m.next(20000);m.tick(5000);await frame()
+ assert.equal(m.calls.length,2)
+ m.next(35000);m.tick(5000);await frame()
  assert.equal(m.calls.length,3)
  assert.ok(m.calls.every(c=>c.op==='board'&&c.metric==='room'))
+})
+test('Today and All time tick once per second, syncing once a minute even on duplicate notifications',async()=>{
+ for(const period of ['today','all']){
+  let elapsed=0
+  const m=make({desktop:true,query:()=>({ok:true,rows:[{name:'Reader',rank:1,ms:elapsed,spent:elapsed+1000,roomLeft:130000,focusLeft:130000}]})})
+  m.roomMode();await frame()
+  if(period==='all'){m.click('ttSideAll');await frame()}
+  const start=m.calls.length
+  for(let s=1;s<=105;s++){
+   elapsed+=1000;m.next(1000);m.tick(1000)
+   if(s%5===0){m.tick(5000);m.events.ttchange();await frame()}
+   const clock=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0')
+   assert.deepEqual(m.d('ttPeople').children[0].children.slice(2).map(x=>x.textContent),[clock(s+1),clock(s)])
+   assert.equal(m.calls.length,start+Number(s>=55))
+  }
+ }
+})
+test('Board retries slow down on outage, preserve live clocks within leases, and recover immediately on manual retry',async()=>{
+ let unavailable=false
+ const m=make({desktop:true,query:()=>unavailable?{ok:false,error:'unavailable'}:{ok:true,rows:[{name:'Reader',spent:0,ms:0,roomLeft:130000,focusLeft:130000}]}})
+ m.roomMode();await frame()
+ unavailable=true
+ const advance=async ms=>{m.next(ms);m.tick(1000);m.tick(5000);await frame()}
+ await advance(60000)
+ assert.equal(m.calls.length,2)
+ await advance(55000)
+ assert.equal(m.calls.length,2)
+ assert.equal(m.d('ttPeople').children[0].children[3].textContent,'1:55')
+ await advance(5000)
+ assert.equal(m.calls.length,3)
+ await advance(60000)
+ assert.equal(m.calls.length,3)
+ assert.equal(m.d('ttPeople').children[0].children[3].textContent,'2:10')
+ assert.equal(m.d('ttSideRetry').hidden,false)
+ unavailable=false
+ await m.click('ttSideRetry')
+ assert.equal(m.d('ttSideRetry').hidden,true)
+ assert.equal(m.calls.length,4)
+ await advance(60000)
+ assert.equal(m.calls.length,5)
 })
 test('Daily winners and historical ranks use room totals and do not keep ticking',async()=>{
  const m=make({query:p=>({ok:true,rows:[{date:'2026-12-29',name:'Reader',spent:5432000,ms:33000,rank:1}]})})
@@ -520,4 +562,57 @@ test('Daily winners and historical ranks use room totals and do not keep ticking
  assert.equal(m.calls.length,1)
  assert.equal(m.calls[0].metric,'room')
  assert.equal(cells[2].textContent,'1:30:32')
+})
+test('Presence shares the 503 retry window between tabs and returns to 40s after a successful reply',async t=>{
+ t.mock.timers.enable({apis:['Date','setTimeout'],now:1800000000000})
+ let requests=0
+ const store=new Map(),counts=[]
+ const create=()=>vm.runInNewContext(snippet('function setupPresence(','// Tea Time\'s live station')+'\nsetupPresence(cafe)',{
+  Date,setTimeout,clearTimeout,URL,crypto,AbortController,AbortSignal,
+  cloudFeed:'https://example.com/feed.json',document:new EventTarget(),window:new EventTarget(),navigator:{},
+  $:()=>null,localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},
+  fetch:async()=>++requests<=2?new Response(null,{status:503}):Response.json({online:42,readers:10}),
+  cafe:{setOnline:n=>counts.push(n)}
+ })
+ const a=create(),b=create()
+ a.setActive(true);await frame()
+ b.setActive(true);await frame()
+ assert.equal(requests,1)
+ const tick=async ms=>{t.mock.timers.tick(ms);await frame()}
+ await tick(12000);await a.update()
+ assert.equal(requests,1)
+ await tick(28000)
+ assert.equal(requests,2)
+ await tick(40000);await b.update()
+ assert.equal(requests,2)
+ await tick(40000)
+ assert.equal(requests,3)
+ assert.equal(counts.at(-1),42)
+ await tick(40000)
+ assert.equal(requests,4)
+})
+test('Feed retries back off per Worker without disabling Pages or alternate feed sources',async()=>{
+ let now=1800000000000,requests=0,saved=0,fallbacks=0,down=true
+ const cloudFeed='https://example.com/feed.json'
+ const snapshot=()=>({worker:{checkedAt:new Date(now).toISOString()},sources:[{name:'public',ok:true}]})
+ const ctx={
+  Date:class extends Date{static now(){return now}},cloudFeed,AbortSignal,console:{warn(){}},
+  location:new URL('https://sidiment.github.io/Tibo-Clock/'),data:{posts:[{}]},latestScan(){},absorb(){},
+  regular:null,ballotUI:null,alerts:{check(){}},pred:{},busy:false,freshness(){},
+  requestFeed:async path=>{
+   if(path===cloudFeed){requests++;if(down)throw Error(503)}
+   else saved++
+   return snapshot()
+  },
+  quick:async()=>{fallbacks++;return snapshot()}
+ }
+ vm.runInNewContext(snippet('let feedFailures=', 'setInterval(tick,1000)'),ctx)
+ await ctx.refresh()
+ now+=120000;await ctx.refresh()
+ now+=120000;await ctx.refresh()
+ assert.deepEqual([requests,saved,fallbacks],[2,3,3])
+ down=false
+ now+=120000;await ctx.refresh()
+ now+=120000;await ctx.refresh()
+ assert.deepEqual([requests,saved,fallbacks],[4,3,3])
 })
