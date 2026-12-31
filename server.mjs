@@ -12,8 +12,8 @@ const port = Number(process.env.PORT || 8787)
 const cache = join(homedir(), '.cache', 'tibo-clock', 'feed.json')
 const asset = name => readFile(new URL(name, import.meta.url))
 const files = new Set(['index.html','style.css','app.mjs','forecast.mjs',
-  'engine.mjs','quick.mjs','ingest.mjs','tibo.jpg','tibo.webp'])
-const mime = {html:'text/html',css:'text/css',mjs:'text/javascript',jpg:'image/jpeg',webp:'image/webp'}
+  'engine.mjs','quick.mjs','ingest.mjs','tibo.jpg','tibo.webp','tibo-67.webp','bay-67.webp','digits-67.gif'])
+const mime = {html:'text/html',css:'text/css',mjs:'text/javascript',jpg:'image/jpeg',webp:'image/webp',gif:'image/gif'}
 const now = () => new Date().toISOString()
 const key = p => JSON.stringify([p.text,p.parent?.text,p.root?.text])
 function merge(old, fresh) {

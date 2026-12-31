@@ -4003,6 +4003,7 @@ function setupFocus(clock){
  function presentEvent(model){
   if(eventChoice?.id!=='eventChoice')return
   const changed=model?.round!==event?.round
+  if(model?.sixtySeven!==event?.sixtySeven)board.toggleAttribute('data-sixty-seven',!!model?.sixtySeven)
   if(model){
    if(model.digits!==event?.digits){
     $('eventDigits').innerHTML=pixels(model.digits)
@@ -6749,7 +6750,7 @@ function teaWatchTop(data,now){
   target=s.approximateAt
   label='Tibo’s estimate'
   note='Around '+when(target)
- }else if(s.source.id==='2138488687654748540'&&!data.timePoll?.total){
+ }else if(s.source.id==='2138488687654748540'&&!slots?.evening&&!data.timePoll?.total){
   target=s.notBefore>now?s.notBefore:0
   label=target?'Dec 31 starts in':'Dec 31 · Reset watch'
   note='Reset scheduled · Hour unknown'
@@ -6758,6 +6759,9 @@ function teaWatchTop(data,now){
   if(target){
    label=slots.day+' · '+slots.time
    note=(slots.leader?slots.share+'% picked '+slots.time:slots.fallback)+' · Unconfirmed'
+  }else if(slots.evening){
+   label='Dec 31 · Reset watch'
+   note=slots.fallback+' · Unconfirmed'
   }
  }else if(f?.estimateAt>now&&(f.basis==='votes'||f.basis==='chat')){
   target=f.estimateAt
@@ -6769,7 +6773,7 @@ function teaWatchTop(data,now){
  }
  const left=Math.max(0,Math.ceil((target-now)/1000))
  const digits=left?[Math.floor(left/3600),Math.floor(left/60%60),left%60].map(n=>String(n).padStart(2,'0')).join(':'):'ANYTIME'
- return {round:s.round,id:s.source.id,digits,label,note}
+ return {round:s.round,id:s.source.id,digits,label,note,sixtySeven:!!slots?.evening}
 }
 // The server only offers this second ballot for a specific post.
 // Date votes never become time votes, even when the calendar rolls over.
@@ -6778,6 +6782,28 @@ function teaTomorrowSlots(data,now){
  if(!p||s.kind!=='event'||s.confirmedAt||s.approximateAt||s.closesAt<=now)return null
  const [start,end]=data.windows.tomorrow
  const {noonAt,fourAt,counts,total,closesAt}=p
+ // The evening round is separate from the noon/4 PM vote. Only a unique,
+ // unexpired winning hour can set the clock. Never invent a time for Other.
+ if(p.round==='time67-2138509638547222619-2026-12-30'){
+  const {sixAt,sevenAt}=p
+  if(!['event-2138509638547222619-2026-12-30','event-2138427656140116438-2026-12-30'].includes(s.round)||
+   start!==Date.parse('2026-12-31T08:00Z')||sixAt!==start+18*3600000||sevenAt!==start+19*3600000||
+   closesAt!==sixAt||sevenAt>=Math.min(end,s.closesAt)||
+   ![counts?.six,counts?.seven,counts?.other,total].every(n=>Number.isSafeInteger(n)&&n>=0)||
+   total!==counts.six+counts.seven+counts.other)return null
+  const highest=Math.max(counts.six,counts.seven,counts.other)
+  const tied=['six','seven','other'].filter(key=>counts[key]===highest)
+  const winner=tied.length===1?tied[0]:null
+  const winningAt=winner==='six'?sixAt:winner==='seven'?sevenAt:0
+  const target=winningAt>now?winningAt:0
+  const time=winner==='six'?'6 PM PT':winner==='seven'?'7 PM PT':'Other time'
+  const fallback=winner==='other'?'Other time leads':winner?time+' has passed':total?'Time vote tied':
+   now>=closesAt?'No winning time':'Vote for a time below'
+  return {evening:true,day:now<start?'Tomorrow?':'Today?',show:true,target,time,winner,
+   leader:target?winner:null,share:total?Math.round(100*highest/total):0,fallback,closed:now>=closesAt,
+   choices:[['six','6 PM PT'],['seven','7 PM PT'],['other','Other time']],
+   options:now>=closesAt?'Time vote closed':'6 PM, 7 PM or another time'}
+ }
  if(!(start<noonAt&&noonAt<fourAt&&fourAt<end&&closesAt===noonAt)||
   ![counts?.noon,counts?.four,total].every(n=>Number.isSafeInteger(n)&&n>=0)||total!==counts.noon+counts.four)return null
  const winner=counts.noon===counts.four?null:counts.noon>counts.four?'noon':'four'
@@ -6786,6 +6812,7 @@ function teaTomorrowSlots(data,now){
  const fallback=now>=noonAt?'Next guess':total?'Tie · Earlier guess':'First guess'
  const time=target===noonAt?'12 PM PT':target?'4 PM PT':''
  return {day:now<start?'Tomorrow?':'Today?',show:total>0||!data.forecast.estimateAt||data.forecast.estimateAt===start,
+  choices:[['noon','12 PM PT'],['four','4 PM PT']],
   target,time,winner,leader,fallback,share:leader?Math.round(counts[leader]/total*100):0,
   closed:now>=closesAt,options:now<noonAt?'12 PM or 4 PM PT':now<fourAt?'4 PM PT':'Both guesses have passed'}
 }
@@ -6842,9 +6869,8 @@ function teaWatchCards(view,v){
  const info=get('#ttWatchInfo'),details=get('#ttWatchDetails'),swap=get('.ttWatchSwitch')
  const seen=typeof teaNewFeature==='function'?teaNewFeature('reset-watch-v1',info):null
  const timeBox=get('#ttTimePoll'),timeTitle=get('.ttTimeTitle')
- const timeButtons={noon:get('#ttNoon'),four:get('#ttFour')}
- for(const key of Object.keys(timeButtons))timeButtons[key].onclick=()=>request(key)
- let timeSeen,timePhase
+ const timeButtons=[get('#ttSix'),get('#ttSeven'),get('#ttOther')]
+ let timeSeen,timePhase,timeFeature
  const pt=new Intl.DateTimeFormat('en-US',{timeZone:'America/Los_Angeles',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
  const stamp=at=>pt.format(new Date(at))+' PT'
  const votes=n=>n.toLocaleString('en-US')+(n===1?' vote':' votes')
@@ -6884,25 +6910,34 @@ function teaWatchCards(view,v){
  function drawTimes(view,slots){
   timeBox.hidden=!slots
   if(!slots)return
-  const p=view.timePoll,selected=read('choice.time')
-  // Noon closes voting even when the winning countdown stays at 4 PM.
+  const p=view.timePoll,selected=read(slots.evening?'choice.time67':'choice.time')
+  timeBox.setAttribute('data-size',String(slots.choices.length))
   timePhase=slots.day+slots.options
   timeTitle.textContent=slots.closed?'Time vote closed':slots.day==='Tomorrow?'?'What time tomorrow?':'What time today?'
-  if(!timeSeen&&typeof teaNewFeature==='function')timeSeen=teaNewFeature('time-poll-v1',timeTitle)
+  const feature=slots.evening?'time-poll-67-v1':'time-poll-v1'
+  if(timeFeature!==feature&&typeof teaNewFeature==='function'){
+   timeFeature=feature
+   timeSeen=teaNewFeature(feature,timeTitle)
+  }
   if(slots.closed||selected?.startsWith(p.round+'/'))timeSeen?.()
-  for(const [key,b] of Object.entries(timeButtons)){
+  for(const [index,b] of timeButtons.entries()){
+   b.hidden=index>=slots.choices.length
+   if(b.hidden){b.onclick=null;continue}
+   const [key,hour]=slots.choices[index]
+   b.querySelector('span').textContent=hour
+   b.onclick=()=>request(key)
    const n=p.counts[key],pct=p.total?Math.round(100*n/p.total):0
    const selectedHere=n>0&&selected===p.round+'/'+key
    b.disabled=busy||slots.closed
    b.setAttribute('aria-pressed',String(selectedHere))
    if(key===slots.winner)b.setAttribute('data-leading','')
    else b.removeAttribute('data-leading')
-   const hour=key==='noon'?'12 PM PT':'4 PM PT'
-   b.querySelector('small').textContent=p.total?n+' · '+pct+'%':'0'
+   b.style.setProperty('--share',pct+'%')
+   b.querySelector('small').textContent=p.total?n+' · '+pct+'%':slots.evening?'0 votes':'0'
    b.setAttribute('aria-label',hour+' · '+votes(n)+(p.total?' · '+pct+'%':''))
    b.title=hour+' · '+votes(n)+(selectedHere?' · Your pick':'')
   }
-  get('.ttTimeStatus').textContent=p.total&&!slots.winner?'Tied':votes(p.total)
+  get('.ttTimeStatus').textContent=p.total&&!slots.winner?'Tied':slots.evening?'':votes(p.total)
  }
  function render(){
   if(!updateHero())return
@@ -6910,13 +6945,17 @@ function teaWatchCards(view,v){
   const {signal:s,total,forecast,history}=view
   const v=teaWatchView(view,now()),cards=teaWatchCards(view,v)
   const readOnly=!!view.readOnly,scheduled=s.source?.id==='2138488687654748540'
-  info.hidden=box.hidden=readOnly
+  const dec31=scheduled||s.source?.id==='2138509638547222619'
+  const evening=!!v.slots?.evening
+  const displayedTotal=evening?view.timePoll.total:total
+  info.hidden=readOnly
+  box.hidden=readOnly||evening
   if(readOnly)expand(false)
   drawTimes(view,v.slots)
   swap.hidden=!data.weekly
   swap.disabled=busy
   swap.textContent=weeklyOpen?'← Tibo’s poll':'Weekly poll →'
-  get('#ttWatchTitle').textContent=scheduled?'Dec 31 reset':v.heading
+  get('#ttWatchTitle').textContent=dec31?'Dec 31 reset':v.heading
   const source=s.source,link=get('.ttWatchSource')
   link.hidden=!source
   if(source){
@@ -6933,12 +6972,12 @@ function teaWatchCards(view,v){
   }
   const selected=read('choice.'+s.kind)
   const saved=cards.some(o=>o.count>0&&selected===s.round+'/'+o.key)
-  panel.classList.toggle('results',total>0)
+  panel.classList.toggle('results',displayedTotal>0)
   box.setAttribute('data-size',String(cards.length))
   for(const row of rows.values())if(!cards.some(o=>o.key===row.key))row.btn.hidden=true
   for(const {key,label,icon,line,enabled,count} of cards){
    const {btn}=rows.get(key),pct=total?Math.round(count/total*100):0
-   btn.hidden=false;btn.disabled=!enabled||busy
+   btn.hidden=evening;btn.disabled=evening||!enabled||busy
    btn.setAttribute('data-art',icon)
    btn.setAttribute('aria-pressed',String(count>0&&selected===s.round+'/'+key))
    btn.setAttribute('aria-label',label+(total?' · '+votes(count)+' · '+pct+'%':''))
@@ -6949,14 +6988,21 @@ function teaWatchCards(view,v){
    btn.querySelector('strong').textContent=total?pct+'%':''
    btn.title=label+' · '+votes(count)
   }
-  get('.ttWatchMeta').textContent=readOnly?'Voting paused':votes(total)+(v.closed?' · Closed':'')
-  get('.ttWatchEstimate').textContent=scheduled?'Tibo scheduled another reset. No exact time yet.':v.detail
-  get('.ttWatchChat').textContent=v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in 30 min':''
-  get('#ttWatchDetails p').textContent=(source?'@thsottiaux · '+stamp(source.at)+'\n“'+source.text+'”\n\n':'')+
-   s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
-   'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
-   'One vote per browser. '+(saved?'Tap another choice to change yours. ':'You can change your vote. ')+'Poll ends '+stamp(s.closesAt)+'.'
-  if(v.slots)get('#ttWatchDetails p').textContent+='\n\nThe time vote is separate. Pick noon or 4 PM Pacific on December 31. You can change your pick until noon PT. The leading time sets the countdown. A tie shows the earlier guess. Once noon passes, the next guess is 4 PM. Neither time is confirmed by Tibo.'
+  get('.ttWatchMeta').textContent=readOnly?'Voting paused':votes(displayedTotal)+(v.closed||v.slots?.closed?' · Closed':'')
+  get('.ttWatchEstimate').textContent=evening?'Community guess · '+(v.slots.closed?'Time unconfirmed':'Voting closes at 6 PM PT'):
+   dec31&&!v.confirmed?'Tibo scheduled another reset. No exact time yet.':v.detail
+  get('.ttWatchChat').textContent=!evening&&v.chat?'Public chat · '+v.chat+(v.chat===1?' guess':' guesses')+' in 30 min':''
+  const about=get('#ttWatchDetails p')
+  about.textContent=source?'@thsottiaux · '+stamp(source.at)+'\n“'+source.text+'”\n\n':''
+  if(evening){
+   about.textContent+='Pick 6 PM PT, 7 PM PT or Other time on December 31. One vote per browser. Change your pick until 6 PM PT. A leading hour sets the estimated countdown. A tie, Other time or a past guess shows ANYTIME. Tibo hasn’t confirmed an hour.'+
+    '\n\nEarlier date poll · '+votes(total)+'. Those votes are separate.'
+  }else{
+   about.textContent+=s.reason+' '+(v.confirmed?'Votes do not change the announced time. ':
+    'The leading guess sets the estimated window. With a tie or no votes, two or more people in public chat can tip the estimate. ')+
+    'One vote per browser. '+(saved?'Tap another choice to change yours. ':'You can change your vote. ')+'Poll ends '+stamp(s.closesAt)+'.'
+   if(v.slots)about.textContent+='\n\nThe time vote is separate. Pick noon or 4 PM Pacific on December 31. You can change your pick until noon PT. The leading time sets the countdown. A tie shows the earlier guess. Once noon passes, the next guess is 4 PM. Neither time is confirmed by Tibo.'
+  }
   get('#ttWatchDetails div').textContent=history.slice(0,3).map(h=>(h.kind==='weekly'?'Week of ':'Event · ')+h.round.slice(-10)+' · '+votes(h.total)).join('\n')
  }
  function schedule(){
@@ -6976,13 +7022,17 @@ function teaWatchCards(view,v){
  async function request(choice){
   if(busy||!visible())return
   const ballot=current()
-  const timing=choice==='noon'||choice==='four'
+  const timing=['noon','four','six','seven','other'].includes(choice)
   if(choice){
    if(!ballot||ballot.readOnly||data.signal.closesAt<=now())return
    if(timing){
-    if(teaTomorrowSlots(ballot,now())?.closed!==false)return
+    const slots=teaTomorrowSlots(ballot,now())
+    if(!slots||slots.closed||!slots.choices.some(([key])=>key===choice))return
     timeSeen?.()
-   }else if(!teaWatchView(ballot,now()).options.some(o=>o.key===choice&&o.enabled))return
+   }else{
+    const view=teaWatchView(ballot,now())
+    if(view.slots?.evening||!view.options.some(o=>o.key===choice&&o.enabled))return
+   }
   }
   const round=timing?ballot.timePoll.round:ballot?.signal.round
   clearTimeout(poll)
@@ -7018,7 +7068,7 @@ function teaWatchCards(view,v){
    if(next.signal.round!==data?.signal.round){weeklyOpen=false;expand(false)}
    data=next;offset=data.now-Date.now()
    failures=retryAt=0
-   if(choice)save('choice.'+(timing?'time':ballot.signal.kind),round+'/'+choice)
+   if(choice)save('choice.'+(timing?(round.startsWith('time67-')?'time67':'time'):ballot.signal.kind),round+'/'+choice)
    if(!status.textContent.startsWith('The poll changed')||choice)status.textContent=''
    if(data.signal.source&&read('event')!==String(data.signal.source.id))info.setAttribute('data-new','')
   }catch{

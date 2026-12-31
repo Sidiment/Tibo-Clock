@@ -169,7 +169,9 @@ test('One browser can vote and switch independently in overlapping weekly and ev
 })
 test('At Pacific midnight votes stay with their original calendar date and a distinct post opens a new poll',async t=>{
  const {seed,call,now}=setup(t)
- seed()
+ // Use a normal event: the special Dec 31 event retires its day ballot.
+ const ordinary={...post,id:'2138427656140116437'}
+ seed([ordinary])
  const start=await call()
  const vote={id:crypto.randomUUID(),round:start.signal.round,choice:'tomorrow'}
  const result=await call(vote)
@@ -180,7 +182,7 @@ test('At Pacific midnight votes stay with their original calendar date and a dis
  assert.equal(next.forecast.estimateAt,result.forecast.estimateAt)
  assert.equal(next.forecast.label,'Today?')
  assert.equal((await call({...vote,choice:'later'})).total,1)
- seed([{...post,id:'2138427656140116439',text:'Codex reset soon?',at:new Date(midnight).toISOString()},post],midnight)
+ seed([{...ordinary,id:'2138427656140116439',text:'Codex reset soon?',at:new Date(midnight).toISOString()},ordinary],midnight)
  const updated=await call()
  assert.notEqual(updated.signal.round,vote.round)
  assert.equal(updated.total,0)

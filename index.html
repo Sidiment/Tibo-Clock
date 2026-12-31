@@ -34,7 +34,7 @@
  if(dark)document.querySelector('meta[name="theme-color"]').content='#12121b'
 })()
 </script>
-<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=47-night">
+<link rel="preload" as="image" href="tibo.webp"><link rel="stylesheet" href="style.css?v=48-six-seven">
 <style>
 #normalBrand h1{font:inherit;letter-spacing:inherit}
 #hero .copy h2{font-size:clamp(16px,2cqw,23px);font-weight:670;letter-spacing:-.5px;display:flex}
@@ -346,9 +346,10 @@
   <div class="ttWatchClock" hidden><strong></strong><span></span></div>
   <div class="choices" role="group" aria-label="Your guess, Pacific time"></div>
   <div id="ttTimePoll" role="group" aria-labelledby="ttTimeQuestion" hidden>
-   <span id="ttTimeQuestion" class="ttTimeTitle">What time tomorrow?</span>
-   <button type="button" id="ttNoon" aria-pressed="false">12 PM PT<small></small></button>
-   <button type="button" id="ttFour" aria-pressed="false">4 PM PT<small></small></button>
+   <span id="ttTimeQuestion" class="ttTimeTitle">What time today?</span>
+   <button type="button" id="ttSix" aria-pressed="false"><span>6 PM PT</span><small></small></button>
+   <button type="button" id="ttSeven" aria-pressed="false"><span>7 PM PT</span><small></small></button>
+   <button type="button" id="ttOther" aria-pressed="false" hidden><span>Other time</span><small></small></button>
    <span class="ttTimeStatus" role="status"></span>
   </div>
   <div class="ttWatchFoot"><span class="ttWatchEstimate"></span><span class="ttWatchChat"></span><span class="ttWatchStatus" role="status">Checking the poll…</span><button type="button" class="ttWatchRetry" hidden>Try again</button></div>
@@ -494,5 +495,5 @@
  </form>
 </dialog>
 <dialog id="dialog"><button id="close" aria-label="Close">×</button><div id="detail"></div></dialog><div id="toast" role="status" hidden></div>
-<script type="module" src="app.mjs?v=47-night"></script>
+<script type="module" src="app.mjs?v=48-six-seven"></script>
 </body></html>

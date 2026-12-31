@@ -22,7 +22,7 @@ function watch(p,votes={},chat=[]){
  const counts={today:0,tomorrow:0,later:0,unsure:0,...votes}
  const forecast=engine.teaWatchForecast(signal,counts,chat,now)
  const total=Object.values(counts).reduce((sum,n)=>sum+n,0)
- const times=engine.teaWatchTimePoll({signal,windows})
+ const times=engine.teaWatchTimePoll({signal,windows,now})
  const timePoll=times&&{...times,counts:{noon:0,four:0},total:0}
  return {ok:true,now,signal,windows,forecast,counts,total,history:[],timePoll}
 }
@@ -110,4 +110,43 @@ test('Time vote overrides a vague date guess, never a confirmed time, and ties d
  d.forecast.label='Tibo’s announced time'
  assert.equal(top(d,now).digits,'01:49:00')
  assert.equal(d.counts.tomorrow,7)
+})
+
+test('Only a unique, future evening hour leads the Dec 31 clock and confirmed news supersedes it',()=>{
+ const update={id:'2138509638547222619',at:'2026-12-31T05:36:44.074Z',text:'Tomorrow = Reset'}
+ const signal=engine.teaWatchSignal({posts:[update]},midnight)
+ const windows=engine.teaWatchWindows(signal,midnight)
+ const times=engine.teaWatchTimePoll({signal,windows,now:midnight})
+ const data={signal,windows,forecast:{basis:'votes',estimateAt:midnight+86400000,label:'Later?'}}
+ const choose=(six,seven,other)=>{
+  data.timePoll={...times,counts:{six,seven,other},total:six+seven+other}
+  return top(data,midnight)
+ }
+ for(const tally of [[0,0,0],[1,1,0],[0,1,1],[2,2,2],[1,1,3]]){
+  const model=choose(...tally)
+  assert.equal(model.sixtySeven,true)
+  assert.equal(model.digits,'ANYTIME')
+  assert.match(model.note,/Unconfirmed/)
+ }
+ assert.match(choose(1,1,3).note,/Other time/)
+ assert.match(choose(1,1,0).note,/tied/)
+ assert.equal(choose(2,1,0).digits,'18:00:00')
+ assert.equal(top(data,times.sixAt-1).digits,'00:00:01')
+ assert.equal(top(data,times.sixAt).digits,'ANYTIME')
+ assert.doesNotMatch(top(data,times.sixAt).label,/7 PM/)
+ assert.equal(choose(1,3,1).digits,'19:00:00')
+ assert.match(top(data,times.sixAt).note,/60% picked 7 PM PT · Unconfirmed/)
+ assert.equal(top(data,times.sevenAt).digits,'ANYTIME')
+ assert.equal(top(data,signal.closesAt),null)
+ data.timePoll.total=6
+ assert.equal(top(data,midnight).sixtySeven,false)
+ choose(1,3,1)
+ data.signal={...signal,round:'event-different'}
+ assert.equal(top(data,midnight).sixtySeven,false)
+ data.signal={...signal,approximateAt:midnight+3600000}
+ assert.equal(top(data,midnight).digits,'01:00:00')
+ assert.equal(top(data,midnight).sixtySeven,false)
+ data.signal={...signal,confirmedAt:midnight+7200000}
+ assert.equal(top(data,midnight).digits,'02:00:00')
+ assert.equal(top(data,midnight).sixtySeven,false)
 })

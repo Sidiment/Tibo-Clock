@@ -2883,14 +2883,29 @@ function teaWatchForecast(signal,counts,chatRows,now=Date.now()){
 // D1 keeps a single choice per round-specific digest and durable aggregate rows.
 const teaWatchKeys=['today','tomorrow','later','unsure']
 const ballotSamples=new WeakMap()
-// This one-off follow-up uses its own round and voter digest. Never infer a
-// noon or 4 PM prompt for a different Tibo post or an actual announcement.
+// Each set of guesses gets its own round and voter digest. The Dec 30
+// "Tomorrow = Reset" post names a day, never an hour.
 const teaWatchTimeKeys=['noon','four']
-function teaWatchTimePoll({signal,windows}){
- if(signal.round!=='event-2138427656140116438-2026-12-30'||signal.confirmedAt||signal.approximateAt)return null
+const teaEveningKeys=['six','seven','other']
+const teaEveningPost='2138509638547222619-2026-12-30'
+const teaEveningRound='time67-'+teaEveningPost
+const teaEveningPosted=Date.parse('2026-12-31T05:36:44.074Z')
+function teaWatchTimePoll({signal,windows,now}){
+ if(signal.confirmedAt||signal.approximateAt)return null
+ const earlier=signal.round==='event-2138427656140116438-2026-12-30'
+ if(!earlier&&signal.round!=='event-'+teaEveningPost)return null
  const day=pacificDate.format(windows.tomorrow[0])
+ if(day!=='2026-12-31')return null
+ // A stale feed can still point at the prior Dec 31 clue. Never reopen
+ // its superseded time ballot or count a noon vote as a 6 PM vote.
+ if(now>=teaEveningPosted){
+  const sixAt=signals.instant(day,18*60),sevenAt=signals.instant(day,19*60)
+  if(signal.closesAt<=sevenAt)return null
+  return {round:teaEveningRound,sixAt,sevenAt,closesAt:sixAt}
+ }
+ if(!earlier)return null
  const noonAt=signals.instant(day,12*60),fourAt=signals.instant(day,16*60)
- if(day!=='2026-12-31'||signal.closesAt<=fourAt)return null
+ if(signal.closesAt<=fourAt)return null
  return {round:'time-2138427656140116438-2026-12-30',noonAt,fourAt,closesAt:noonAt}
 }
 async function teaWatchSweep(db,now=Date.now()){
@@ -2912,7 +2927,7 @@ async function teaWatchBody(request){
   }
   const item=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:false}).decode(buf.subarray(0,n)))
   return item&&Object.keys(item).length===3&&typeof item.round==='string'&&item.round.length<=100&&
-   (teaWatchKeys.includes(item.choice)||teaWatchTimeKeys.includes(item.choice))&&typeof item.id==='string'&&
+   (teaWatchKeys.includes(item.choice)||teaWatchTimeKeys.includes(item.choice)||teaEveningKeys.includes(item.choice))&&typeof item.id==='string'&&
    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(item.id)?item:null
  }catch{return null}finally{reader.releaseLock()}
 }
@@ -2987,19 +3002,24 @@ async function teaWatchApi(request,env){
   if(signal.kind!=='event')return post?fail(409,'round-changed'):reply(200,{ok:true,now,signal:null})
   const primary=poll(signal),weekly=poll(teaWatchSignal({},now))
   const timePoll=teaWatchTimePoll(primary)
+  const evening=timePoll?.round===teaEveningRound
+  // Retire the date question for this edition, including in open older tabs.
+  // Keep its real totals and the independently actionable weekly ballot.
+  if(evening)primary.allowed=[]
+  const timeKeys=evening?teaEveningKeys:teaWatchTimeKeys
   const rounds=[primary.signal.round,weekly.signal.round]
   if(timePoll)rounds.push(timePoll.round)
   const query=(sql,...args)=>db.prepare(sql).bind(...args)
   const statements=[]
   if(item){
    const timing=timePoll&&item.round===timePoll.round
-   const target=timing?{signal:{...timePoll,kind:'time'},allowed:teaWatchTimeKeys}:
+   const target=timing?{signal:{...timePoll,kind:'time'},allowed:timeKeys}:
     item.round===weekly.signal.round?weekly:primary
    const {round,kind,closesAt}=target.signal
    if(item.round!==round||now>=closesAt||!target.allowed.includes(item.choice))return fail(409,'round-changed')
-   // Reuse the first two fixed D1 slots only within the separate time round.
+   // Reuse the fixed D1 slots only within the separate time round.
    // Map both the aggregate and the stored choice for atomic replacements.
-   const choice=timing?teaWatchKeys[teaWatchTimeKeys.indexOf(item.choice)]:item.choice
+   const choice=timing?teaWatchKeys[timeKeys.indexOf(item.choice)]:item.choice
    const voter=await seatDigest('watch:'+round+':'+item.id.toLowerCase())
    if(Date.now()>=closesAt)return fail(409,'round-changed')
    // The feed can change between reading and writing. Check its revision in
@@ -3067,8 +3087,8 @@ async function teaWatchApi(request,env){
   response.weekly=result(weekly)
   if(timePoll){
    const row=active.find(r=>r.round===timePoll.round)
-   const counts={noon:row?.today||0,four:row?.tomorrow||0}
-   response.timePoll={...timePoll,counts,total:counts.noon+counts.four}
+   const counts=Object.fromEntries(timeKeys.map((key,i)=>[key,row?.[teaWatchKeys[i]]||0]))
+   response.timePoll={...timePoll,counts,total:timeKeys.reduce((n,key)=>n+counts[key],0)}
   }
   return reply(200,response)
  }catch{

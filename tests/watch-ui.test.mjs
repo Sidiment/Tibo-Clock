@@ -19,6 +19,22 @@ function event(){
   allowed:['tomorrow','later','unsure'],counts:empty(),total:0,history:[],
   windows:{today:[midnight-day,midnight],tomorrow:[midnight,midnight+day],later:[midnight+day,null]}}
 }
+function evening(at){
+ const data=event(),source='2138509638547222619'
+ data.now=at
+ data.signal={round:'event-'+source+'-2026-12-30',kind:'event',questionKind:'day',notBefore:null,
+  confirmedAt:null,closesAt:Date.parse('2027-01-01T05:36:44.074Z'),
+  source:{id:source,at:'2026-12-31T05:36:44.074Z',text:'Tomorrow = Reset'}}
+ data.timePoll={round:'time67-'+source+'-2026-12-30',sixAt:midnight+18*3600000,
+  sevenAt:midnight+19*3600000,closesAt:midnight+18*3600000,total:0,counts:{six:0,seven:0,other:0}}
+ data.counts={today:35,tomorrow:52,later:6,unsure:7}
+ data.total=100
+ data.allowed=[]
+ data.weekly=event()
+ data.weekly.signal={kind:'weekly',round:'weekly-2026-12-28',closesAt:midnight+4*day}
+ data.weekly.timePoll=null
+ return data
+}
 
 test('A denial leads with Tomorrow? and hides Today without a fabricated clock',()=>{
  const data=event(),v=api.teaWatchView(data,now)
@@ -114,7 +130,7 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  body.classList={contains:c=>c==='in-cafe'||(focus&&c==='focus')}
  const document={body,getElementById:id=>id==='ttWatchPoll'?panel:null,
   createElement:el,addEventListener:(k,f)=>events.set(k,f)}
- let t=now,conflict=false,idle=false,outage=false
+ let t=now,conflict=false,idle=false,outage=false,update=false
  const clocks=[]
  class Clock extends Date{static now(){return t}}
  const context={document,window:document,URL,Date:Clock,AbortController,crypto,focusRoom:{presentEvent:model=>clocks.push(model)},
@@ -123,14 +139,14 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
   setTimeout:(fn,ms)=>{timers.push({fn,ms})},clearTimeout(){},setInterval(fn,ms){timers.push({fn,ms})},clearInterval(){},
   fetch:async(url,opts)=>{
    assert.equal(url.pathname,'/watch')
-   const data=event(),post=opts.body&&JSON.parse(opts.body)
+   const data=update?evening(t):event(),post=opts.body&&JSON.parse(opts.body)
    requests.push(post)
    if(outage)return {status:503,ok:false,json:async()=>({ok:false})}
    if(idle)return {ok:true,status:200,json:async()=>({ok:true,now:t,signal:null})}
    if(post&&conflict)return {ok:false,status:409}
    if(post?.round===data.timePoll.round){
     data.timePoll.total=data.timePoll.counts[post.choice]=1
-    data.total=data.counts.later=1
+    if(!update)data.total=data.counts.later=1
    }else if(post)data.total=data.counts[post.choice]=1
    return {ok:true,status:200,json:async()=>data}
   }}
@@ -192,21 +208,25 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  assert.equal(clocks.at(-1).round,event().signal.round)
  conflict=false
  assert.equal(find('#ttTimePoll').hidden,false)
- await find('#ttFour').onclick()
+ const legacyNoon=find('#ttSix'),legacyFour=find('#ttSeven')
+ assert.equal(legacyNoon.querySelector('span').textContent,'12 PM PT')
+ assert.equal(legacyFour.querySelector('span').textContent,'4 PM PT')
+ assert.equal(find('#ttOther').hidden,true)
+ await legacyFour.onclick()
  assert.equal(requests.at(-1).round,event().timePoll.round)
  assert.equal(requests.at(-1).choice,'four')
  assert.equal(requests.at(-1).id,requests[1].id)
- assert.equal(find('#ttFour').attrs['aria-pressed'],'true')
+ assert.equal(legacyFour.attrs['aria-pressed'],'true')
  assert.equal(buttons[1].attrs['aria-pressed'],'true')
  assert.match(clocks.at(-1).label,/4 PM PT/)
- await find('#ttNoon').onclick()
- assert.equal(find('#ttFour').attrs['aria-pressed'],'false')
- assert.equal(find('#ttNoon').attrs['aria-pressed'],'true')
+ await legacyNoon.onclick()
+ assert.equal(legacyFour.attrs['aria-pressed'],'false')
+ assert.equal(legacyNoon.attrs['aria-pressed'],'true')
  assert.match(clocks.at(-1).label,/12 PM PT/)
  outage=true
- await find('#ttFour').onclick()
+ await legacyFour.onclick()
  assert.match(find('.ttWatchStatus').textContent,/not saved/)
- assert.equal(find('#ttNoon').attrs['aria-pressed'],'true')
+ assert.equal(legacyNoon.attrs['aria-pressed'],'true')
  const failed=requests.length
  t+=35000
  events.get('visibilitychange')()
@@ -218,22 +238,70 @@ test('A timing post opens the inline ballot. Idle responses remove it and never 
  assert.equal(requests.at(-1),undefined,'failed votes are never replayed')
  assert.equal(timers.filter(x=>x.ms!==1000).at(-1).ms,120000)
  outage=false
- await find('#ttFour').onclick()
+ await legacyFour.onclick()
  assert.equal(timers.filter(x=>x.ms!==1000).at(-1).ms,30000)
  const tick=timers.filter(x=>x.ms===1000).at(-1).fn
  const before=requests.length
  t+=event().timePoll.closesAt-now-1000
  tick()
  assert.equal(find('.ttTimeTitle').textContent,'What time today?')
- assert.equal(find('#ttFour').disabled,false)
+ assert.equal(legacyFour.disabled,false)
  t+=1000
  tick()
  assert.equal(find('.ttTimeTitle').textContent,'Time vote closed')
- assert.equal(find('#ttFour').disabled,true)
- assert.equal(find('#ttNoon').disabled,true)
+ assert.equal(legacyFour.disabled,true)
+ assert.equal(legacyNoon.disabled,true)
  assert.match(clocks.at(-1).label,/4 PM PT/)
- await find('#ttFour').onclick()
+ await legacyFour.onclick()
  assert.equal(requests.length,before)
+
+ // Existing tabs can switch rounds without recasting their earlier choice.
+ update=true
+ await timers.filter(x=>x.ms===30000).at(-1).fn()
+ assert.equal(find('.choices').hidden,true)
+ assert.equal(find('.ttWatchMeta').textContent,'0 votes')
+ assert.equal(find('.ttWatchEstimate').textContent,'Community guess · Voting closes at 6 PM PT')
+ assert.equal(find('#ttWatchTitle').textContent,'Dec 31 reset')
+ assert.equal(find('q').textContent,'Tomorrow = Reset')
+ assert.match(find('#ttWatchDetails p').textContent,/Earlier date poll · 100 votes/)
+ assert.doesNotMatch(find('#ttWatchDetails p').textContent,/noon|4 PM/)
+ const choices=['#ttSix','#ttSeven','#ttOther'].map(find)
+ assert.equal(find('#ttTimePoll').attrs['data-size'],'3')
+ assert.deepEqual(choices.map(b=>b.querySelector('span').textContent),['6 PM PT','7 PM PT','Other time'])
+ assert(choices.every(b=>b.querySelector('small').textContent==='0 votes'))
+ assert(choices.every(b=>!b.hidden&&!b.disabled&&b.attrs['aria-pressed']==='false'))
+ assert.equal(clocks.at(-1).sixtySeven,true)
+ assert.equal(clocks.at(-1).digits,'ANYTIME')
+ for(const [i,key] of ['six','seven','other'].entries()){
+  await choices[i].onclick()
+  assert.equal(requests.at(-1).choice,key)
+  assert.equal(requests.at(-1).round,evening(t).timePoll.round)
+  assert.equal(find('.ttWatchMeta').textContent,'1 vote')
+  assert.deepEqual(choices.map(b=>b.attrs['aria-pressed']),choices.map((_,j)=>String(i===j)))
+  assert.match(clocks.at(-1).note,[/6 PM PT/,/7 PM PT/,/Other time/][i])
+ }
+ assert.equal(clocks.at(-1).digits,'ANYTIME')
+ assert.equal(storage.get('tibo-time.watch.choice.time'),event().timePoll.round+'/four')
+ assert.equal(storage.get('tibo-time.watch.choice.time67'),evening(t).timePoll.round+'/other')
+ find('.ttWatchSwitch').onclick()
+ assert.equal(find('#ttTimePoll').hidden,true)
+ assert.equal(find('.choices').hidden,false)
+ assert.equal(find('.ttWatchMeta').textContent,'0 votes')
+ assert.equal(clocks.at(-1).sixtySeven,true)
+ find('.ttWatchSwitch').onclick()
+ assert.equal(find('#ttTimePoll').hidden,false)
+ assert.equal(find('.choices').hidden,true)
+ assert.equal(choices[2].attrs['aria-pressed'],'true')
+ await choices[1].onclick()
+ t=evening(t).timePoll.sixAt
+ timers.filter(x=>x.ms===1000).at(-1).fn()
+ assert.equal(find('.ttTimeTitle').textContent,'Time vote closed')
+ assert.equal(find('.ttWatchEstimate').textContent,'Community guess · Time unconfirmed')
+ assert(choices.every(b=>b.disabled))
+ assert.equal(clocks.at(-1).digits,'01:00:00')
+ const closedCount=requests.length
+ await choices[0].onclick()
+ assert.equal(requests.length,closedCount)
 })
 
 test('A phase change with inline polls keeps the classroom mounted unless the user chooses #reset',()=>{
