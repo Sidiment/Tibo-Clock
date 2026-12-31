@@ -1710,3 +1710,227 @@ body:not(.focus) #station[data-audio-retry] #cafePlay{width:59px}
  #normalCopy:has(#eventChoice:not([hidden])) .cafe-cup{display:none}
  #normalCopy:has(#eventChoice:not([hidden])) #windowOptions button{padding-inline:5px}
 }
+
+/* The room theme is independent of the chalkboard's day/night control. */
+#roomTheme{
+ position:relative;flex:none;width:34px;height:36px;border-radius:12px;
+ color:var(--ink)
+}
+#roomTheme svg{width:19px;height:19px}
+#roomTheme:is(:hover,:focus-visible){color:var(--accent);background:#93856c18}
+html[data-theme=dark] #roomTheme svg:first-child,html:not([data-theme=dark]) #roomTheme svg:last-child{display:none}
+#roomTheme[data-new]::after{
+ content:'';position:absolute;right:2px;top:4px;width:7px;height:7px;
+ border-radius:50%;background:#ee4146;box-shadow:0 0 0 1.5px var(--night-bg,#fcfaf7);pointer-events:none
+}
+@media(max-width:740px){
+ #regularTools{gap:clamp(1px,1vw,7px)}
+ #roomTheme{width:32px}
+}
+@media(max-width:410px){
+ #regularTools{gap:1px}
+ #normalBrand{font-size:19px;gap:4px}
+ #regularTools #roomTheme{width:30px}
+}
+@media(max-width:355px){
+ #normalBrand{font-size:16px;gap:2px}
+ #normalBrand .mark{width:24px}
+ #regularTools .creator{flex-basis:27px;width:27px}
+ #regularTools{gap:0}
+}
+html[data-theme=dark]{color-scheme:dark}
+html[data-theme=dark] body:not(.focus){
+ --ink:#f7f2ec;--mute:#b8b4c7;--line:#393747;
+ --night-bg:#12121b;--night-panel:#1d1d2b;--night-soft:#292839;
+ --night-accent:#ffb599;--night-on:#2b1922;--accent:var(--night-accent);
+ background-color:var(--night-bg);color:var(--ink)
+}
+body.focus.day{color-scheme:light}
+html[data-theme=dark] body:not(.focus) :focus-visible{outline-color:#ffd39d}
+html[data-theme=dark] #roomTheme{color:#ffda90}
+html[data-theme=dark] #ttUser{color:var(--ink);background:var(--night-panel);border-color:var(--line)}
+html[data-theme=dark] #ttUser:hover{border-color:var(--accent)}
+html[data-theme=dark] #alerts[data-enabled=true]{color:#90dfbf}
+html[data-theme=dark] #alerts[data-enabled=true] svg{fill:#24453e}
+html[data-theme=dark] #bubble[data-new]::after{box-shadow:0 0 0 1.5px var(--night-bg)}
+/* Grade the sunset on its own layer to keep the clock and pixel art crisp. */
+html[data-theme=dark] #cafe::before,html[data-theme=dark] #hero{
+ background-color:#292139;
+ background-image:linear-gradient(100deg,#211e38fa 2%,#322445e8 35%,#372b5380 61%,#24223e33),linear-gradient(180deg,#211d4a6b,transparent 62%,#28163969),var(--sunset)
+}
+@media(max-width:650px){
+ html[data-theme=dark] #cafe::before,html[data-theme=dark] #hero{
+  background-image:linear-gradient(180deg,#25213b 0%,#352746 45%,#37254ac4 52%,#2d1a3a2e 72%,#251b3944),var(--sunset)
+ }
+}
+html[data-theme=dark] body:not(.focus) :is(#cafe,#hero .copy){color:#fff1db}
+html[data-theme=dark] body:not(.focus) :is(#eventDigits,#regularClock,#timer) svg{filter:drop-shadow(0 3px 0 #19122a8c)}
+html[data-theme=dark] #cafe .cafe-note{fill:#ffbd94}
+html[data-theme=dark] #windowOptions{background:#151324a6}
+html[data-theme=dark] #windowOptions button{color:#e7ddeb}
+html[data-theme=dark] #windowOptions button:is(:hover,:focus-visible){background:#ffffff16}
+html[data-theme=dark] #windowOptions button[aria-pressed=true]{color:#2b1922;background:#ffc09e}
+html[data-theme=dark] :is(#eventNote,#myWindow,#credit){color:#e7d4df}
+html[data-theme=dark] #myWindow::before{background:#ffffff52}
+html[data-theme=dark] #syncUsage[data-ok]::before{background:#90dfbf}
+html[data-theme=dark] body:not(.focus) #timerPanel{
+ --low:#e6d7e5;--fg:#fff4e6;--accent2:#ffc49e;--contrast:#261826;
+ --tint:#544160;--pill:#17152994;--line:#9987a2
+}
+html[data-theme=dark] body:not(.focus) #cafe.finished #pomoTime{color:#ffd698}
+html[data-theme=dark] body:not(.focus) #pomoCustom[aria-invalid=true]{border-color:#ff9676}
+html[data-theme=dark] body:not(.focus) :is(#startFocus,#dailyEntry:not(.ready)){background:#191527dc;box-shadow:inset 0 0 0 1px #ffead62e}
+html[data-theme=dark] body:not(.focus) :is(#startFocus,#dailyEntry:not(.ready)):hover{background:#372941}
+html[data-theme=dark] #timerChoice[data-new]::after{box-shadow:0 0 0 1.5px #271f38}
+:is(html[data-theme=dark] body:not(.focus),body.focus.scenery:not(.day)) :is(#studyWall,#studyFloor .wood){filter:brightness(.59) saturate(.68) hue-rotate(-16deg)}
+html[data-theme=dark] body:not(.focus) #studyFloor .seatSpeech{--bubble:#272336;--outline:#a097b3;color:var(--ink)}
+html[data-theme=dark] body:not(.focus) #studyFloor .seatSpeech strong{color:#90dfbf}
+html[data-theme=dark] body:not(.focus) #studyFloor .seatSpeech.ownSpeech{--bubble:#392b33;--outline:#ffd698}
+html[data-theme=dark] body:not(.focus) #studyFloor .ownSpeech strong{color:#ffd698}
+html[data-theme=dark] :is(#list,#sync){background:var(--night-panel);border-color:var(--line)}
+html[data-theme=dark] #tabs button{color:var(--mute)}
+html[data-theme=dark] :is(#tabs button,.item):hover{background:var(--night-soft)}
+html[data-theme=dark] #tabs button[aria-pressed=true]{background:var(--night-accent);color:var(--night-on)}
+html[data-theme=dark] .item em{background:#492f31;color:#ffbc9c}
+html[data-theme=dark] .item em.other{background:var(--night-soft);color:var(--mute)}
+html[data-theme=dark] .item em.event{background:#362e50;color:#d0bcff}
+html[data-theme=dark] .item em.promo{background:#3b3221;color:#ffe094}
+
+/* Keep the poll's four icon colors and the visible gap between empty and filled votes. */
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchPoll,#poll) :is([data-art=fire],[data-choice=now]){
+ --tone:#302329;--bar:#623637;--shadow:#614045;--edge:#ffb49b
+}
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchPoll,#poll) :is([data-art=cup],[data-choice=wait],.before-time){
+ --tone:#30291f;--bar:#594424;--shadow:#625037;--edge:#ffda89;--selected:var(--bar)
+}
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchPoll,#poll) :is([data-art=cat],[data-choice=skip],[data-vote=waiting]){
+ --tone:#28253b;--bar:#493963;--shadow:#51466d;--edge:#ceb6ff;--selected:var(--bar)
+}
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchPoll,#poll) :is([data-art=button],[data-vote=got]:not(.before-time)){
+ --tone:#1c302f;--bar:#234c42;--shadow:#34554e;--edge:#90e3c1;--selected:var(--bar)
+}
+html[data-theme="dark"] body:not(.focus) .choices small{color:#e1dbe3}
+html[data-theme="dark"] body:not(.focus) .choices strong{color:var(--edge)}
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchInfo,#aboutPoll,.ttWatchSource,.ttWatchSource time,.ttWatchMeta,#ttWatchDetails,.ttWatchFoot,.ttWatchClock span,.ttTimeStatus,#ttTimePoll small,.goal,.recap-count,.final-tally){color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) :is(#ttWatchInfo:hover,#ttWatchInfo[aria-expanded=true],#aboutPoll:hover,.ttWatchSource:hover,.ttWatchEstimate,.ttWatchRetry,.ttWatchSwitch:hover){color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) #ttWatchInfo[data-new]::after{box-shadow:0 0 0 1.5px var(--night-bg)}
+html[data-theme="dark"] body:not(.focus) :is(.ttWatchSwitch,#voteMode){border-color:var(--line)}
+html[data-theme="dark"] body:not(.focus) #ttTimePoll button{background:var(--night-panel);border-color:#514d61;color:var(--ink)}
+html[data-theme="dark"] body:not(.focus) #ttTimePoll button[data-leading]{background:#382e21;border-color:#8b713e}
+html[data-theme="dark"] body:not(.focus) #ttTimePoll button[data-leading] small{color:#ffda89}
+html[data-theme="dark"] body:not(.focus) #ttTimePoll button:enabled:hover{border-color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) #ttTimePoll button[aria-pressed=true]{
+ background:#482f31;color:var(--night-accent);border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor
+}
+html[data-theme="dark"] body:not(.focus) .recap details{background:var(--night-panel)}
+html[data-theme="dark"] body:not(.focus) .goal progress{background:var(--line)}
+html[data-theme="dark"] body:not(.focus) .goal progress::-webkit-progress-bar{background:var(--line)}
+html[data-theme="dark"] body:not(.focus) :is(.heat-info,.heat-key){color:#90e3c1}
+html[data-theme="dark"] body:not(.focus) .heat-key span+span{color:#ceb6ff}
+html[data-theme="dark"] body:not(.focus) .early-reports{color:#ffda89}
+html[data-theme="dark"] body:not(.focus) .heat .before:not(.current){box-shadow:inset 0 0 0 1px var(--line)}
+html[data-theme="dark"] body:not(.focus) .heat .zero{background:var(--line)}
+html[data-theme="dark"] body:not(.focus) .heat .future{background:var(--night-panel)}
+
+/* Shared rank colors for the desktop rail and the full leaderboard. */
+html[data-theme="dark"] body:not(.focus) :is(#ttRack,#ttBoard){--strong:#90dfbf;--deep:#90dfbf}
+html[data-theme="dark"] body:not(.focus) #ttRack{border-color:var(--line);background:var(--night-panel);box-shadow:0 4px 14px #0002}
+html[data-theme="dark"] body:not(.focus) #ttRack :is(#ttHall,#ttSideHint,#ttSize,.ttExpand,.ttColumns){color:var(--mute);border-color:var(--line)}
+html[data-theme="dark"] body:not(.focus) #ttRack :is(#ttSideRetry,#ttMore,#ttHall:hover .ttHallName,#ttRanks:hover .ttExpand){color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) #ttRange{background:var(--night-bg)}
+html[data-theme="dark"] body:not(.focus) #ttRack #ttRange button{color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) #ttRack #ttRange button[aria-pressed=true]{background:#353246;color:var(--ink);box-shadow:0 1px 3px #0003}
+html[data-theme="dark"] body:not(.focus) #ttRack #ttRange button:hover{color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) :is(#ttScroll,#ttLeaders){scrollbar-color:#544f66 transparent}
+html[data-theme="dark"] body:not(.focus) .ttStudent{color:var(--ink)}
+html[data-theme="dark"] body:not(.focus) .ttStudent [data-rank]{color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) .ttStudent>:last-child,
+html[data-theme="dark"] body:not(.focus) .ttStudent[data-unranked]>:nth-child(n+3){color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) :is(#ttRack,#ttBoard) [data-rank="1"]{background:#4a381d;color:#ffdb83}
+html[data-theme="dark"] body:not(.focus) :is(#ttRack,#ttBoard) [data-rank="2"]{background:#333d50;color:#d6e1ff}
+html[data-theme="dark"] body:not(.focus) :is(#ttRack,#ttBoard) [data-rank="3"]{background:#4d302b;color:#ffc39b}
+html[data-theme="dark"] body:not(.focus) :is(#ttBoard #ttMine,#ttLeaders tr[data-me],.ttStudent[data-me]){
+ background:#233f39;color:#bbf5d9
+}
+html[data-theme="dark"] body:not(.focus) .ttStudent[data-me]{box-shadow:0 0 0 1px var(--night-panel)}
+html[data-theme="dark"] body:not(.focus) .ttStudent[data-me]>:nth-child(n+3),
+html[data-theme="dark"] body:not(.focus) .ttStudent[data-me] [data-rank="0"]{color:inherit}
+html[data-theme="dark"] body:not(.focus) .ttStudent .ttYou{background:#90dfbf;color:#123429}
+
+/* Normal view only. Focus has its own day/night palette. */
+html[data-theme="dark"] body:not(.focus) :is(#chat,#station,#musicToggle,#listenOffer,#dialog,#dailyDialog,#durationDialog,.ttSharedCard){
+ color-scheme:dark;
+ color:var(--ink);
+ background:var(--night-panel);
+ border:1px solid var(--line);
+ box-shadow:0 16px 48px #05051059,0 2px 8px #05051030
+}
+html[data-theme="dark"] body:not(.focus) :is(#dailyDialog,#durationDialog,#dialog,.ttSharedCard)::backdrop{background:#07071199}
+html[data-theme="dark"] body:not(.focus) #chat{
+ --tint:var(--night-panel);--fg:var(--ink);--low:var(--mute);--pill:var(--night-soft);
+ --accent2:var(--night-accent);--contrast:var(--night-on);--mint:#9bdebe
+}
+html[data-theme="dark"] body:not(.focus) :is(#cafeHint,#toast){
+ color:var(--ink);background:var(--night-soft);border:1px solid #504d65;box-shadow:0 6px 20px #0003
+}
+html[data-theme="dark"] body:not(.focus) #station .cafe-modes,
+html[data-theme="dark"] body:not(.focus) :is(#cafeTrack,#musicToggle:hover,#musicMin:hover,#station .station-tracks button:hover,#station #roomSound:hover){
+ background:var(--night-soft);border-color:var(--line)
+}
+html[data-theme="dark"] body:not(.focus) .cafe-modes button{color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) .cafe-modes button:hover{color:var(--ink)}
+html[data-theme="dark"] body:not(.focus) .cafe-modes button[aria-pressed=true]{background:#494052;color:#ffdfcf}
+html[data-theme="dark"] body:not(.focus) #station #cafePlay{
+ color:var(--night-on);background:var(--night-accent);box-shadow:0 2px 10px #ffb59914
+}
+html[data-theme="dark"] body:not(.focus) #station :is(#teaOutput[data-held],#cafeTrack:hover){color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) #station #cafeCount[data-live] i{background:#8bdeaf;box-shadow:0 0 0 4px #8bdeaf12}
+html[data-theme="dark"] body:not(.focus) #cafeVolume{accent-color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) :is(#linkPanel,#listenOffer){
+ --button:var(--night-accent);--paper2:var(--night-on);--field:var(--night-soft);--stroke:#504d65
+}
+html[data-theme="dark"] body:not(.focus) :is(#station [data-new],#musicToggle[data-new])::after{box-shadow:0 0 0 1.5px var(--night-panel)}
+html[data-theme="dark"] body:not(.focus) #inviteSeat[data-new]::after{box-shadow:0 0 0 1.5px var(--night-bg)}
+
+html[data-theme="dark"] body:not(.focus) #dialog{
+ --guidebutton:var(--night-accent);--guidetext:var(--night-on);--guideidx:var(--night-soft)
+}
+html[data-theme="dark"] body:not(.focus) #dialog #close{color:var(--mute)}
+html[data-theme="dark"] body:not(.focus) #dialog :is(.explain,.syncSteps code){background:var(--night-soft);color:var(--ink)}
+html[data-theme="dark"] body:not(.focus) #dialog :is(#close:hover,#alertStatus,#getHelper,a){color:var(--night-accent)}
+html[data-theme="dark"] body:not(.focus) :is(#windowForm input,#minutes,#seatLink,#listenLink){
+ color:var(--ink);background:var(--night-soft);border-color:#605c76
+}
+html[data-theme="dark"] body:not(.focus) :is(#dialog .alert-actions button:first-child,#dialog .timer-actions [type=submit],#durationForm [type=submit],.ttSharedCard button){
+ color:var(--night-on);background:var(--night-accent)
+}
+html[data-theme="dark"] body:not(.focus) #durationError{color:#ffab96}
+
+html[data-theme="dark"] body:not(.focus) #dailyDialog{
+ --dink:var(--ink);--dquiet:var(--mute);--dline:var(--line);--dsoft:var(--night-soft);
+ --dbg:var(--night-panel);--dbtn:var(--night-accent);--don:var(--night-on);--dc:var(--night-accent);
+ --deep:#9bdebe;--warn:#ffab96;--strong:#9bdebe
+}
+html[data-theme="dark"] body:not(.focus) #dailyDialog input[type=checkbox]{accent-color:var(--strong)}
+html[data-theme="dark"] body:not(.focus) #dailyDialog :is(#ttMap [data-level="1"],#ttGuide i:nth-child(2)){background:#345451}
+html[data-theme="dark"] body:not(.focus) #dailyDialog :is(#ttMap [data-level="2"],#ttGuide i:nth-child(3)){background:#447f70}
+html[data-theme="dark"] body:not(.focus) #dailyDialog :is(#ttMap [data-level="3"],#ttGuide i:nth-child(4)){background:#69ac8e}
+html[data-theme="dark"] body:not(.focus) #dailyDialog :is(#ttMap [data-level="4"],#ttGuide i:nth-child(5)){background:var(--strong)}
+
+/* A small, still night light leaves the center of the board clear for reading. */
+#focusBoard .boardMoon{
+ position:absolute;right:11%;top:36%;width:clamp(100px,13cqw,148px);height:auto;
+ transform:translateY(-50%);stroke:none;pointer-events:none;opacity:0;
+ transition:opacity var(--fade) var(--ease)
+}
+body.focus:not(.day) #focusBoard .boardMoon{opacity:1}
+#cafe:after{
+ background:radial-gradient(ellipse at 50% 0%,#bfd9b311,transparent 77%),
+            radial-gradient(circle 155px at calc(89% - clamp(50px,6.5cqw,74px)) 36%,#ffdc8d20,transparent 90%)
+}
+.focus.day #cafe:after{background:radial-gradient(ellipse at 50% 0%,#bfd9b311,transparent 77%)}
+@media(max-width:650px){
+ #focusBoard .boardMoon{top:43%;right:auto;left:2%;width:clamp(48px,16cqw,84px)}
+ #cafe:after{background:radial-gradient(circle 85px at 10% 43%,#ffdc8d24,transparent)}
+}
+@media(prefers-reduced-motion:reduce){#focusBoard .boardMoon{transition:none}}

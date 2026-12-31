@@ -5374,7 +5374,7 @@ function setupUsage(){
   listenJoin:'listen_join',listenDismiss:'listen_hide',
   sync:'refresh',alerts:'alerts',myWindow:'set_reset',regularInfo:'set_reset',syncUsage:'sync_usage',
   timerChoice:'timer_open',editDuration:'timer_edit',pomoRestart:'timer_reset',cafeLofi:'lofi',cafeNoise:'sounds',cafeNext:'track',
-  pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',focusEstimate:'focus_switch',
+  pomoWork:'timer_work',pomoBreak:'timer_break',scenery:'background',dayNight:'theme',roomTheme:'theme',focusEstimate:'focus_switch',
   roomCat:'cat_pet',demoChat:'chat_idea',teaOutput:'output_pick',pomoNext:'timer_next',pomoDismiss:'timer_dismiss',
   closeChat:'chat_close',unmuteGuests:'chat_unmute',cafeMute:'mute',musicMin:'player_close',cafeApple:'apple_sounds',cafeCount:'online_info',
   alertEnable:'alert_enable',alertOff:'alert_disable',alertTest:'alert_test',more:'post_more',sources:'sources',fresh:'sources',
@@ -6459,6 +6459,36 @@ function teaNewFeature(name,...buttons){
  dismiss.refresh=refresh
  return dismiss
 }
+
+// Only change the palette. Timers, seats and the media player stay mounted.
+function setupRoomTheme(){
+ const button=$('roomTheme'),root=document.documentElement
+ if(!button||!root?.dataset)return
+ const key='tibo-time.room-theme',system=window.matchMedia?.('(prefers-color-scheme: dark)')
+ const meta=document.querySelector('meta[name="theme-color"]')
+ const seen=teaNewFeature('room-theme-v1',button)
+ let choice
+ try{choice=localStorage.getItem(key)}catch{}
+ function paint(){
+  const dark=choice==='dark'||(choice!=='light'&&!!system?.matches)
+  root.dataset.theme=dark?'dark':'light'
+  button.setAttribute('aria-pressed',String(dark))
+  button.title=dark?'Switch to light mode':'Switch to dark mode'
+  if(meta)meta.content=dark?'#12121b':'#fcfaf7'
+ }
+ button.onclick=()=>{
+  choice=root.dataset.theme==='dark'?'light':'dark'
+  paint()
+  seen()
+  try{localStorage.setItem(key,choice)}catch{}
+ }
+ system?.addEventListener?.('change',paint)
+ window.addEventListener('storage',e=>{
+  if(e.key===key||e.key===null){choice=e.newValue;paint()}
+ })
+ paint()
+}
+setupRoomTheme()
 
 function setupTeaLinks({station,expand,pauseLocal}){
  const entry=$('teaLink'),panel=$('linkPanel')
